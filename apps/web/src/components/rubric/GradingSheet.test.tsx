@@ -164,6 +164,8 @@ describe("GradingSheet — complete mode", () => {
     const input = within(rowOf(grader.key)).getByRole("textbox");
     expect(input).toHaveValue("900001");
     expect(input).toHaveAttribute("readonly");
+    fireEvent.click(screen.getByRole("tab", { name: /Needs you/ }));
+    expect(screen.getAllByTestId("sheet-unit").map((e) => e.dataset.unitKey)).not.toContain(grader.key);
   });
 });
 

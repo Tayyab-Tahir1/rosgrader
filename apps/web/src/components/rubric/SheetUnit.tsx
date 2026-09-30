@@ -107,7 +107,6 @@ function OptionChips({ unit, name, labelId, value, readOnly, showPoints, onChang
                   checked ? "border-ink bg-ink font-medium text-bg" : "border-rule-strong text-ink-2",
                   !readOnly && !checked && "hover:border-ink-3 hover:text-ink",
                   readOnly && "cursor-default",
-                  readOnly && !checked && "opacity-70",
                 )}
               >
                 {opt.label}
@@ -200,7 +199,7 @@ export function SheetUnit(props: SheetUnitProps) {
   const name = `u-${hashKey(unit.key)}`;
   const labelId = `${name}-label`;
   const Control = unit.kind === "dropdown" ? DropdownControl : unit.kind === "short_text" || unit.kind === "long_text" ? TextControl : OptionChips;
-  const needsAccent = showMeta && state === "needs" && !readOnly;
+  const needsAccent = showMeta && state === "needs" && !readOnly && !locked;
   return (
     <div
       role="group"

@@ -87,7 +87,8 @@ export function GradingSheet(props: GradingSheetProps) {
   const missingKeys = new Set(validation.missing.map((m) => m.key));
   const score = showPoints ? scoreRubric(rubric, answers) : null;
   const effectiveFilter: SheetFilter = readOnly ? "all" : filter;
-  const visible = (u: Unit) => inFilter(effectiveFilter, u, answers, auto);
+  // App-filled identity rows never "need you"; they only appear under All.
+  const visible = (u: Unit) => (locked.has(u.key) ? effectiveFilter === "all" : inFilter(effectiveFilter, u, answers, auto));
 
   const setAnswer = (key: string, value: AnswerValue) => {
     if (readOnly || locked.has(key)) return;
@@ -100,7 +101,7 @@ export function GradingSheet(props: GradingSheetProps) {
 
   const focusUnit = (key: string) => {
     const unit = unitByKey.get(key);
-    if (unit && !inFilter(effectiveFilter, unit, answers, auto)) setFilter("all");
+    if (unit && !visible(unit)) setFilter("all");
     setActiveKey(key);
     requestAnimationFrame(() => {
       const el = unitElements(rootRef.current).find((e) => e.dataset.unitKey === key);
