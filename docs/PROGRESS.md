@@ -16,3 +16,33 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   guided in S6); Moodle `idnumber` availability (S6).
 - **Schedule**: on time.
 - **Next**: S1 `rosgrader-s1-foundation` (cloud, Opus) ∥ S3 `rosgrader-s3-checker` (cloud, Opus) — disjoint paths.
+
+## 2026-09-30 — S1 Foundation + design (PR #2) — fix round 1
+- **Owner**: cloud worker `rosgrader-s1-foundation` (Opus); supervisor local.
+- **Scope**: `apps/web/**`, `design-system/**`, `docs/mockups/**`, root `.gitignore`/`README.md`, `.github/workflows/**`.
+- **State**: review → fix round 1 (`docs/briefs/S1-fixes.md`).
+- **Built**: Next 16.3.7 app, Drizzle schema (11 entities), AES-GCM crypto, invite-only gate, sessions, proxy,
+  users/invites admin, audit log, design system (IBM Plex, 3-layer tokens), 10 mockup screens × 4 variants.
+- **Evidence (supervisor, clean checkout, Node 24 local)**: lint ✓ · tests 16 files / 90 passed ✓ ·
+  **build ✗** Module not found `@/components/data/DataTable` (root `.gitignore` `data/` swallowed
+  `src/components/data/` — supervisor's bug) · tsc ✗ `PageProps` before `next typegen`.
+  Security review (Opus): 0 CRITICAL/HIGH; MEDIUM: invites survive creator demotion; grader code not unique.
+  LOW: bind to moodleUserId; dev-login second kill switch; absolute session cap + CSP.
+- **Merge gate**: fresh-clone build + full DoD green; all S1-fixes items tested.
+- **Open**: user approval of mockups (screenshots in PR #2).
+
+## 2026-09-30 — S3 Checker (PR #1) — fix round 1
+- **Owner**: cloud worker `rosgrader-s3-checker` (Opus); supervisor local.
+- **Scope**: `services/checker/**`, `tasks/**`, `fixtures/submissions/**`, `fixtures/peers/**`.
+- **State**: review → fix round 1 (`docs/briefs/S3-fixes.md`).
+- **Built**: FastAPI checker, safe unpack, 37 check kinds, specs for tasks 1/2/3.1/3.2 covering every form row,
+  bwrap sandbox, winnowing similarity, report schema, synthetic + hostile fixtures, 17 golden files.
+- **Evidence (supervisor on newpc, Python 3.12.3, venv via `--without-pip --system-site-packages`)**:
+  py_compile ✓ · pytest 209 passed / 1 skipped ✓ · CLI task-2 wrong-rate → 1 Hz fails ✓; task-3.2 wrong-mass →
+  "1 mistake" ✓ · `-m ros`: bwrap **blocked by AppArmor userns restriction** (skip reported correctly).
+  Code review (Opus): 0 CRITICAL; HIGH: archive name launders package name; unresolvable rclpy → confident "No".
+  MEDIUM: reassigned constants, `<frame>`/`<include>`, wheel-axis row, sandbox cgroup. LOW: API root path,
+  row_key whitespace, schema_version.
+- **Environment facts for S7**: newpc lacks `python3.12-venv` (no ensurepip) → use
+  `python3 -m venv --without-pip --system-site-packages` + `python -m pip`, or ask user to `apt install
+  python3.12-venv`; bwrap needs an AppArmor profile (`/etc/apparmor.d/bwrap`, userns allow) — sudo, user-approved.

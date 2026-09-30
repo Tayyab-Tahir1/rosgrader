@@ -1,0 +1,55 @@
+# S4 brief — worker `rosgrader-s4-ui` (Sonnet high, routine + design) — the real UI on real data paths
+
+> DRAFT — finalised by the supervisor after the user approves the S1 mockup (screens/feedback may change).
+
+**Goal (one line):** turn the approved S1 mockups into the working app: grader queue, review workspace wired to
+the checker report and rubric, admin overview/allocation/graders/students/users & invites/tasks config/import-
+export/audit screens — all backed by the DB and the S2/S3 modules, tested end-to-end on synthetic fixtures.
+
+**Starts after S1 and S2 are merged** (S3 merged or its `report.schema.json` stable). Read first:
+`docs/PROGRESS.md` (S1–S3 entries, incl. user feedback on the mockup) → `docs/PLAN.md` §3, §4, §6 →
+`design-system/rosgrader/MASTER.md` + `apps/web/src/app/globals.css` tokens → `docs/mockups/*.png` →
+`apps/web/src/mock/` + `/mockup/*` routes (the approved look) → `src/lib/{auth,db,moodle,google,excel}` →
+`services/checker/README.md` (report contract).
+
+## Rules
+- Cloud session, branch **`s4-ui`**, draft PR `S4: UI`; no merge/push to main; conventional commits.
+- Allowed paths: `apps/web/src/app/**`, `apps/web/src/components/**`, `apps/web/src/lib/checker-client/**`,
+  `apps/web/src/lib/allocation/**`, `apps/web/src/lib/grades/**`, `apps/web/e2e/**`, `docs/screens/**`.
+  Changes to `src/lib/{auth,db,moodle,google,excel}` only if a bug blocks you — describe it in the PR.
+- Use the vendored skills (`.claude/skills/`): `frontend-design` quality bar + `ui-ux-pro-max` checklist before
+  delivery (contrast, focus, keyboard, reduced motion, 1440/1024/768 layouts, no emoji icons). Reuse the S1 tokens
+  and components — do not invent a second visual language. Keep `/mockup/*` until the supervisor removes it.
+- Access control on **every** page, server action and file route: graders only see students allocated to them
+  (and their own history); admins see all. Add e2e tests that try to reach another grader's student by URL.
+- Next.js 16: read `node_modules/next/dist/docs/` for server actions, caching, streaming. Node 20 compatible.
+- TDD for logic in `src/lib/**`; e2e for flows. Hermetic: a fake checker (HTTP stub serving fixture reports from
+  `services/checker/tests/golden/`) and fake Moodle/Sheets clients injected in test mode.
+
+## Deliverables
+1. **Grader queue** `/queue/[task]` — filters, keyboard nav, status/late/extension/auto-check/graded-before chips.
+2. **Review workspace** `/review/[task]/[student]` — on open: ensure files cached (S2 `fetchSubmissionFiles`),
+   call checker `/analyse` once per submission version (cache in `analysis_runs`, "Re-analyse" button), show
+   progress states; file tree, code viewer (Shiki, line anchors from evidence), image viewer, build log,
+   similarity panel; report + rubric form rendered from the parsed form with pre-selected answers (confidence dot,
+   auto / needs-you), comment fields with per-row snippet suggestions from failed checks; "Download original";
+   **rotation dialog** when the grader graded this student before (confirm → `overrideConfirmed`); Save → DB
+   grade + S2 `appendRow` to the responses sheet (idempotent: re-save updates DB and appends a correction row
+   only after confirmation — describe behaviour in PR) → next student.
+3. **Allocation** `src/lib/allocation/` (pure, tested) + `/admin/tasks/[task]/allocation`: auto-assign
+   (balance + minimise repeat pairs using prior grades/allocations), manual reassign with rotation warning,
+   "unassigned" pool.
+4. **Admin**: `/admin/overview` (students × tasks matrix), `/admin/graders` (assigned/done/remaining/avg time),
+   `/admin/students/[id]` (timeline), `/admin/users` (users + invites, role-first invite flow, copy link once),
+   `/admin/tasks` (Moodle assignment ↔ form URL ↔ responses sheet ↔ spec, "parse form" preview, weights preview),
+   `/admin/import-export` (xlsx dry-run diff → apply; export), `/admin/audit`.
+5. **Profile** `/profile` — grader code, (AI key slot left for S5).
+6. Screenshots of every real screen (light+dark, 1440 & 1024) into `docs/screens/`.
+
+## Definition of Done (from `apps/web`)
+`npm run lint` · `npx tsc --noEmit` · `npm test` · `npm run build` · `npm run test:e2e` — paste outputs.
+Headline: e2e flows passed (grader grades a student end-to-end on fixture data; admin allocates with rotation
+confirm; grader blocked from another grader's student).
+
+## Reply
+Draft PR description: DoD outputs, screen list, deviations/skips and why, questions.
