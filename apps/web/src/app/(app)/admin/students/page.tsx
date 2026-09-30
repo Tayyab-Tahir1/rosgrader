@@ -39,7 +39,7 @@ export default async function StudentsPage({ searchParams }: PageProps<"/admin/s
       .all()
       .map((s) => [s.id, s]),
   );
-  const rows = o.rows.filter((r) => !q || r.student.name.toLowerCase().includes(q) || (r.student.code ?? "").includes(q));
+  const rows = o.rows.filter((r) => !q || r.student.name.toLowerCase().includes(q) || (r.student.code ?? "").toLowerCase().includes(q));
   return (
     <>
       <PageHeader title="Students" description={`${courseLabel(course)} · ${o.rows.length} students. Open a student for their timeline.`} />

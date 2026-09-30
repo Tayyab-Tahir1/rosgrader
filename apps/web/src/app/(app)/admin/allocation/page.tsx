@@ -23,18 +23,19 @@ export default async function AllocationIndexPage() {
   const ids = tasks.map((t) => t.id);
   const allocs = ids.length ? db.select({ taskId: allocations.taskId, studentId: allocations.studentId }).from(allocations).where(inArray(allocations.taskId, ids)).all() : [];
   const drops = ids.length
-    ? db.select({ taskId: allocationDrops.taskId }).from(allocationDrops).where(and(inArray(allocationDrops.taskId, ids), isNull(allocationDrops.resolvedAt))).all()
+    ? db.select({ taskId: allocationDrops.taskId, studentId: allocationDrops.studentId }).from(allocationDrops).where(and(inArray(allocationDrops.taskId, ids), isNull(allocationDrops.resolvedAt))).all()
     : [];
   const now = new Date();
   const rows = tasks.map((t) => {
     const mine = new Set(allocs.filter((a) => a.taskId === t.id).map((a) => a.studentId));
+    const dropped = new Set(drops.filter((d) => d.taskId === t.id).map((d) => d.studentId));
     const elig = loadEligibility(db, t.id, now);
     return {
       task: t,
       assigned: mine.size,
-      waiting: elig.filter((e) => e.result.state === "eligible" && !mine.has(e.studentId)).length,
+      waiting: elig.filter((e) => e.result.state === "eligible" && !mine.has(e.studentId) && !dropped.has(e.studentId)).length,
       extension: elig.filter((e) => e.result.state === "waiting_extension").length,
-      dropped: drops.filter((d) => d.taskId === t.id).length,
+      dropped: [...dropped].filter((s) => !mine.has(s)).length,
     };
   });
   return (

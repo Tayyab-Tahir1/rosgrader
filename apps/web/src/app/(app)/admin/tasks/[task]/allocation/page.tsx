@@ -54,7 +54,7 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
     graded: g.graded,
     target: g.target,
   }));
-  const dropped = board.pool.filter((p) => p.kind === "dropped").length;
+  const dropped = board.pool.filter((p) => p.kind !== "new").length;
   const fresh = board.pool.length - dropped;
 
   return (
@@ -100,7 +100,9 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
           droppedBy: p.drop?.graderId ?? null,
           badge: p.drop
             ? `Dropped by ${p.drop.graderName} · ${relative(p.drop.at)}${p.drop.reason ? ` · ${p.drop.reason}` : ""} — needs reassignment`
-            : null,
+            : p.heldBy
+              ? `Held by ${p.heldBy.graderName} (deactivated) — needs reassignment`
+              : null,
           rotation: rotationOf(p.prior, p.studentId),
         }))}
       />

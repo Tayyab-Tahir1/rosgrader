@@ -119,7 +119,8 @@ export function courseOverview(db: Reader, actor: Actor, courseId: number): Cour
       const alloc = allocBy.get(key);
       const grade = gradeBy.get(key);
       const score = scores.get(key);
-      const drop = dropBy.get(key);
+      // an open drop only matters while nobody holds the student (an import may re-allocate without closing it)
+      const drop = allocBy.has(key) ? undefined : dropBy.get(key);
       const submitted = sub && (sub.status === "submitted" || sub.status === "reopened");
       const status: CellStatus =
         grade || markBy.has(key) ? "graded" : submitted && alloc && (alloc.openedAt || draftBy.has(key)) ? "in-progress" : submitted ? "submitted" : "missing";

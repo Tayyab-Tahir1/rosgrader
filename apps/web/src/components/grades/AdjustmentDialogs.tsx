@@ -1,6 +1,6 @@
 "use client";
 
-import { Gavel, Plus, X } from "lucide-react";
+import { Calculator, Gavel, Plus, X } from "lucide-react";
 import { useActionState, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -144,6 +144,24 @@ export function RemoveAdjustmentButton({ taskId, adjustmentId, label, action }: 
       <button type="submit" disabled={pending} aria-label={`Remove adjustment ${label}`} title={state.error ?? "Remove"} className="ml-0.5 rounded p-0.5 text-ink-3 hover:bg-sunken hover:text-ink">
         <X className="size-3" aria-hidden />
       </button>
+    </form>
+  );
+}
+
+/** Re-apply the task's late-penalty rule to every saved grade. */
+export function RecomputeButton({ taskId, action }: { taskId: number; action: Action }) {
+  const [state, submit, pending] = useActionState(action, {});
+  return (
+    <form action={submit} className="flex items-center gap-2">
+      <input type="hidden" name="taskId" value={taskId} />
+      {state.error && (
+        <span role="alert" className="text-xs text-danger">
+          {state.error}
+        </span>
+      )}
+      <Button type="submit" size="sm" variant="outline" disabled={pending}>
+        <Calculator aria-hidden /> {pending ? "Recomputing…" : "Recompute late penalties"}
+      </Button>
     </form>
   );
 }

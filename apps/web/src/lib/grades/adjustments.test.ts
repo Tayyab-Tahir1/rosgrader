@@ -5,7 +5,7 @@ import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { auditLog, courses, gradeAdjustments } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { addAdjustment, clearOverride, latePenaltyPoints, recomputeLatePenalties, removeAdjustment, setOverride, syncLatePenalty } from "./adjustments";
+import { addAdjustment, clearOverride, latePenaltyPoints, recomputeLatePenalties, refreshLatePenalties, removeAdjustment, setOverride, syncLatePenalty } from "./adjustments";
 import { loadScores, scoreKey } from "./repo";
 import { updateTaskSettings } from "./settings";
 
@@ -115,5 +115,36 @@ describe("adjustments and overrides", () => {
       .where(and(eq(gradeAdjustments.kind, "late_penalty"), isNull(gradeAdjustments.removedAt)))
       .all();
     expect(active).toEqual([]);
+  });
+});
+
+describe("review round 1 — adjustments", () => {
+  let db: Db;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+  });
+
+  it("refuses students outside the task's course", () => {
+    const admin = makeUser(db, "admin", "Admin", "a@example.test");
+    const course = makeCourse(db, 1);
+    const t = makeTask(db, course.id, "Task 1", 1, due);
+    const [stranger] = makeStudents(db, makeCourse(db, 2, "Other").id, 1, 50);
+    const A = { id: admin.id, role: "admin" as const };
+    expect(() => addAdjustment(db, A, t.id, stranger.id, 1, "x")).toThrow(/not in this course/);
+    expect(() => setOverride(db, A, t.id, stranger.id, 1, "x")).toThrow(/not in this course/);
+  });
+
+  it("late penalties refresh for a whole course after a Moodle sync (system action)", () => {
+    const admin = makeUser(db, "admin", "Admin", "a@example.test");
+    const course = makeCourse(db, 1);
+    const t = makeTask(db, course.id, "Task 1", 1, due);
+    const [s] = makeStudents(db, course.id, 1, 0);
+    makeSubmission(db, t.id, s.id, { at: new Date(due.getTime() + 2 * H), late: true });
+    makeGrade(db, t.id, s.id, admin.id, 8);
+    updateTaskSettings(db, { id: admin.id, role: "admin" }, t.id, { latePenalty: on });
+    expect(refreshLatePenalties(db, course.id)).toBe(1);
+    expect(loadScores(db, [t.id]).get(scoreKey(t.id, s.id))?.final).toBe(7);
+    expect(refreshLatePenalties(db, course.id)).toBe(0);
   });
 });

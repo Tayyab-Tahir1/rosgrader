@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { ArrowLeft, History, Lock, UserMinus } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { PageHeader } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { Button } from "@/components/ui/button";
@@ -45,14 +46,16 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     );
   }
   const student = db.select().from(students).where(eq(students.id, studentId)).get();
-  if (!student) notFoundOn(new Error("student"));
+  if (!student) notFound();
   const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
   const graded = db.select({ id: grades.id }).from(grades).where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true))).get();
   const score = loadScores(db, [taskId]).get(scoreKey(taskId, studentId)) ?? null;
   const mine = (priorGradings(db, taskId, [studentId]).get(studentId) ?? []).filter((g) => g.graderId === user.id);
 
-  // Rotation: ask before the workspace loads and before any analysis runs (PLAN §3).
-  if (access.via === "allocated" && mine.length > 0 && !alloc?.overrideConfirmed && !graded && !viewOnly) {
+  // Rotation: ask before the workspace loads and before any analysis runs (PLAN §3) — whoever holds the student,
+  // admins included. Archived courses are read-only, so there is nothing to confirm.
+  const ownAllocation = alloc?.graderId === user.id;
+  if (ownAllocation && mine.length > 0 && !alloc?.overrideConfirmed && !graded && !viewOnly && task.courseStatus !== "archived") {
     return (
       <div className="mx-auto max-w-xl px-5 py-10" data-testid="rotation-interstitial">
         <h1 className="flex items-center gap-2 text-xl font-semibold">

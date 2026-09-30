@@ -33,6 +33,12 @@ export async function confirmRotationAction(formData: FormData): Promise<void> {
   const user = await requireUser();
   const taskId = id(formData.get("taskId"));
   const studentId = id(formData.get("studentId"));
-  confirmRotation(getDb(), actorOf(user), taskId, studentId);
+  try {
+    confirmRotation(getDb(), actorOf(user), taskId, studentId);
+  } catch (error) {
+    // reassigned meanwhile (or deactivated): back to the queue, which shows the current list
+    if (error instanceof AccessDeniedError || error instanceof DomainError) redirect(`/queue/${taskId}`);
+    throw error;
+  }
   redirect(`/review/${taskId}/${studentId}`);
 }

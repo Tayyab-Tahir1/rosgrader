@@ -97,7 +97,7 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
   const graderNames = new Map(o.graders.map((g) => [g.id, g.name]));
   const rows = o.rows.filter(
     (r) =>
-      (!q || r.student.name.toLowerCase().includes(q) || (r.student.code ?? "").includes(q)) &&
+      (!q || r.student.name.toLowerCase().includes(q) || (r.student.code ?? "").toLowerCase().includes(q)) &&
       (!graderFilter || r.cells.some((c) => c.graderId === graderFilter)) &&
       (!statusFilter || r.cells.some((c) => c.status === statusFilter)) &&
       (!lateOnly || r.cells.some((c) => c.late)) &&

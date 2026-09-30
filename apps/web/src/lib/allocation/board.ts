@@ -7,6 +7,7 @@ import type { Db } from "@/lib/db/db";
 import {
   allocationDrops,
   allocations,
+  courseStudents,
   distributionRuns,
   type DistributionKind,
   gradeDrafts,
@@ -51,9 +52,12 @@ export interface PoolEntry {
   studentId: number;
   name: string;
   code: string | null;
-  kind: "dropped" | "new";
+  /** dropped by their grader · held by a deactivated grader · newly eligible, never assigned */
+  kind: "dropped" | "orphaned" | "new";
   late: boolean;
   drop?: { graderId: number; graderName: string; reason: string | null; at: Date };
+  /** For "orphaned": the deactivated grader still holding the allocation. */
+  heldBy?: { graderId: number; graderName: string };
   prior: PriorGrading[];
 }
 
@@ -79,7 +83,7 @@ function pool(db: Reader) {
     .sort((a, b) => a.id - b.id);
 }
 
-/** Graders who got the +1 on the most recent earlier task of the course that was distributed. */
+/** Graders holding the +1 on the most recent earlier task of the course that was distributed (latest record). */
 function extrasOfPreviousTask(db: Reader, taskId: number, courseId: number): Set<number> {
   const current = db.select().from(tasks).where(eq(tasks.id, taskId)).get()!;
   const earlier = db
@@ -91,13 +95,8 @@ function extrasOfPreviousTask(db: Reader, taskId: number, courseId: number): Set
     .sort(compareTasks)
     .reverse();
   for (const t of earlier) {
-    const run = db
-      .select()
-      .from(distributionRuns)
-      .where(and(eq(distributionRuns.taskId, t.id), inArray(distributionRuns.kind, ["distribute", "distribute_new"])))
-      .orderBy(desc(distributionRuns.id))
-      .all();
-    if (run.length > 0) return new Set(run.flatMap((r) => r.extraGraderIds));
+    const run = db.select().from(distributionRuns).where(eq(distributionRuns.taskId, t.id)).orderBy(desc(distributionRuns.id)).get();
+    if (run) return new Set(run.extraGraderIds);
   }
   return new Set();
 }
@@ -118,9 +117,10 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
   const task = loadTask(db, taskId);
   const courseId = task.courseId!;
   const people = pool(db);
+  const active = new Set(people.map((p) => p.id));
   const names = new Map(db.select({ id: users.id, name: users.fullName }).from(users).all().map((u) => [u.id, u.name]));
-  const allocs = db.select().from(allocations).where(eq(allocations.taskId, taskId)).all();
-  const allocated = new Set(allocs.map((a) => a.studentId));
+  const allAllocs = db.select().from(allocations).where(eq(allocations.taskId, taskId)).all();
+  const allocated = new Set(allAllocs.map((a) => a.studentId));
   const drops = db
     .select()
     .from(allocationDrops)
@@ -148,6 +148,10 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
     db.select({ s: gradeDrafts.studentId, g: gradeDrafts.graderId }).from(gradeDrafts).where(eq(gradeDrafts.taskId, taskId)).all().map((d) => `${d.s}:${d.g}`),
   );
   const prior = priorGradings(db, taskId);
+  const state = new Map(eligibility.map((e) => [e.studentId, e.result.state]));
+  // Allocations still held by deactivated users go back to the pool (ungraded ones only).
+  const orphaned = allAllocs.filter((a) => !active.has(a.graderId) && !graded.has(a.studentId));
+  const allocs = allAllocs.filter((a) => !orphaned.includes(a));
   const late = (id: number) => {
     const s = subs.get(id);
     return Boolean(s && isEffectivelyLate(s));
@@ -156,7 +160,8 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
 
   const poolEntries: PoolEntry[] = [];
   for (const d of drops) {
-    if (allocated.has(d.studentId)) continue;
+    // still waiting only while nobody holds the student and the work still needs grading
+    if (allocated.has(d.studentId) || state.get(d.studentId) !== "eligible") continue;
     poolEntries.push({
       studentId: d.studentId,
       name: name(d.studentId),
@@ -165,6 +170,17 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
       late: late(d.studentId),
       drop: { graderId: d.graderId, graderName: names.get(d.graderId) ?? "Unknown", reason: d.reason, at: d.droppedAt },
       prior: prior.get(d.studentId) ?? [],
+    });
+  }
+  for (const a of orphaned) {
+    poolEntries.push({
+      studentId: a.studentId,
+      name: name(a.studentId),
+      code: studentRows.get(a.studentId)?.code ?? null,
+      kind: "orphaned",
+      late: late(a.studentId),
+      heldBy: { graderId: a.graderId, graderName: names.get(a.graderId) ?? "Unknown" },
+      prior: prior.get(a.studentId) ?? [],
     });
   }
   const counts = { eligible: 0, waiting_extension: 0, not_submitted: 0, draft: 0, already_graded: 0, task_removed: 0, allocated: allocs.length };
@@ -191,6 +207,7 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
     courseTotal: totals.get(p.id) ?? 0,
     gotExtraLast: extras.has(p.id),
   }));
+  // loads of active graders only: deactivated users' students are part of the pool above
   const { targets } = fairTargets(allocs.length + poolEntries.length, planGraders);
   const lastRun = db.select().from(distributionRuns).where(eq(distributionRuns.taskId, taskId)).orderBy(desc(distributionRuns.id)).get();
 
@@ -224,9 +241,19 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
     pool: poolEntries.sort((x, y) => Number(x.kind === "new") - Number(y.kind === "new") || x.name.localeCompare(y.name, "en", { numeric: true })),
     waiting: waiting.sort((a, b) => a.until.getTime() - b.until.getTime()),
     counts,
-    distributed: allocs.length > 0 || lastRun !== undefined,
+    distributed: allAllocs.length > 0 || lastRun !== undefined,
     lastRun: lastRun ? { kind: lastRun.kind, at: lastRun.createdAt, by: names.get(lastRun.createdBy) ?? "Unknown" } : null,
   };
+}
+
+/** The student must be enrolled in the task's course. */
+export function assertEnrolled(db: Reader, courseId: number, studentId: number): void {
+  const row = db
+    .select({ id: courseStudents.id })
+    .from(courseStudents)
+    .where(and(eq(courseStudents.courseId, courseId), eq(courseStudents.studentId, studentId)))
+    .get();
+  if (!row) throw new DomainError("student_not_enrolled", "This student is not in this course");
 }
 
 export interface Preview {
@@ -245,7 +272,7 @@ export function previewDistribution(db: Reader, actor: Actor, taskId: number, ki
   if (kind === "distribute" && board.distributed) {
     throw new DomainError("already_distributed", "This task was already distributed — use “Distribute new” for later arrivals");
   }
-  const entries = board.pool.filter((p) => (kind === "rebalance" ? p.kind === "dropped" : p.kind === "new"));
+  const entries = board.pool.filter((p) => (kind === "rebalance" ? p.kind !== "new" : p.kind === "new"));
   const counts = new Map(board.graders.map((g) => [g.id, g.courseTotal]));
   const extras = extrasOfPreviousTask(db, taskId, board.task.courseId);
   const graders: PlanGrader[] = board.graders.map((g) => ({ id: g.id, load: g.load, courseTotal: counts.get(g.id) ?? 0, gotExtraLast: extras.has(g.id) }));
@@ -275,7 +302,16 @@ export function applyDistribution(db: Db, actor: Actor, taskId: number, kind: Di
     }
     if (preview.plan.assignments.length === 0) throw new DomainError("nothing_to_assign", "Nobody to assign");
     for (const a of preview.plan.assignments) {
-      tx.insert(allocations).values({ taskId, studentId: a.studentId, graderId: a.graderId, assignedBy: admin.id, assignedAt: now }).run();
+      const held = tx.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, a.studentId))).get();
+      if (held) {
+        // a deactivated grader's student (Rebalance): move it
+        tx.update(allocations)
+          .set({ graderId: a.graderId, assignedBy: admin.id, assignedAt: now, overrideConfirmed: false, openedAt: null })
+          .where(eq(allocations.id, held.id))
+          .run();
+      } else {
+        tx.insert(allocations).values({ taskId, studentId: a.studentId, graderId: a.graderId, assignedBy: admin.id, assignedAt: now }).run();
+      }
       if (kind === "rebalance") {
         tx.update(allocationDrops)
           .set({ resolvedAt: now, resolvedBy: admin.id, resolvedTo: a.graderId })
@@ -285,9 +321,8 @@ export function applyDistribution(db: Db, actor: Actor, taskId: number, kind: Di
     }
     const counts: Record<string, number> = {};
     for (const a of preview.plan.assignments) counts[a.graderId] = (counts[a.graderId] ?? 0) + 1;
-    tx.insert(distributionRuns)
-      .values({ taskId, kind, counts, extraGraderIds: kind === "rebalance" ? [] : preview.plan.extras, createdBy: admin.id, createdAt: now })
-      .run();
+    // who now holds the +1 on this task (the next task's split rotates on it)
+    tx.insert(distributionRuns).values({ taskId, kind, counts, extraGraderIds: preview.plan.extras, createdBy: admin.id, createdAt: now }).run();
     audit(
       tx,
       {
@@ -317,7 +352,8 @@ export function reassignStudent(
 ) {
   return db.transaction((tx) => {
     const admin = assertAdmin(tx, actor);
-    assertTaskWritable(tx, taskId);
+    const course = assertTaskWritable(tx, taskId);
+    assertEnrolled(tx, course.id, studentId);
     const grader = tx.select().from(users).where(eq(users.id, graderId)).get();
     if (!grader || !grader.active) throw new DomainError("grader_inactive", "Choose an active grader");
     const graded = tx

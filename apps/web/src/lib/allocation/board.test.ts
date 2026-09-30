@@ -174,3 +174,81 @@ describe("allocation board", () => {
     expect(() => applyDistribution(db, actor(w.admin), w.t2.id, "distribute", fresh.fingerprint, now)).toThrow(/archived/);
   });
 });
+
+describe("review round 1 — allocation", () => {
+  let db: Db;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+  });
+
+  it("a second drop of the same student (after an outside re-allocation) does not crash; the old drop is closed", () => {
+    const w = setup(db, 2);
+    const [a] = makeStudents(db, w.course.id, 1, 0);
+    makeSubmission(db, w.t2.id, a.id);
+    makeAllocation(db, w.t2.id, a.id, w.graders[0].id);
+    dropStudent(db, actor(w.graders[0]), w.t2.id, a.id, "x", now);
+    // e.g. the Excel import re-allocates without resolving the drop
+    makeAllocation(db, w.t2.id, a.id, w.graders[1].id);
+    expect(() => dropStudent(db, actor(w.graders[1]), w.t2.id, a.id, "y", now)).not.toThrow();
+    const open = db.select().from(allocationDrops).all().filter((d) => d.resolvedAt === null);
+    expect(open.map((d) => d.reason)).toEqual(["y"]);
+  });
+
+  it("graded students cannot be dropped (not even by admins) and never re-enter the pool", () => {
+    const w = setup(db, 1);
+    const [a, b] = makeStudents(db, w.course.id, 2, 0);
+    makeSubmission(db, w.t2.id, a.id);
+    makeSubmission(db, w.t2.id, b.id);
+    makeAllocation(db, w.t2.id, a.id, w.admin.id);
+    makeGrade(db, w.t2.id, a.id, w.admin.id, 5);
+    expect(() => dropStudent(db, actor(w.admin), w.t2.id, a.id, null, now)).toThrow(/graded/);
+    // a drop recorded before the student got graded elsewhere is filtered out of the pool
+    makeAllocation(db, w.t2.id, b.id, w.graders[0].id);
+    dropStudent(db, actor(w.graders[0]), w.t2.id, b.id, null, now);
+    makeGrade(db, w.t2.id, b.id, w.admin.id, 5);
+    expect(loadBoard(db, actor(w.admin), w.t2.id, now).pool).toEqual([]);
+  });
+
+  it("records who actually holds the +1 after Distribute new, and rotates from the latest record", () => {
+    const w = setup(db, 4); // 5 people
+    const t3 = makeTask(db, w.course.id, "Task 3.1", 3, now);
+    const s = makeStudents(db, w.course.id, 28, 0);
+    for (const st of s.slice(0, 27)) makeSubmission(db, w.t2.id, st.id);
+    const first = distribute(db, actor(w.admin), w.t2.id, "distribute"); // 6·6·5·5·5
+    expect(loadSummary(first.loads)).toBe("6 · 6 · 5 · 5 · 5");
+    makeSubmission(db, w.t2.id, s[27].id);
+    const second = distribute(db, actor(w.admin), w.t2.id, "distribute_new"); // 6·6·6·5·5
+    const holders = [...second.loads].filter(([, n]) => n === 6).map(([g]) => g).sort();
+    const runs = db.select().from(distributionRuns).all();
+    expect([...runs.at(-1)!.extraGraderIds].sort()).toEqual(holders);
+    for (const st of s) makeSubmission(db, t3.id, st.id);
+    const next = distribute(db, actor(w.admin), t3.id, "distribute"); // 28 / 5 → 3 get +1: both non-holders first
+    const others = [...second.loads.keys()].filter((g) => !holders.includes(g));
+    expect(others.every((g) => next.extras.includes(g))).toBe(true);
+    expect(next.extras.filter((g) => holders.includes(g))).toHaveLength(1);
+  });
+
+  it("students of a deactivated grader wait in the pool and Rebalance moves them", () => {
+    const w = setup(db, 2);
+    const s = makeStudents(db, w.course.id, 3, 0);
+    for (const st of s) makeSubmission(db, w.t2.id, st.id);
+    distribute(db, actor(w.admin), w.t2.id, "distribute");
+    const gone = w.graders[1];
+    db.update(users).set({ active: false }).where(eq(users.id, gone.id)).run();
+    const board = loadBoard(db, actor(w.admin), w.t2.id, now);
+    const orphan = board.pool.filter((p) => p.kind === "orphaned");
+    expect(orphan).toHaveLength(1);
+    expect(board.graders.reduce((n, g) => n + g.target, 0)).toBe(3);
+    distribute(db, actor(w.admin), w.t2.id, "rebalance");
+    expect(db.select().from(allocations).all().every((a) => a.graderId !== gone.id)).toBe(true);
+    expect(db.select().from(allocations).all()).toHaveLength(3);
+  });
+
+  it("reassign refuses students outside the task's course", () => {
+    const w = setup(db, 1);
+    const other = makeCourse(db, 999, "Other");
+    const [stranger] = makeStudents(db, other.id, 1, 500);
+    expect(() => reassignStudent(db, actor(w.admin), w.t2.id, stranger.id, w.admin.id)).toThrow(/not in this course/);
+  });
+});

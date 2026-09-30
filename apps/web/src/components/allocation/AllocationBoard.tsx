@@ -97,7 +97,7 @@ export function AllocationBoard({
                 data-testid="pool-entry"
                 className={cn(
                   "flex flex-wrap items-center gap-2 rounded-[var(--panel-radius)] border bg-surface px-3 py-2",
-                  p.kind === "dropped" ? "border-warn/50 shadow-[inset_3px_0_0_var(--status-warn)]" : "border-rule",
+                  p.kind !== "new" ? "border-warn/50 shadow-[inset_3px_0_0_var(--status-warn)]" : "border-rule",
                 )}
               >
                 <span className="min-w-0 flex-1">

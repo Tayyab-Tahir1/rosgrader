@@ -38,10 +38,21 @@ export function dropStudent(db: Db, actor: Actor, taskId: number, studentId: num
       .where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId)))
       .get();
     if (!alloc || alloc.graderId !== user.id) throw new AccessDeniedError("Only the grader this student is allocated to can drop them");
+    const graded = tx
+      .select({ id: grades.id })
+      .from(grades)
+      .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
+      .get();
+    if (graded) throw new DomainError("already_graded", "This student is already graded and cannot be dropped");
     if (user.role !== "admin" && gradingStarted(tx, taskId, studentId, user.id)) {
       throw new DomainError("grading_started", "Grading has started — ask an admin to reassign this student");
     }
     tx.delete(allocations).where(eq(allocations.id, alloc.id)).run();
+    // An older drop can still be open when someone re-allocated the student outside the board (e.g. Excel import).
+    tx.update(allocationDrops)
+      .set({ resolvedAt: now, resolvedTo: user.id })
+      .where(and(eq(allocationDrops.taskId, taskId), eq(allocationDrops.studentId, studentId), isNull(allocationDrops.resolvedAt)))
+      .run();
     const drop = tx.insert(allocationDrops).values({ taskId, studentId, graderId: user.id, reason: text, droppedAt: now }).returning().get();
     audit(tx, { actorId: user.id, action: "allocation.drop", target: `task:${taskId}/student:${studentId}`, meta: { reason: text } }, now);
     return drop;

@@ -1,10 +1,9 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { Calculator, Gavel } from "lucide-react";
+import { Gavel } from "lucide-react";
 import type { Metadata } from "next";
-import { AdjustButton, OverrideButton, RemoveAdjustmentButton } from "@/components/grades/AdjustmentDialogs";
+import { AdjustButton, OverrideButton, RecomputeButton, RemoveAdjustmentButton } from "@/components/grades/AdjustmentDialogs";
 import { Table, Td, Th, Tr } from "@/components/data/DataTable";
 import { PageHeader } from "@/components/shell/AppShell";
-import { Button } from "@/components/ui/button";
 import { loadTask } from "@/lib/allocation/access";
 import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
@@ -57,12 +56,7 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
         }
         actions={
           !readOnly && (
-            <form action={recomputeAction}>
-              <input type="hidden" name="taskId" value={taskId} />
-              <Button type="submit" size="sm" variant="outline">
-                <Calculator aria-hidden /> Recompute late penalties
-              </Button>
-            </form>
+            <RecomputeButton taskId={taskId} action={recomputeAction} />
           )
         }
       />

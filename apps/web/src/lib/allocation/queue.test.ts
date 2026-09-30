@@ -176,7 +176,7 @@ describe("drop and rotation confirmation", () => {
     expect(db.select().from(auditLog).where(eq(auditLog.action, "allocation.drop")).all()).toHaveLength(1);
   });
 
-  it("graders cannot drop someone else's student or after grading started; admins can drop their own anyway", () => {
+  it("graders cannot drop someone else's student or after grading started; admins can after a draft, nobody once graded", () => {
     const [a, b, c] = w.s;
     makeAllocation(db, w.t2.id, a.id, w.bravo.id);
     expect(() => dropStudent(db, actor(w.alpha), w.t2.id, a.id, null)).toThrow(AccessDeniedError);
@@ -184,8 +184,11 @@ describe("drop and rotation confirmation", () => {
     makeDraft(db, w.t2.id, b.id, w.alpha.id);
     expect(() => dropStudent(db, actor(w.alpha), w.t2.id, b.id, null)).toThrow(DomainError);
     makeAllocation(db, w.t2.id, c.id, w.admin.id);
-    makeGrade(db, w.t2.id, c.id, w.admin.id, 5);
+    makeDraft(db, w.t2.id, c.id, w.admin.id);
     expect(() => dropStudent(db, actor(w.admin), w.t2.id, c.id, null)).not.toThrow();
+    makeAllocation(db, w.t2.id, c.id, w.admin.id);
+    makeGrade(db, w.t2.id, c.id, w.admin.id, 5);
+    expect(() => dropStudent(db, actor(w.admin), w.t2.id, c.id, null)).toThrow(/already graded/);
   });
 
   it("archived courses refuse drops", () => {
@@ -211,5 +214,31 @@ describe("drop and rotation confirmation", () => {
     makeGrade(db, w.t2.id, a.id, w.alpha.id, 8);
     db.insert(scoreOverrides).values({ taskId: w.t2.id, studentId: a.id, value: 4, reason: "x", createdBy: w.admin.id, createdAt: new Date() }).run();
     expect(loadQueue(db, actor(w.alpha), w.t2.id)[0].points).toBe(4);
+  });
+});
+
+describe("review round 1 — queue", () => {
+  let db: Db;
+  let w: ReturnType<typeof world>;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    w = world(db);
+  });
+
+  it("never shows a student as similar to themselves", () => {
+    const [a, b] = w.s;
+    const sa = makeSubmission(db, w.t2.id, a.id);
+    makeAllocation(db, w.t2.id, a.id, w.alpha.id);
+    makeAnalysis(db, sa, { pass: 1, fail: 0, needsHuman: 0 }, [{ studentId: a.id, score: 0.99 }, { studentId: b.id, score: 0.6 }]);
+    expect(loadQueue(db, actor(w.alpha), w.t2.id)[0].similarity).toMatchObject({ studentId: b.id, score: 0.6 });
+  });
+
+  it("measures lateness from the extended deadline when an extension applies", () => {
+    const [a] = w.s;
+    const ext = new Date(due.getTime() + DAY);
+    makeSubmission(db, w.t2.id, a.id, { at: new Date(ext.getTime() + 3_600_000), late: true, extensionUntil: ext });
+    makeAllocation(db, w.t2.id, a.id, w.alpha.id);
+    expect(loadQueue(db, actor(w.alpha), w.t2.id)[0].lateByMs).toBe(3_600_000);
   });
 });

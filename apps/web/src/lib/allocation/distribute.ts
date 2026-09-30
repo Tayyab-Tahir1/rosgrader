@@ -37,7 +37,7 @@ export interface Plan {
   targets: Map<number, number>;
   /** Final load per grader (existing + new). */
   loads: Map<number, number>;
-  /** Graders who received the +1 of the remainder. */
+  /** Graders holding the +1 of the remainder after the plan (what the next task rotates on). */
   extras: number[];
   repeats: number;
   /** Students no allowed grader could take. */
@@ -115,12 +115,12 @@ function minCostFlow(nodes: number, edges: Edge[][], s: number, t: number): void
  */
 export function planDistribution(students: readonly PlanStudent[], graders: readonly PlanGrader[]): Plan {
   const existing = graders.reduce((s, g) => s + g.load, 0);
-  const { targets, extras } = fairTargets(existing + students.length, graders);
+  const { targets } = fairTargets(existing + students.length, graders);
   const loads = new Map(graders.map((g) => [g.id, g.load]));
   const sortedStudents = [...students].sort((a, b) => a.id - b.id);
   const sortedGraders = [...graders].sort((a, b) => a.id - b.id);
   if (sortedGraders.length === 0 || sortedStudents.length === 0) {
-    return { assignments: [], targets, loads, extras, repeats: 0, unassigned: sortedStudents.map((s) => s.id) };
+    return { assignments: [], targets, loads, extras: plusOneHolders(loads), repeats: 0, unassigned: sortedStudents.map((s) => s.id) };
   }
   const cap = capacities(sortedGraders, targets);
 
@@ -163,7 +163,18 @@ export function planDistribution(students: readonly PlanStudent[], graders: read
     assignments.push({ studentId: st.id, graderId: g.id, repeat });
     loads.set(g.id, (loads.get(g.id) ?? 0) + 1);
   });
-  return { assignments, targets, loads, extras, repeats: assignments.filter((a) => a.repeat).length, unassigned };
+  return { assignments, targets, loads, extras: plusOneHolders(loads), repeats: assignments.filter((a) => a.repeat).length, unassigned };
+}
+
+/** Who holds the +1 of an uneven split: loads above ⌊total/g⌋ (empty when everyone has the same). */
+export function plusOneHolders(loads: ReadonlyMap<number, number>): number[] {
+  if (loads.size === 0) return [];
+  const total = [...loads.values()].reduce((s, n) => s + n, 0);
+  const base = Math.floor(total / loads.size);
+  return [...loads]
+    .filter(([, n]) => n > base)
+    .map(([id]) => id)
+    .sort((a, b) => a - b);
 }
 
 /** "9 · 9 · 8 · 8 · 8" — loads in descending order, as the preview shows them. */

@@ -22,8 +22,9 @@ export interface QueueRowView {
   state: "to-do" | "in-progress" | "graded";
   points: string;
   checks: CheckCounts | null;
-  similarity: { label: string; strong: boolean; title: string } | null;
+  similarity: { label: string; shortLabel: string; strong: boolean; title: string } | null;
   rotationLabel: string | null;
+  rotationShort: string | null;
   mine: RotationEntryView[];
   others: RotationEntryView[];
   /** Opening asks for confirmation first (graded before, not yet confirmed). */
@@ -163,7 +164,8 @@ export function QueueTable({
                     {row.extension && <StatusChip status="extension" label={`Ext. ${row.extension}`} />}
                     {row.similarity && (
                       <span title={row.similarity.title} data-testid="similarity-chip">
-                        <StatusChip status={row.similarity.strong ? "fail" : "warn"} label={row.similarity.label} />
+                        <StatusChip status={row.similarity.strong ? "fail" : "warn"} label={row.similarity.label} className="max-xl:hidden" />
+                        <StatusChip status={row.similarity.strong ? "fail" : "warn"} label={row.similarity.shortLabel} className="xl:hidden" />
                       </span>
                     )}
                   </span>
@@ -181,6 +183,7 @@ export function QueueTable({
                   {row.rotationLabel ? (
                     <RotationCard
                       label={row.rotationLabel}
+                      shortLabel={row.rotationShort ?? undefined}
                       heading={`You graded ${row.name} before`}
                       mine={row.mine}
                       others={row.others}

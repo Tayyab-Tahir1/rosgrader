@@ -49,7 +49,7 @@ export interface PoolEntryView {
   studentId: number;
   name: string;
   code: string | null;
-  kind: "dropped" | "new";
+  kind: "dropped" | "orphaned" | "new";
   late: boolean;
   badge: string | null;
   droppedBy: number | null;

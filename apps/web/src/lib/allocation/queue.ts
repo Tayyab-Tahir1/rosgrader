@@ -99,10 +99,11 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
     const sub = subs.get(studentId);
     const run = sub ? runs.find((r) => r.submissionId === sub.id && r.versionHash === sub.versionHash) : undefined;
     const report = run ? parseReport(run.report) : null;
-    const top = report ? similarityHits(report)[0] : undefined;
+    const top = report ? similarityHits(report).find((h) => h.studentId !== studentId) : undefined;
     const level = top ? similarityLevel(top.score, settings.similarity) : "none";
-    const late =
-      sub && task.dueAt && sub.timemodified && isEffectivelyLate(sub) ? sub.timemodified.getTime() - task.dueAt.getTime() : null;
+    // measured from the effective deadline: the later of the due date and an extension
+    const deadline = task.dueAt ? Math.max(task.dueAt.getTime(), sub?.extensionUntil?.getTime() ?? 0) : null;
+    const late = sub && deadline !== null && sub.timemodified && isEffectivelyLate(sub) ? sub.timemodified.getTime() - deadline : null;
     const graded = current.has(studentId);
     const history = prior.get(studentId) ?? [];
     return {

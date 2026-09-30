@@ -91,8 +91,28 @@ describe("course overview", () => {
     db.update(grades).set({ updatedAt: new Date("2026-09-11T10:00:00Z") }).where(eq(grades.studentId, w.s[0].id)).run();
     const tl = studentTimeline(db, actor(w.admin), w.s[0].id);
     expect(tl.tasks[0].events.map((e) => e.kind)).toEqual(["submitted", "dropped", "assigned", "graded"]);
-    expect(tl.tasks[0].openDrop).toMatchObject({ grader: "Grader Alpha", reason: "conflict" });
+    // re-allocated afterwards: the drop stays in the history but no longer "needs reassignment"
+    expect(tl.tasks[0].openDrop).toBeNull();
+    expect(tl.tasks[0].events.find((e) => e.kind === "dropped")).toMatchObject({ grader: "Grader Alpha", reason: "conflict" });
     expect(tl.audit.map((a) => a.action)).toContain("allocation.drop");
     expect(() => studentTimeline(db, actor(w.g), w.s[0].id)).toThrow(AccessDeniedError);
+  });
+});
+
+describe("review round 1 — overview", () => {
+  it("a drop left open by an outside re-allocation is not shown once someone holds the student", () => {
+    testEnv();
+    const db = memoryDb();
+    const admin = makeUser(db, "admin", "A", "a@example.test");
+    const g = makeUser(db, "grader", "G", "g@example.test");
+    const course = makeCourse(db, 1);
+    const t = makeTask(db, course.id, "Task 1", 1, null);
+    const [s] = makeStudents(db, course.id, 1, 0);
+    makeSubmission(db, t.id, s.id);
+    makeAllocation(db, t.id, s.id, g.id);
+    dropStudent(db, { id: g.id, role: "grader" }, t.id, s.id, null);
+    makeAllocation(db, t.id, s.id, admin.id);
+    expect(courseOverview(db, { id: admin.id, role: "admin" }, course.id).rows[0].cells[0].dropped).toBeNull();
+    expect(studentTimeline(db, { id: admin.id, role: "admin" }, s.id).tasks[0].openDrop).toBeNull();
   });
 });

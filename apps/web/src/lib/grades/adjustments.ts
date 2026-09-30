@@ -4,6 +4,7 @@ import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { gradeAdjustments, grades, type LatePenaltyConfig, scoreOverrides, submissions, tasks } from "@/lib/db/schema";
+import { assertEnrolled } from "@/lib/allocation/board";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { round2 } from "./score";
 import { taskSettingsOf } from "./settings";
@@ -41,9 +42,10 @@ export function latePenaltyPoints(
   return { points: round2(config.cap === null ? raw : Math.min(raw, config.cap)), daysLate };
 }
 
-function assertCanAdjust(tx: Tx, actor: Actor, taskId: number): void {
+function assertCanAdjust(tx: Tx, actor: Actor, taskId: number, studentId?: number): void {
   assertAdmin(tx, actor);
-  assertTaskWritable(tx, taskId);
+  const course = assertTaskWritable(tx, taskId);
+  if (studentId !== undefined) assertEnrolled(tx, course.id, studentId);
 }
 
 /** Admin: ± points with a required reason (e.g. "bonus: extra feature"). */
@@ -52,7 +54,7 @@ export function addAdjustment(db: Db, actor: Actor, taskId: number, studentId: n
   if (p === 0) throw new DomainError("invalid_points", "An adjustment of 0 points changes nothing");
   const r = reasonOf(reason);
   return db.transaction((tx) => {
-    assertCanAdjust(tx, actor, taskId);
+    assertCanAdjust(tx, actor, taskId, studentId);
     const row = tx.insert(gradeAdjustments).values({ taskId, studentId, kind: "manual", points: p, reason: r, createdBy: actor.id, createdAt: now }).returning().get();
     audit(tx, { actorId: actor.id, action: "grade.adjustment_add", target: `task:${taskId}/student:${studentId}`, meta: { id: row.id, points: p, reason: r } }, now);
     return row;
@@ -80,7 +82,7 @@ export function setOverride(db: Db, actor: Actor, taskId: number, studentId: num
   const v = pointsOf(value, "The final score");
   const r = reasonOf(reason);
   return db.transaction((tx) => {
-    assertCanAdjust(tx, actor, taskId);
+    assertCanAdjust(tx, actor, taskId, studentId);
     const prev = tx
       .select()
       .from(scoreOverrides)
@@ -164,5 +166,33 @@ export function recomputeLatePenalties(db: Db, actor: Actor, taskId: number, now
     }
     audit(tx, { actorId: actor.id, action: "grade.late_penalty_recompute", target: `task:${taskId}`, meta: { changed, penalised } }, now);
     return { changed, penalised };
+  });
+}
+
+/**
+ * System refresh after a Moodle sync (submission times / extensions may have changed): re-applies the rule to
+ * every graded student of the course's tasks that have the penalty on, or still carry one. Returns the number of
+ * task × student results whose penalty changed.
+ */
+export function refreshLatePenalties(db: Db, courseId: number, now = new Date()): number {
+  return db.transaction((tx) => {
+    let changed = 0;
+    const list = tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.courseId, courseId)).all();
+    for (const t of list) {
+      const enabled = taskSettingsOf(tx, t.id).latePenalty.enabled;
+      const carried = tx
+        .select({ s: gradeAdjustments.studentId, p: gradeAdjustments.points })
+        .from(gradeAdjustments)
+        .where(and(eq(gradeAdjustments.taskId, t.id), eq(gradeAdjustments.kind, "late_penalty"), isNull(gradeAdjustments.removedAt)))
+        .all();
+      if (!enabled && carried.length === 0) continue;
+      const before = new Map(carried.map((c) => [c.s, c.p]));
+      const graded = tx.select({ s: grades.studentId }).from(grades).where(and(eq(grades.taskId, t.id), eq(grades.isCurrent, true))).all();
+      for (const g of graded) {
+        const p = syncLatePenalty(tx, t.id, g.s, now);
+        if (-p !== (before.get(g.s) ?? 0)) changed += 1;
+      }
+    }
+    return changed;
   });
 }

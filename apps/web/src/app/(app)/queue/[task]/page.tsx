@@ -43,13 +43,15 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
     similarity: row.similarity
       ? {
           label: `Similar to ${row.similarity.name} · ${pct(row.similarity.score)}`,
+          shortLabel: `Similar · ${pct(row.similarity.score)}`,
           strong: row.similarity.level === "strong",
           title: `High similarity — review. ${row.similarity.name}${row.similarity.code ? ` (${row.similarity.code})` : ""} scores ${pct(row.similarity.score)}.`,
         }
       : null,
     rotationLabel: row.mine.length > 0 ? `You graded in ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
+    rotationShort: row.mine.length > 0 ? `You: ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
     mine: rotationEntries(row.mine, row.studentId, (p) => p.graderId === viewerId),
-    others: rotationEntries(row.others, row.studentId, () => false),
+    others: rotationEntries(row.others, row.studentId, () => false, { private: true }),
     needsConfirm: row.mine.length > 0 && !confirmed.has(row.studentId) && row.state !== "graded",
     canDrop: row.canDrop,
     href: `/review/${taskId}/${row.studentId}`,

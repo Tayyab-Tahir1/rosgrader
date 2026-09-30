@@ -33,7 +33,7 @@ export default async function ImportExportPage() {
           Reads the Task sheets (grader, done, comments, package numbers) and the Overview. The dry run lists every change; nothing is written until
           you apply. {course.status === "archived" && "This course is archived — import is disabled."}
         </p>
-        <WorkbookImport disabled={course.status === "archived"} />
+        <WorkbookImport disabled={course.status === "archived"} courseId={course.id} />
       </section>
       <section className="grid gap-3 bg-surface px-5 py-5" aria-labelledby="export-title">
         <h2 id="export-title" className="flex items-center gap-2 text-sm font-semibold">

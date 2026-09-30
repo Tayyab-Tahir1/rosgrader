@@ -24,6 +24,7 @@ export interface RotationEntryView {
  */
 export function RotationCard({
   label,
+  shortLabel,
   heading,
   mine,
   others,
@@ -32,6 +33,8 @@ export function RotationCard({
 }: {
   /** Chip text, e.g. "You graded in Task 1, 2". */
   label: string;
+  /** Narrow screens (< xl), e.g. "Task 1, 2". */
+  shortLabel?: string;
   heading: string;
   mine: RotationEntryView[];
   others: RotationEntryView[];
@@ -79,7 +82,16 @@ export function RotationCard({
         )}
       >
         <History className="size-3 shrink-0" aria-hidden strokeWidth={2.5} />
-        <span className={cn("truncate", compact && "sr-only")}>{label}</span>
+        {shortLabel && !compact ? (
+          <>
+            <span className="truncate xl:hidden" aria-hidden>
+              {shortLabel}
+            </span>
+            <span className="truncate max-xl:sr-only">{label}</span>
+          </>
+        ) : (
+          <span className={cn("truncate", compact && "sr-only")}>{label}</span>
+        )}
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content

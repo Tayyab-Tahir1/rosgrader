@@ -74,10 +74,14 @@ export async function saveSettingsAction(_prev: SettingsState, formData: FormDat
         graceMinutes: num(formData.get("penaltyGrace"), 0),
       },
     });
-    // A changed late-penalty rule applies to the grades already saved (visible system adjustments).
-    const { changed } = recomputeLatePenalties(getDb(), actorOf(admin), taskId);
     revalidatePath(`/admin/tasks/${taskId}/settings`);
-    return { ok: changed > 0 ? `Settings saved; late penalty updated on ${changed} grade${changed > 1 ? "s" : ""}.` : "Settings saved." };
+    // A changed late-penalty rule applies to the grades already saved (visible system adjustments).
+    try {
+      const { changed } = recomputeLatePenalties(getDb(), actorOf(admin), taskId);
+      return { ok: changed > 0 ? `Settings saved; late penalty updated on ${changed} grade${changed > 1 ? "s" : ""}.` : "Settings saved." };
+    } catch (error) {
+      return { error: `Settings saved, but the late penalties could not be updated: ${error instanceof Error ? error.message : "unknown error"}` };
+    }
   } catch (error) {
     return refusal(error);
   }

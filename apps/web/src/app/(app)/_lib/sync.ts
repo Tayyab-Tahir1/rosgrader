@@ -5,6 +5,7 @@ import { getDb } from "@/lib/db/db";
 import { moodleClientFromEnv } from "@/lib/moodle/client";
 import { MoodleAuthError } from "@/lib/moodle/errors";
 import { syncCourseIfStale } from "@/lib/moodle/sync";
+import { refreshLatePenalties } from "@/lib/grades/adjustments";
 
 export type SyncNotice = { kind: "relogin" } | { kind: "error"; message: string } | null;
 
@@ -21,10 +22,12 @@ export async function syncIfStale(user: User, courseId: number): Promise<SyncNot
     return { kind: "relogin" };
   }
   try {
-    await Promise.race([
+    const result = await Promise.race([
       syncCourseIfStale({ db: getDb(), moodle: moodleClientFromEnv() }, courseId, token),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("Moodle did not answer within 20 s")), 20_000)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Moodle did not answer within 20 s")), 20_000)),
     ]);
+    // submission times and extensions may have moved: keep the automatic late penalties in line
+    if (result) refreshLatePenalties(getDb(), courseId);
     return null;
   } catch (error) {
     if (error instanceof MoodleAuthError) return { kind: "relogin" };

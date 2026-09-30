@@ -7,6 +7,7 @@ import { getDb } from "@/lib/db/db";
 import { moodleClientFromEnv } from "@/lib/moodle/client";
 import { addOrUpdateCourseFromMoodle, archiveCourse, listMyMoodleCourses, type MoodleCourseOption, unarchiveCourse } from "@/lib/moodle/courses";
 import { syncCourse } from "@/lib/moodle/sync";
+import { refreshLatePenalties } from "@/lib/grades/adjustments";
 import { moodleErrorMessage, ownMoodleToken } from "../../_lib/sync";
 
 export type CourseActionState = { ok?: string; error?: string; options?: MoodleCourseOption[] };
@@ -53,6 +54,7 @@ export async function syncCourseAction(_prev: CourseActionState, formData: FormD
   try {
     const courseId = id(formData.get("courseId"));
     const r = await withToken((token) => syncCourse({ db: getDb(), moodle: moodleClientFromEnv() }, courseId, token));
+    refreshLatePenalties(getDb(), courseId);
     revalidatePath("/admin/tasks");
     return { ok: `Synced: ${r.submissions.created} new and ${r.submissions.updated} changed submissions.${r.warnings.length ? ` ${r.warnings.join(" ")}` : ""}` };
   } catch (error) {

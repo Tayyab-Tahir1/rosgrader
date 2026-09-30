@@ -40,7 +40,7 @@ function List<T>({ title, rows, head, cells }: { title: string; rows: T[]; head:
 }
 
 /** Upload the grading workbook: dry run shows the diff; apply writes it (one transaction, audited). */
-export function WorkbookImport({ disabled }: { disabled: boolean }) {
+export function WorkbookImport({ disabled, courseId }: { disabled: boolean; courseId: number }) {
   const form = useRef<HTMLFormElement>(null);
   const [busy, setBusy] = useState<"dry-run" | "apply" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +56,8 @@ export function WorkbookImport({ disabled }: { disabled: boolean }) {
       return;
     }
     data.set("mode", mode);
+    // the server refuses when the current course changed since this page was opened (another tab)
+    data.set("courseId", String(courseId));
     setBusy(mode);
     setError(null);
     try {

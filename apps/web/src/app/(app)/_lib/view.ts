@@ -51,8 +51,19 @@ export function relative(date: Date, now = new Date()): string {
   return `${duration(ms)} ago`;
 }
 
-/** Hover-card entries; "Open that grade" links only where the viewer may open them (their own or admin). */
-export function rotationEntries(list: PriorGrading[], studentId: number, canOpen: (p: PriorGrading) => boolean): RotationEntryView[] {
+/**
+ * Hover-card entries; "Open that grade" links only where the viewer may open them (their own or admin).
+ * `private` keeps other graders' points, dates and comments out of a grader's page payload (task + name only).
+ */
+export function rotationEntries(
+  list: PriorGrading[],
+  studentId: number,
+  canOpen: (p: PriorGrading) => boolean,
+  opts: { private?: boolean } = {},
+): RotationEntryView[] {
+  if (opts.private) {
+    return list.map((p) => ({ taskId: p.taskId, taskTitle: p.taskTitle, graderName: p.graderName, gradedAt: null, points: "", comment: null, href: null }));
+  }
   return list.map((p) => ({
     taskId: p.taskId,
     taskTitle: p.taskTitle,

@@ -100,7 +100,7 @@ export function studentTimeline(db: Reader, actor: Actor, studentId: number): St
     for (const a of score?.adjustments ?? []) events.push({ kind: "adjustment", at: a.createdAt, points: a.points, reason: a.reason, system: a.kind === "late_penalty" });
     if (score?.override) events.push({ kind: "override", at: score.override.createdAt, value: score.override.value, reason: score.override.reason });
     events.sort((a, b) => a.at.getTime() - b.at.getTime());
-    const open = drops.find((d) => !d.resolvedAt);
+    const open = alloc ? undefined : drops.find((d) => !d.resolvedAt);
     return {
       taskId: t.id,
       title: t.title,

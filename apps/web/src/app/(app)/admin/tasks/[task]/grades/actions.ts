@@ -61,9 +61,10 @@ export async function clearOverrideAction(_p: AdjustState, fd: FormData): Promis
   });
 }
 
-export async function recomputeAction(fd: FormData): Promise<void> {
-  const admin = await requireAdmin();
-  const taskId = id(fd.get("taskId"));
-  recomputeLatePenalties(getDb(), actorOf(admin), taskId);
-  revalidatePath(`/admin/tasks/${taskId}/grades`);
+export async function recomputeAction(_p: AdjustState, fd: FormData): Promise<AdjustState> {
+  return run((actor) => {
+    const taskId = id(fd.get("taskId"));
+    recomputeLatePenalties(getDb(), actor, taskId);
+    return taskId;
+  });
 }

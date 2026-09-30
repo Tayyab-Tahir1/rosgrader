@@ -55,6 +55,9 @@ export async function POST(request: Request): Promise<Response> {
   const file = form.get("file");
   if (!(file instanceof File) || file.size === 0) return Response.json({ error: "Choose an .xlsx file" }, { status: 400, headers: noStore });
   if (file.size > MAX_BYTES) return Response.json({ error: "The workbook is larger than 10 MB" }, { status: 413, headers: noStore });
+  if (Number(form.get("courseId")) !== course.id) {
+    return Response.json({ error: "The current course changed in another tab — reload this page and run the dry run again" }, { status: 409, headers: noStore });
+  }
   const mode = form.get("mode") === "apply" ? "apply" : "dry-run";
   try {
     const wb = await importGradingWorkbook(new Uint8Array(await file.arrayBuffer()));

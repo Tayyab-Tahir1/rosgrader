@@ -31,7 +31,7 @@ test("the queue warns about students graded before: summary, highlighted rows la
   // rotation rows are the last three and carry the highlight + chip
   for (const i of [5, 6, 7]) {
     await expect(rows.nth(i)).toHaveAttribute("data-rotation", "true");
-    await expect(rows.nth(i).getByTestId("rotation-chip")).toHaveText("You graded in Task 1");
+    await expect(rows.nth(i).getByTestId("rotation-chip")).toContainText("You graded in Task 1");
   }
   await expect(rows.nth(0)).not.toHaveAttribute("data-rotation", "true");
   // similarity is flagged with neutral wording
@@ -129,4 +129,13 @@ test("the course switcher lists every course and switching changes the task list
   await page.getByRole("button", { name: "Switch task" }).click();
   await page.getByRole("menuitem", { name: "Task 3.1" }).click();
   await expect(page).toHaveURL(new RegExp(`/queue/${other.tasks.t31.id}$`));
+});
+
+test("a grader's page never carries other graders' points or comments (only task and name)", async ({ browser }) => {
+  const page = await signIn(browser, "grader.bravo@example.test");
+  await page.goto(`/queue/${demo.tasks.t2.id}`);
+  await expect(page.getByTestId("queue-row").first()).toBeVisible();
+  const html = await page.content();
+  // Student 22's Task 1 grade by Grader Alpha carries this comment
+  expect(html).not.toContain("Clean package, nodes named correctly");
 });
