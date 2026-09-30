@@ -28,7 +28,10 @@ export type AttemptRunner = (
 export interface AttemptLimits {
   attemptTimeoutMs: number;
   maxConcurrent: number;
+  /** Attempts per email per `emailWindowMs` (short: a known user can't be locked out for long). */
   perEmail: number;
+  emailWindowMs: number;
+  /** Attempts overall per `windowMs`. */
   global: number;
   windowMs: number;
   /** Finished attempts stay readable this long, then are forgotten. */
@@ -39,6 +42,7 @@ export const DEFAULT_LIMITS: AttemptLimits = {
   attemptTimeoutMs: 3 * 60_000,
   maxConcurrent: 2,
   perEmail: 5,
+  emailWindowMs: 5 * 60_000,
   global: 20,
   windowMs: 15 * 60_000,
   retainMs: 5 * 60_000,
@@ -78,7 +82,7 @@ export class AttemptManager {
     private readonly log: Logger,
     private readonly limits: AttemptLimits = DEFAULT_LIMITS,
   ) {
-    this.perEmail = new SlidingWindowLimiter(limits.perEmail, limits.windowMs);
+    this.perEmail = new SlidingWindowLimiter(limits.perEmail, limits.emailWindowMs);
     this.global = new SlidingWindowLimiter(limits.global, limits.windowMs);
     this.sweeper = setInterval(() => this.sweep(), Math.min(limits.retainMs, 30_000));
     this.sweeper.unref();

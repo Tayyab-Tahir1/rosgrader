@@ -20,6 +20,11 @@ export interface DriverTiming {
   stuckMs: number;
   /** An unrecognised page is tolerated this long (redirect chains, slow loads). */
   unknownGraceMs: number;
+  /**
+   * Longest wait on one MFA page (number match, push, code entry) before the attempt ends as mfa_timeout, so
+   * parked attempts can't hold the concurrency slots for the whole attempt limit.
+   */
+  waitMs: number;
   /** Small random pause before typing/clicking, [min, max] ms. */
   humanDelayMs: readonly [number, number];
   /** Per navigation / request timeout. */
@@ -30,6 +35,7 @@ export const PRODUCTION_TIMING: DriverTiming = {
   pollMs: 400,
   stuckMs: 20_000,
   unknownGraceMs: 20_000,
+  waitMs: 60_000,
   humanDelayMs: [350, 1100],
   navTimeoutMs: 30_000,
 };
@@ -243,14 +249,21 @@ export class LoginDriver {
         await this.chooseProof();
         return null;
       case "number_match":
+        this.failIfIdle(kind);
         this.emit({ state: "mfa_number", number: detection.number ?? "" });
         return null;
       case "push":
+        this.failIfIdle(kind);
         this.emit({ state: "push_wait" });
         return null;
       case "totp":
         return this.onTotpPage(detection);
     }
+  }
+
+  /** Waiting on the user (MFA pages): bounded by `waitMs` so a parked attempt frees its slot. */
+  private failIfIdle(kind: PageKind): void {
+    if (this.stuckFor() > this.deps.timing.waitMs) throw new RelayError("mfa_timeout", `idle:${kind}`);
   }
 
   private stuck(kind: PageKind): null {
@@ -272,7 +285,9 @@ export class LoginDriver {
       this.totpPending = false;
       this.totpTries += 1;
       if (this.totpTries >= MAX_TOTP_TRIES) throw new RelayError("mfa_denied", "totp_tries");
+      this.current = { kind: "totp", since: Date.now() };
     }
+    this.failIfIdle("totp");
     this.emit({ state: "totp_required", retry: this.totpTries > 0 });
     return null;
   }

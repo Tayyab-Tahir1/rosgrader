@@ -5,7 +5,7 @@ import type { DriverTiming } from "../../src/driver";
 import { Logger } from "../../src/logger";
 import { FakeSso, type FakeSsoOptions, type FakeUser } from "./fake-sso";
 
-export const FAST: DriverTiming = { pollMs: 50, stuckMs: 3000, unknownGraceMs: 1500, humanDelayMs: [0, 5], navTimeoutMs: 10_000 };
+export const FAST: DriverTiming = { pollMs: 50, stuckMs: 3000, unknownGraceMs: 1500, waitMs: 15_000, humanDelayMs: [0, 5], navTimeoutMs: 10_000 };
 
 /** Synthetic accounts. Passwords are unique marker strings so a leak is easy to grep for. */
 export const PASSWORD = "Synthetic-Pa55word!relay-marker";
@@ -46,6 +46,7 @@ export async function harness(
   options: Partial<FakeSsoOptions> = {},
   limits: Partial<AttemptLimits> = {},
   idp: "fake" | "untrusted" = "fake",
+  timing: Partial<DriverTiming> = {},
 ): Promise<Harness> {
   const fake = await new FakeSso({ users: USERS, ...options }).start();
   const logs: string[] = [];
@@ -56,7 +57,7 @@ export async function harness(
     headless: true,
     wwwroot: fake.moodleUrl,
     idpOrigins: idp === "fake" ? [new URL(fake.idpUrl).origin] : ["https://login.microsoftonline.com"],
-    timing: FAST,
+    timing: { ...FAST, ...timing },
     launch: async (o) => {
       const browser = await chromium.launch({ channel: o.channel || undefined, headless: o.headless });
       browsers.push(browser);

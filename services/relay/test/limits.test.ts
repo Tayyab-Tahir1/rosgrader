@@ -42,6 +42,15 @@ describe("rate limits and concurrency", () => {
     m.close();
   });
 
+  it("per-email window is shorter than the global one (5 per 5 min by default)", () => {
+    expect(DEFAULT_LIMITS).toMatchObject({ perEmail: 5, emailWindowMs: 5 * 60_000, windowMs: 15 * 60_000 });
+    const { m } = manager({ perEmail: 1, emailWindowMs: 1000, global: 100, maxConcurrent: 10 });
+    expect(m.create("a@example.test", "x", 0).ok).toBe(true);
+    expect(m.create("a@example.test", "x", 500)).toMatchObject({ ok: false, code: "rate_limited", retryAfterSec: 1 });
+    expect(m.create("a@example.test", "x", 1001).ok).toBe(true);
+    m.close();
+  });
+
   it("rejects malformed input without recording a hit", () => {
     const { m } = manager({ perEmail: 1 });
     expect(m.create("not-an-email", "x")).toEqual({ ok: false, code: "invalid" });
@@ -82,7 +91,8 @@ describe("config", () => {
     const c = loadConfig(base);
     expect(c).toMatchObject({ host: "127.0.0.1", port: 7790, channel: "chrome", headless: true, wwwroot: "https://moodle.taltech.ee" });
     expect(c.idpOrigins).toEqual(["https://login.microsoftonline.com"]);
-    expect(c.limits).toMatchObject({ attemptTimeoutMs: 180_000, maxConcurrent: 2, perEmail: 5 });
+    expect(c.limits).toMatchObject({ attemptTimeoutMs: 180_000, maxConcurrent: 2, perEmail: 5, emailWindowMs: 300_000 });
+    expect(c.timing.waitMs).toBe(60_000);
   });
 
   it("requires a long shared secret", () => {

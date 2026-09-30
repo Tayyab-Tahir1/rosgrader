@@ -193,7 +193,7 @@ describe("typed errors", () => {
   });
 
   it("attempt timeout → timeout, and the browser is closed", async () => {
-    h = await harness({}, { attemptTimeoutMs: 2500 });
+    h = await harness({}, { attemptTimeoutMs: 2500 }, "fake", { waitMs: 60_000 });
     const id = start(h.manager, "push@example.test");
     await waitFor(h.manager, id, isState("push_wait"));
     expect(errorOf(await waitFor(h.manager, id, settled))).toBe("timeout");
@@ -208,6 +208,27 @@ describe("typed errors", () => {
     expect(h.manager.get(id)).toBeUndefined();
     expect(h.manager.cancel(id)).toBe(false);
     await allBrowsersClosed(h);
+  });
+});
+
+describe("parked attempts (fix round 1, item 4)", () => {
+  it("a TOTP page left unanswered ends as mfa_timeout after the wait limit and frees its slot", async () => {
+    h = await harness({}, { maxConcurrent: 1 }, "fake", { waitMs: 2000 });
+    const id = start(h.manager, "totp@example.test");
+    await waitFor(h.manager, id, isState("totp_required"));
+    expect(h.manager.create("push@example.test", PASSWORD)).toMatchObject({ ok: false, code: "busy" });
+    const view = await waitFor(h.manager, id, settled, 10_000);
+    expect(errorOf(view)).toBe("mfa_timeout");
+    expect(h.logs.some((l) => l.includes("idle:totp"))).toBe(true);
+    await expect.poll(() => h!.manager.running()).toBe(0);
+    expect(h.manager.create("push@example.test", PASSWORD).ok).toBe(true);
+  });
+
+  it("an unanswered push ends after the wait limit, well before the attempt limit", async () => {
+    h = await harness({}, { attemptTimeoutMs: 120_000 }, "fake", { waitMs: 2000 });
+    const id = start(h.manager, "push@example.test");
+    await waitFor(h.manager, id, isState("push_wait"));
+    expect(errorOf(await waitFor(h.manager, id, settled, 10_000))).toBe("mfa_timeout");
   });
 });
 

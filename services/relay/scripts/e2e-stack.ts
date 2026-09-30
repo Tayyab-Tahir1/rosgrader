@@ -40,7 +40,7 @@ async function main(): Promise<void> {
       headless: true,
       wwwroot: fake.moodleUrl,
       idpOrigins: [new URL(fake.idpUrl).origin],
-      timing: { pollMs: 100, stuckMs: 8000, unknownGraceMs: 5000, humanDelayMs: [0, 20], navTimeoutMs: 15_000 },
+      timing: { pollMs: 100, stuckMs: 8000, unknownGraceMs: 5000, waitMs: 45_000, humanDelayMs: [0, 20], navTimeoutMs: 15_000 },
     }),
     log,
     { ...DEFAULT_LIMITS, perEmail: 100, global: 500, attemptTimeoutMs: 60_000 },

@@ -25,7 +25,9 @@ Relay (`~/.config/rosgrader/relay.env`, mode 0600; template `services/relay/.env
 | `RELAY_HEADLESS` | `1` | `0` opens a visible window (local debugging only). |
 | `RELAY_ATTEMPT_TIMEOUT_MS` | `180000` | Hard limit per attempt (browser closed afterwards). |
 | `RELAY_MAX_CONCURRENT` | `2` | Running attempts at once (more → HTTP 429 `busy`). |
-| `RELAY_RATE_PER_EMAIL` / `RELAY_RATE_GLOBAL` / `RELAY_RATE_WINDOW_MS` | `5` / `20` / `900000` | Sliding-window limits (→ HTTP 429 `rate_limited` with `Retry-After`). |
+| `RELAY_RATE_PER_EMAIL` / `RELAY_RATE_EMAIL_WINDOW_MS` | `5` / `300000` | Per-email sliding window (→ HTTP 429 `rate_limited` with `Retry-After`). |
+| `RELAY_RATE_GLOBAL` / `RELAY_RATE_WINDOW_MS` | `20` / `900000` | Global sliding window. |
+| `RELAY_WAIT_TIMEOUT_MS` | `60000` | Longest wait on one MFA page (number match, push, code entry) → `mfa_timeout (idle:<page>)`. Other pages: 20 s. |
 | `RELAY_HUMAN_DELAY_MS` | `350-1100` | Random pause before each type/click. |
 | `DEBUG` | — | Must **not** contain `pw:` (Playwright API logs would print typed text); the relay refuses to start. |
 
@@ -38,6 +40,7 @@ Web app (`apps/web/.env.local` / `~/.config/rosgrader/env`):
 | `RELAY_SHARED_SECRET` | — | Same value as the relay's. |
 | `MOODLE_URL` | `https://moodle.taltech.ee` | Moodle REST endpoint for identity resolution. |
 | `ROSGRADER_MANUAL_LOGIN` | `0` | `1` forces the manual token sign-in on (escape hatch when no admin can sign in to toggle it). |
+| `ROSGRADER_TRUSTED_PROXY_HOPS` | `1` | Reverse proxies appending to `X-Forwarded-For` (Tailscale Funnel = 1). Web-side limits key on that hop from the right; entries further left are client-supplied and ignored. Serve the app on `127.0.0.1` so it's only reachable through the proxy. |
 
 ## systemd user unit (sketch for S7)
 
@@ -75,13 +78,38 @@ journalctl --user -u rosgrader-relay -f
 Google Chrome must be installed system-wide (`google-chrome --version`; newpc has 143). Never run
 `playwright install` on the server.
 
+## Abuse controls (who can make the relay try a password)
+
+1. **Pre-check (web).** `/login/relay` contacts the relay only when the typed email could be admitted: an active
+   user, the bootstrap email while no admin exists, or a valid invite in the flow (and its bound email, if set).
+   Anyone else gets the generic "isn't set up for ROSGrader" copy; the relay is not called and no relay budget is
+   spent. Starts are padded to ~350–500 ms either way. So newpc can't be used to spray passwords at arbitrary
+   TalTech accounts.
+2. **Per-client limit (web):** 10 starts / 15 min per client (trusted proxy hop), checked before the body is read;
+   bodies over 8 KB are refused. Manual token sign-ins have their own 10 / 15 min.
+3. **Relay limits:** 2 concurrent attempts, 5 per email / 5 min, 20 overall / 15 min; MFA pages time out after 60 s,
+   other pages after 20 s, the whole attempt after 3 min.
+
+**Trade-off of the per-email limit.** Only pre-checked emails (known users, invitees, the bootstrap admin) reach
+it, so it protects exactly those accounts from password guessing through us — and, symmetrically, someone who
+knows a grader's email can burn that grader's budget and block their Uni-ID sign-in for up to 5 minutes at a time
+(they still need a valid invite or a real user's email, and the per-client limit slows them). The short 5-minute
+window keeps that lockout brief; Microsoft's own smart lockout still applies to real guesses. If it's abused,
+admins can turn on the manual token sign-in, which doesn't use the relay.
+
+**Manual token sign-in trust.** Whoever holds a valid Moodle mobile-app token for an account *is* that account (the
+same trust the Moodle app gives it). The page issues a signed 15-minute passport, the pasted link's md5 must match
+it and the site, the token must belong to the `moodle_mobile_app` service (its site info lists
+`tool_mobile_get_config`), and S1's Moodle-user-id binding still applies.
+
 ## Logs
 
 JSON lines on stdout. Events: `attempt.start` (attempt id + 12-hex **hash** of the email), `attempt.state`,
 `driver.page` (`kind` + `origin` of every page seen), `driver.launch`, `attempt.done`, `attempt.error` (`code`,
 `detail`), `attempt.rate_limited`, `attempt.busy`, `http.unauthorized`. Passwords, tokens, email addresses and
-page URLs with query strings are never logged; a redactor also scrubs each attempt's password from every line
-while it runs (tested: `test/driver.test.ts` › "the password never appears in logs or attempt state").
+page URLs with query strings are never logged; a redactor also scrubs each attempt's password (plain and
+JSON-escaped, reference-counted, only secrets of ≥ 8 characters) from every line while it runs (tested:
+`test/driver.test.ts` › "the password never appears in logs or attempt state", `test/logger.test.ts`).
 No tracing, video, HAR or screenshots are ever recorded.
 
 ## Patching selectors after Microsoft changes a page
@@ -103,7 +131,7 @@ No tracing, video, HAR or screenshots are ever recorded.
 | Symptom (web copy / relay code) | Likely cause | Action |
 |---|---|---|
 | `bad_credentials` | Wrong password or unknown account (`#passwordError` / `#usernameError`). | User retries (5 per 15 min). |
-| `mfa_denied` / `mfa_timeout` | Denied in Authenticator, not answered, or 3 wrong codes. | User retries and approves. |
+| `mfa_denied` / `mfa_timeout` | Denied in Authenticator, not answered (Microsoft's timeout, or ours after 60 s on one MFA page: detail `idle:<page>`), or 3 wrong codes. | User retries and approves. |
 | `unsupported_mfa` | Only FIDO key / Windows Hello / other methods offered. | Manual token sign-in. |
 | `interaction_required` + `proof_up` | "More information required" (security-info registration). | User finishes it at moodle.taltech.ee in their browser. |
 | `interaction_required` + `blocked` / `ms_error` | Conditional access, locked account, AADSTS error. | User signs in normally once / contacts TalTech IT. |
@@ -114,5 +142,7 @@ No tracing, video, HAR or screenshots are ever recorded.
 | `timeout` | 3 minutes passed (slow MFA, hung page). | User retries. |
 | `busy` / `rate_limited` | Limits hit. | Wait; adjust limits only if real traffic needs it. |
 | `identity_failed` (web) | Token OK but `core_user_get_users_by_field` gave no email, or Moodle down. | Check the capability report / Moodle status. |
+| `not_invited` (web, relay never called) | Typed email is not an active user / bootstrap / invite email. | Invite them, or check the address they type. |
+| `typed_email_mismatch` (web) | Signed in fine, but the Moodle profile email differs from the typed one. | They must type the address Moodle has (the invite must be for it). |
 | `relay_unavailable` (web) | Relay down or secret mismatch (401 in relay log). | `systemctl --user status rosgrader-relay`; compare secrets. |
 | Every attempt `internal` right after `starting` | Browser launch or in-page script failure (e.g. a loader injecting helpers into serialized functions). | Run `npm test` (includes a full login under tsx); check `google-chrome --version`. |

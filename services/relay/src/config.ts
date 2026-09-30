@@ -60,9 +60,14 @@ export function loadConfig(env: Env = process.env): RelayConfig {
       attemptTimeoutMs: int(env, "RELAY_ATTEMPT_TIMEOUT_MS", DEFAULT_LIMITS.attemptTimeoutMs, 1000),
       maxConcurrent: int(env, "RELAY_MAX_CONCURRENT", DEFAULT_LIMITS.maxConcurrent),
       perEmail: int(env, "RELAY_RATE_PER_EMAIL", DEFAULT_LIMITS.perEmail),
+      emailWindowMs: int(env, "RELAY_RATE_EMAIL_WINDOW_MS", DEFAULT_LIMITS.emailWindowMs, 1000),
       global: int(env, "RELAY_RATE_GLOBAL", DEFAULT_LIMITS.global),
       windowMs: int(env, "RELAY_RATE_WINDOW_MS", DEFAULT_LIMITS.windowMs, 1000),
     },
-    timing: { ...PRODUCTION_TIMING, humanDelayMs: [delay[0], delay[1]] },
+    timing: {
+      ...PRODUCTION_TIMING,
+      waitMs: int(env, "RELAY_WAIT_TIMEOUT_MS", PRODUCTION_TIMING.waitMs, 1000),
+      humanDelayMs: [delay[0], delay[1]],
+    },
   };
 }

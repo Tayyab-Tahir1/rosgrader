@@ -45,6 +45,8 @@ npm run dev
 ## 3. Sign in
 
 1. Open <http://localhost:3000/login>. The user types their Uni-ID email + password and presses **Sign in with Uni-ID**.
+   The email must be the bootstrap email (first run) — anyone else needs an invite first (the relay is only
+   contacted for admissible emails) — and it must equal the Moodle **profile** email.
 2. Expected: "Signing in…" → one of **number match** (big number), **Check your phone** (push) or **Enter the code**
    → approve on the phone → redirect to `/admin/overview` (bootstrap admin).
 3. Record, from terminal A, the sequence of `driver.page` kinds (e.g. `email → password → number_match → kmsi`)
