@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from .pyast import ModuleFacts, analyse_source
 from .unpack import Unpacked, open_text
@@ -68,8 +69,19 @@ class Submission:
         from .mjcf import parse_mjcf
 
         if rel not in self._mjcf:
-            self._mjcf[rel] = parse_mjcf(rel, self.text(rel))
+            self._mjcf[rel] = parse_mjcf(rel, self.text(rel), self._include_loader(rel))
         return self._mjcf[rel]
+
+    def _include_loader(self, rel: str) -> Callable[[str], str | None]:
+        """Resolve `<include file=...>` relative to the including file, only to files of this submission."""
+        base = posixpath.dirname(rel)
+        known = set(self.files)
+
+        def load(name: str) -> str | None:
+            target = posixpath.normpath(posixpath.join(base, name.replace("\\", "/")))
+            return self.text(target) if target in known else None
+
+        return load
 
     def main_mjcf(self) -> tuple[str | None, "Model | None"]:
         """The MJCF file with the most bodies (ties: shortest path)."""

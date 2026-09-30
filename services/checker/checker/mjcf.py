@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from typing import Callable
 
 import defusedxml.ElementTree as SafeET
 
@@ -17,7 +18,9 @@ from .xmltext import strip_xml_comments
 
 Vec = tuple[float, float, float]
 Quat = tuple[float, float, float, float]
+Pose = tuple[Vec, Quat]
 MAX_DEPTH = 64
+ORIGIN: Vec = (0.0, 0.0, 0.0)
 IDENTITY: Quat = (1.0, 0.0, 0.0, 0.0)
 GEOM_DEFAULTS = {"type": "sphere", "contype": "1", "conaffinity": "1", "group": "0"}
 JOINT_DEFAULTS = {"type": "hinge", "axis": "0 0 1"}
@@ -300,7 +303,8 @@ class _Parser:
                         _floats(a.get("fullinertia")) or None, _vec(a.get("pos")), orientation(a, self.comp),
                         self.line(el))
 
-    def body(self, el: ET.Element, parent: str | None, cls: str | None, depth: int = 0) -> None:
+    def body(self, el: ET.Element, parent: str | None, cls: str | None, depth: int = 0,
+             frame: Pose = (ORIGIN, IDENTITY)) -> None:
         if depth > MAX_DEPTH:
             self.warnings.append(f"bodies nested deeper than {MAX_DEPTH} levels ignored")
             return
@@ -311,22 +315,72 @@ class _Parser:
                 self.warnings.append(f"duplicate body name {name!r} at line {self.line(el)}")
             name = f"<{'duplicate ' + name if name else 'unnamed body'} {self._anon}>"
         cls = el.get("childclass") or cls
-        body = Body(name, parent, _vec(el.get("pos")), orientation(el.attrib, self.comp), self.line(el))
+        pos, quat = compose(frame, (_vec(el.get("pos")), orientation(el.attrib, self.comp)))
+        body = Body(name, parent, pos, quat, self.line(el))
         self.bodies[name] = body
         self.order.append(name)
         if parent is not None:
             self.bodies[parent].children.append(name)
+        self.children(el, body, cls, depth)
+
+    def children(self, el: ET.Element, body: Body | None, cls: str | None, depth: int,
+                 frame: Pose = (ORIGIN, IDENTITY)) -> None:
+        """Body (or worldbody) contents; `<frame>` poses compose into the bodies and geoms they contain."""
         for child in el:
-            if child.tag in ("joint", "freejoint"):
+            if child.tag == "body":
+                self.body(child, body.name if body else None, cls, depth + 1, frame)
+            elif child.tag == "frame" and depth < MAX_DEPTH:
+                inner = compose(frame, (_vec(child.get("pos")), orientation(child.attrib, self.comp)))
+                self.children(child, body, child.get("childclass") or cls, depth + 1, inner)
+            elif child.tag == "include":
+                self.warnings.append(f"<include file={child.get('file')!r}> at line {self.line(child)} not followed")
+            elif body is None:
+                continue
+            elif child.tag in ("joint", "freejoint"):
                 body.joints.append(self.joint(child, cls))
             elif child.tag == "geom":
-                body.geoms.append(self.geom(child, cls))
+                geom = self.geom(child, cls)
+                geom.pos, geom.quat = compose(frame, (geom.pos, geom.quat))
+                body.geoms.append(geom)
             elif child.tag == "inertial":
                 body.inertial = self.inertial(child)
-            elif child.tag == "body":
-                self.body(child, name, cls, depth + 1)
-            elif child.tag in ("frame", "include"):
-                self.warnings.append(f"<{child.tag}> at line {self.line(child)} is not supported")
+
+
+def compose(outer: "Pose", inner: "Pose") -> "Pose":
+    """Pose `inner` expressed in the frame `outer` -> pose in the parent of `outer`."""
+    rotated = qrot(outer[1], inner[0])
+    return ((outer[0][0] + rotated[0], outer[0][1] + rotated[1], outer[0][2] + rotated[2]),
+            qnorm(qmul(outer[1], inner[1])))
+
+
+Loader = Callable[[str], "str | None"]
+MAX_INCLUDES = 20
+
+
+def expand_includes(root: ET.Element, loader: Loader | None, warnings: list[str]) -> None:
+    """Replace `<include file=...>` by the children of the included `<mujoco>` (path safety is the loader's)."""
+    budget = [MAX_INCLUDES]
+
+    def walk(el: ET.Element, depth: int) -> None:
+        for idx, child in list(enumerate(el))[::-1]:
+            if child.tag != "include":
+                walk(child, depth)
+                continue
+            text = loader(child.get("file", "")) if loader and budget[0] > 0 and depth < 5 else None
+            if text is None:
+                continue  # stays in the tree -> reported as not followed
+            budget[0] -= 1
+            try:
+                inc = SafeET.fromstring(text)
+            except Exception:  # noqa: BLE001 - malformed or hostile XML
+                warnings.append(f"included file {child.get('file')!r} could not be parsed")
+                continue
+            walk(inc, depth + 1)
+            el.remove(child)
+            for offset, grandchild in enumerate(list(inc)):
+                el.insert(idx + offset, grandchild)
+
+    walk(root, 0)
 
 
 def _annotate_lines(text: str, root: ET.Element) -> dict[int, int]:
@@ -346,7 +400,7 @@ def _annotate_lines(text: str, root: ET.Element) -> dict[int, int]:
     return lines
 
 
-def parse_mjcf(path: str, text: str) -> Model | None:
+def parse_mjcf(path: str, text: str, loader: Loader | None = None) -> Model | None:
     """Return the model, or None if the file is not MJCF (or cannot be parsed safely)."""
     try:
         root = SafeET.fromstring(text)
@@ -354,17 +408,15 @@ def parse_mjcf(path: str, text: str) -> Model | None:
         return None
     if root.tag != "mujoco":
         return None
-    parser = _Parser(path, root, _annotate_lines(text, root))
+    lines = _annotate_lines(text, root)
+    warnings: list[str] = []
+    expand_includes(root, loader, warnings)
+    parser = _Parser(path, root, lines)
+    parser.warnings += warnings
     try:
         for world in root.findall("worldbody"):
-            for el in world:
-                if el.tag == "body":
-                    parser.body(el, None, None)
-                elif el.tag in ("frame", "include"):
-                    parser.warnings.append(f"<{el.tag}> in worldbody is not supported")
+            parser.children(world, None, None, 0)
     except (ValueError, OverflowError, RecursionError):
         return None
-    for inc in root.iter("include"):
-        parser.warnings.append(f"<include file={inc.get('file')!r}> not followed")
     return Model(path, root.get("model"), parser.bodies, parser.order, text.count("\n") + 1,
                  text.count("<!--"), parser.warnings)

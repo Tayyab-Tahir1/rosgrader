@@ -41,6 +41,10 @@ def mj_check(kind: str) -> Any:
                 return Outcome("fail", "No MuJoCo MJCF (<mujoco> with bodies) found.", details={"mjcf": None})
             out = fn(rel, model, params)
             out.details.setdefault("mjcf", rel)
+            if model.warnings and out.status == "fail":  # unsupported construct: never a confident fail
+                out.status = "warn"
+                out.summary += f" (uncertain: {model.warnings[0]})"
+                out.details["model_warnings"] = model.warnings
             return out
 
         run.__doc__ = fn.__doc__

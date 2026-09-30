@@ -55,23 +55,22 @@ def wheel_joints(rel: str, model: Model, params: dict[str, Any]) -> Outcome:
 
 @mj_check("mujoco.wheel_axis_base_y")
 def wheel_axis_base_y(rel: str, model: Model, params: dict[str, Any]) -> Outcome:
-    """Each wheel's rotation axis, expressed in the base frame, is parallel to base y."""
+    """Each wheel BODY frame's z axis, expressed in the base frame, is coaxial with base y (the rubric row)."""
     base, left, right = _wheels(model, params)
     problems, evidence, axes = [], [], {}
-    for body, name in ((left, "base_to_left_wheel"), (right, "base_to_right_wheel")):
-        joint = _wheel_joint(model, body, name)
-        if body is None or joint is None:
-            problems.append(f"{name}: wheel/joint missing")
+    for body, name in ((left, "left wheel"), (right, "right wheel")):
+        if body is None:
+            problems.append(f"{name} missing")
             continue
         _pos, quat = pose_in(model, body, base)
-        axis = qrot(quat, joint.axis)
+        axis = qrot(quat, (0.0, 0.0, 1.0))
         axes[body] = [round(a, 4) for a in axis]
-        evidence.append(ev(rel, model.bodies[body].line or None, f"{body}: joint axis in {base} frame = {axes[body]}"))
+        evidence.append(ev(rel, model.bodies[body].line or None, f"{body}: body z axis in {base} frame = {axes[body]}"))
         if not _parallel(axis, (0.0, 1.0, 0.0)):
-            problems.append(f"{body}: axis {axes[body]} not along base y")
+            problems.append(f"{body}: body z axis {axes[body]} not along base y")
     status = "fail" if problems else "pass"
-    summary = "; ".join(problems) + "." if problems else "Wheel axes are coaxial with base y."
-    return Outcome(status, summary, evidence, {"axes_in_base": axes})
+    summary = "; ".join(problems) + "." if problems else "Wheel body z axes are coaxial with base y."
+    return Outcome(status, summary, evidence, {"body_z_in_base": axes})
 
 
 @mj_check("mujoco.caster_joints")
