@@ -37,6 +37,10 @@ async function redeemInFreshContext(browser: Browser, link: string, email: strin
 }
 
 test("bootstrap admin invites a grader who joins with the grader nav", async ({ page, browser }) => {
+  const errors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
   await signInAsAdmin(page);
   const adminNav = page.getByRole("navigation", { name: "Admin navigation" });
   await expect(adminNav.getByRole("link", { name: "Users & invites" })).toBeVisible();
@@ -57,6 +61,7 @@ test("bootstrap admin invites a grader who joins with the grader nav", async ({ 
   await page.reload();
   await expect(page.getByTestId("user-row-new.grader@example.test")).toContainText("Grader");
   await expect(page.getByTestId("invite-row").first()).toContainText("Used");
+  expect(errors).toEqual([]);
 });
 
 test("an invite link works only once", async ({ page, browser }) => {

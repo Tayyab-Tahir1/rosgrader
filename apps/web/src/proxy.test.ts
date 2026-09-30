@@ -45,3 +45,15 @@ describe("proxy", () => {
     expect(setCookie).toMatch(/Path=\//);
   });
 });
+
+describe("proxy CSP", () => {
+  it("sends a fresh nonce-based CSP with every page response and forwards the nonce", () => {
+    const a = proxy(request("/login"));
+    const b = proxy(request("/login"));
+    const cspA = a.headers.get("content-security-policy") ?? "";
+    expect(cspA).toMatch(/script-src 'self' 'nonce-[\w+/=]+' 'strict-dynamic'/);
+    expect(cspA).not.toBe(b.headers.get("content-security-policy"));
+    const nonce = /'nonce-([^']+)'/.exec(cspA)?.[1];
+    expect(a.headers.get("x-middleware-request-x-nonce")).toBe(nonce);
+  });
+});
