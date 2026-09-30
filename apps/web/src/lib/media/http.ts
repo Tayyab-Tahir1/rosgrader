@@ -106,6 +106,31 @@ export function serveMedia(request: Request, id: string, ctx: MediaContext): Res
   return new Response(stream, { status: range ? 206 : 200, headers });
 }
 
+/** Read a request body, giving up (null) as soon as it exceeds `max` bytes — never buffers more. */
+async function readBody(request: Request, max: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
 const STATUS_BY_REASON: Record<string, number> = {
   unsupported_type: 415,
   too_large: 413,
@@ -127,8 +152,8 @@ export async function uploadMedia(request: Request, ctx: MediaContext & { baseUr
   if (meta.total > UPLOAD_MAX_BYTES) return json(413, { error: "Files can be at most 50 MB." });
   const declared = Number(request.headers.get("content-length") ?? "NaN");
   if (Number.isFinite(declared) && declared > CHUNK_BYTES) return json(413, { error: "Chunk too large" });
-  const chunk = new Uint8Array(await request.arrayBuffer());
-  if (chunk.length > CHUNK_BYTES) return json(413, { error: "Chunk too large" });
+  const chunk = await readBody(request, CHUNK_BYTES);
+  if (!chunk) return json(413, { error: "Chunk too large" });
   const actor: Actor = { id: ctx.user.id, role: ctx.user.role };
   try {
     const bytes = stageChunk(ctx.dir, actor.id, meta, chunk);

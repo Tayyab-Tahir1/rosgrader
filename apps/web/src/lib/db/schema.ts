@@ -440,6 +440,8 @@ export const rubricVersions = sqliteTable(
     status: text("status", { enum: RUBRIC_STATUSES }).notNull(),
     content: text("content", { mode: "json" }).$type<unknown>().notNull(),
     contentHash: text("content_hash").notNull(),
+    /** Hash of the content as last imported from Google; differs from content_hash once an admin edits the draft. */
+    importedHash: text("imported_hash"),
     createdBy: integer("created_by")
       .notNull()
       .references(() => users.id),

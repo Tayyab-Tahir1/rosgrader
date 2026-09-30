@@ -136,17 +136,53 @@ export function isGoogleContentUrl(uri: string): boolean {
 
 export const IMAGE_DOWNLOAD_MAX = 10 * 1024 * 1024;
 
-/** Download a short-lived contentUri right away (bounded size, no redirects off Google hosts). */
+const MAX_REDIRECTS = 3;
+
+async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+  if (!res.body) return new Uint8Array(await res.arrayBuffer());
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel();
+      throw new FormsApiError(413, "Image larger than 10 MB");
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+/**
+ * Download a short-lived contentUri right away. Redirects are followed by hand so every hop is checked
+ * against the Google allowlist before it is requested; the body is read with a hard 10 MB cap.
+ */
 export async function downloadImage(uri: string, fetchImpl: FetchLike = (i, init) => fetch(i, init)): Promise<Uint8Array> {
-  if (!isGoogleContentUrl(uri)) throw new FormsApiError(400, "Refusing to download an image from a non-Google host");
-  const res = await fetchImpl(uri, { signal: AbortSignal.timeout(30_000), redirect: "follow" });
-  if (!res.ok) throw new FormsApiError(res.status, `Image download failed with HTTP ${res.status}`);
-  if (res.url && !isGoogleContentUrl(res.url)) throw new FormsApiError(400, "Image download redirected off Google");
-  const declared = Number(res.headers.get("content-length") ?? "NaN");
-  if (Number.isFinite(declared) && declared > IMAGE_DOWNLOAD_MAX) throw new FormsApiError(413, "Image larger than 10 MB");
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.length > IMAGE_DOWNLOAD_MAX) throw new FormsApiError(413, "Image larger than 10 MB");
-  return bytes;
+  let url = uri;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!isGoogleContentUrl(url)) throw new FormsApiError(400, "Refusing to download an image from a non-Google host");
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(30_000), redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) throw new FormsApiError(502, "Image redirect without a location");
+      url = new URL(location, url).toString();
+      continue;
+    }
+    if (!res.ok) throw new FormsApiError(res.status, `Image download failed with HTTP ${res.status}`);
+    const declared = Number(res.headers.get("content-length") ?? "NaN");
+    if (Number.isFinite(declared) && declared > IMAGE_DOWNLOAD_MAX) throw new FormsApiError(413, "Image larger than 10 MB");
+    return readCapped(res, IMAGE_DOWNLOAD_MAX);
+  }
+  throw new FormsApiError(508, "Too many redirects downloading an image");
 }
 
 /** Service-account token for the Forms API from the JSON key named by `GOOGLE_SA_JSON` (same key as Sheets). */

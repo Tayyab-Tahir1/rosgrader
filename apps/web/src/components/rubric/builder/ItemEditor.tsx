@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { addColumn, addRow, ITEM_LABELS, move, newId, removeColumn } from "@/lib/rubrics/builder-ops";
-import { type ChoiceItem, FIELD_ROLES, type FieldRole, type GridItem, isAnswerable, type Item, type TextItem } from "@/lib/rubrics/model";
+import { type ChoiceItem, FIELD_ROLES, type FieldRole, type GridItem, isAnswerable, type Item, type Media, type TextItem } from "@/lib/rubrics/model";
 import { cn } from "@/lib/utils";
 import type { MediaUrl } from "../SheetMedia";
 import { AreaField, Checkbox, DragHandle, Field, IconButton, MoveButtons, PointsInput } from "./fields";
@@ -138,6 +138,7 @@ export interface ItemEditorProps {
   mediaUrl?: MediaUrl;
   highlighted?: boolean;
   onChange: (item: Item) => void;
+  onAddMedia: (media: Media) => void;
   onMove: (to: number) => void;
   onRemove: () => void;
   onDuplicate: () => void;
@@ -250,6 +251,7 @@ export function ItemEditor(props: ItemEditorProps) {
           disabled={disabled}
           upload={props.upload}
           mediaUrl={props.mediaUrl}
+          onAdd={props.onAddMedia}
           onChange={(media) => props.onChange({ ...item, media: media.length ? media : undefined } as Item)}
         />
       )}

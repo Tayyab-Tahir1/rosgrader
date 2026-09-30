@@ -5,7 +5,7 @@ import { assertAdmin } from "@/lib/auth/authorize";
 import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { auditLog, courses, grades, media, rubrics, rubricVersions, type RubricVersionRow, taskRubric, tasks, users } from "@/lib/db/schema";
-import { mediaOf, type Rubric, type RubricSource, rubricSchema, withDerivedKeys } from "./model";
+import { mapMedia, mediaOf, type Rubric, type RubricSource, rubricSchema, withDerivedKeys } from "./model";
 import { assertEditable, nextDraft, publish, RubricLockedError, statusAfterGrade } from "./versioning";
 
 /**
@@ -348,17 +348,30 @@ export function saveImportedRubric(
     .get();
   if (!existing) {
     const created = createRubric(db, actor, { title: content.title, taskId: opts.taskId ?? null, source: "google_form", sourceRef: opts.sourceRef, content }, now);
+    const row = versionRow(db, created.versionId);
+    db.update(rubricVersions).set({ importedHash: row.contentHash }).where(eq(rubricVersions.id, created.versionId)).run();
     return { ...created, outcome: "created" };
   }
   return db.transaction((tx) => {
     const latest = tx.select().from(rubricVersions).where(eq(rubricVersions.rubricId, existing.id)).orderBy(desc(rubricVersions.version)).limit(1).get()!;
-    const prepared = prepare({ ...content, source: "google_form", sourceRef: opts.sourceRef, version: latest.version, status: "draft" });
+    // Pictures already stored for the same form item carry over, so an import without Forms API access
+    // (or with a failed download) never loses them.
+    const known = new Map(mediaOf(fromRow(latest, null)).flatMap((m) => (m.mediaId && m.sourceRef ? [[`${m.id}|${m.sourceRef}`, m]] : [])));
+    const withKnown = mapMedia(content, (m) => {
+      const prev = m.mediaId ? undefined : known.get(`${m.id}|${m.sourceRef}`);
+      return prev ? { ...m, mediaId: prev.mediaId, alt: prev.alt } : m;
+    });
+    const prepared = prepare({ ...withKnown, source: "google_form", sourceRef: opts.sourceRef, version: latest.version, status: "draft" });
     assertMediaExist(tx, prepared);
     const hash = contentHash(prepared);
-    if (hash === latest.contentHash) return { rubricId: existing.id, versionId: latest.id, outcome: "unchanged" as const };
+    if (hash === latest.contentHash || hash === latest.importedHash) return { rubricId: existing.id, versionId: latest.id, outcome: "unchanged" as const };
     const target = { rubricId: existing.id };
     if (latest.status === "draft" && !isGraded(tx, latest.id)) {
-      tx.update(rubricVersions).set({ content: prepared, contentHash: hash, updatedAt: now }).where(eq(rubricVersions.id, latest.id)).run();
+      // Never overwrite an admin's work: only a draft untouched since its own import is replaced.
+      if (latest.importedHash !== latest.contentHash) {
+        throw new DomainError("draft_edited", `Draft v${latest.version} was edited after it was imported — publish or delete it before importing the form again.`);
+      }
+      tx.update(rubricVersions).set({ content: prepared, contentHash: hash, importedHash: hash, updatedAt: now }).where(eq(rubricVersions.id, latest.id)).run();
       audit(tx, { actorId: actor.id, action: "rubric.import", target: `rubric_version:${latest.id}`, meta: { ...target, outcome: "updated_draft", sourceRef: opts.sourceRef } }, now);
       return { rubricId: existing.id, versionId: latest.id, outcome: "updated_draft" as const };
     }
@@ -366,12 +379,49 @@ export function saveImportedRubric(
     const draft = { ...prepared, version };
     const row = tx
       .insert(rubricVersions)
-      .values({ rubricId: existing.id, version, status: "draft", content: draft, contentHash: contentHash(draft), createdBy: actor.id, createdAt: now, updatedAt: now })
+      .values({ rubricId: existing.id, version, status: "draft", content: draft, contentHash: contentHash(draft), importedHash: contentHash(draft), createdBy: actor.id, createdAt: now, updatedAt: now })
       .returning()
       .get();
     tx.update(rubrics).set({ updatedAt: now }).where(eq(rubrics.id, existing.id)).run();
     audit(tx, { actorId: actor.id, action: "rubric.import", target: `rubric_version:${row.id}`, meta: { ...target, outcome: "new_version", version, sourceRef: opts.sourceRef } }, now);
     return { rubricId: existing.id, versionId: row.id, outcome: "new_version" as const };
+  });
+}
+
+/**
+ * Fill in media ids fetched for missing pictures ("retry"), merged into the draft as it is *now* — the
+ * download may take a while and the admin may keep editing meanwhile. Only media still missing is set.
+ */
+export function attachMediaIds(
+  db: Db,
+  actor: Actor,
+  versionId: number,
+  found: Record<string, { mediaId: string; alt?: string }>,
+  now: Date = new Date(),
+): { attached: number } {
+  assertAdmin(db, actor);
+  return db.transaction((tx) => {
+    const row = versionRow(tx, versionId);
+    assertEditable(row.status);
+    if (isGraded(tx, versionId)) throw new RubricLockedError("frozen");
+    let attached = 0;
+    const next = mapMedia(fromRow(row, null), (m) => {
+      const hit = found[m.id];
+      if (!hit || m.mediaId) return m;
+      attached += 1;
+      return { ...m, mediaId: hit.mediaId, alt: hit.alt?.trim() || m.alt };
+    });
+    if (attached === 0) return { attached };
+    const prepared = prepare(next);
+    assertMediaExist(tx, prepared);
+    const hash = contentHash(prepared);
+    const untouched = row.importedHash !== null && row.importedHash === row.contentHash;
+    tx.update(rubricVersions)
+      .set({ content: prepared, contentHash: hash, ...(untouched ? { importedHash: hash } : {}), updatedAt: now })
+      .where(eq(rubricVersions.id, versionId))
+      .run();
+    audit(tx, { actorId: actor.id, action: "rubric.images_attached", target: `rubric_version:${versionId}`, meta: { rubricId: row.rubricId, attached } }, now);
+    return { attached };
   });
 }
 

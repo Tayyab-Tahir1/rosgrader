@@ -77,7 +77,8 @@ function webmDocType(b: Uint8Array): string | null {
     const csize = readVint(b, pos + cid.length);
     if (!csize) return null;
     const dataAt = pos + cid.length + csize.length;
-    if (cid.value === 0x4282) return ascii(b, dataAt, csize.value);
+    // DocType is a short ASCII string ("webm", "matroska"); anything long is not a WebM header.
+    if (cid.value === 0x4282) return csize.value <= 16 ? ascii(b, dataAt, csize.value) : null;
     pos = dataAt + csize.value;
   }
   return null;

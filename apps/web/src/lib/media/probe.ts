@@ -95,13 +95,15 @@ function mp4Duration(b: Uint8Array): number | null {
   if (version === 1) {
     if (p + 32 > mvhd.end) return null;
     timescale = u32be(b, p + 20);
+    // All-ones means "unknown" in both versions.
+    if (u32be(b, p + 24) === 0xffffffff && u32be(b, p + 28) === 0xffffffff) return null;
     duration = u32be(b, p + 24) * 2 ** 32 + u32be(b, p + 28);
   } else {
     if (p + 20 > mvhd.end) return null;
     timescale = u32be(b, p + 12);
     duration = u32be(b, p + 16);
   }
-  if (!timescale || duration === 0xffffffff) return null;
+  if (!timescale || duration === 0xffffffff || duration === 0) return null;
   return duration / timescale;
 }
 
@@ -157,7 +159,8 @@ function webmDuration(b: Uint8Array): number | null {
           }
           r = edata + esize.value;
         }
-        return duration === null || !Number.isFinite(duration) ? null : (duration * scale) / 1e9;
+        if (duration === null || !Number.isFinite(duration) || duration <= 0 || scale <= 0) return null;
+        return (duration * scale) / 1e9;
       }
       if (csize.unknown) return null;
       q = cdata + csize.value;

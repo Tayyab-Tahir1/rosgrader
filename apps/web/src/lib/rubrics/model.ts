@@ -270,6 +270,25 @@ export function mediaOf(rubric: Pick<Rubric, "sections">): Media[] {
   return rubric.sections.flatMap((s) => [...(s.media ?? []), ...s.items.flatMap((i) => [...(i.media ?? []), ...optionMedia(i)])]);
 }
 
+/** Rewrite every media reference (section, item and option media), keeping everything else. */
+export function mapMedia<R extends Pick<Rubric, "sections">>(rubric: R, fn: (m: Media) => Media): R {
+  const all = (list?: Media[]) => (list ? list.map(fn) : list);
+  return {
+    ...rubric,
+    sections: rubric.sections.map((s) => ({
+      ...s,
+      ...(s.media ? { media: all(s.media) } : {}),
+      items: s.items.map((i): Item => {
+        const base = i.media ? { ...i, media: all(i.media) } : i;
+        if (base.type === "single_choice" || base.type === "multi_choice" || base.type === "dropdown") {
+          return { ...base, options: base.options.map((o) => (o.media ? { ...o, media: all(o.media) } : o)) };
+        }
+        return base;
+      }),
+    })),
+  };
+}
+
 export function parseRubric(data: unknown): Rubric {
   return rubricSchema.parse(data);
 }

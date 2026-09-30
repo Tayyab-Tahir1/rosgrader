@@ -42,6 +42,7 @@ export default async function EditRubricPage({ params, searchParams }: PageProps
       rubricId={rubricId}
       versionId={version.id}
       status={version.status}
+      revision={version.updatedAt.toISOString()}
       content={content}
       versions={detail.versions.map((v) => ({ id: v.id, version: v.version, status: v.status }))}
       openDraftId={openDraft && openDraft.id !== version.id ? openDraft.id : null}

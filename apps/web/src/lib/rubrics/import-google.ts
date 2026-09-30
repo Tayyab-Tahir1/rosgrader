@@ -98,6 +98,9 @@ function convertItem(item: FormItem, weights: WeightMap | undefined, warnings: s
     case "checkbox": {
       const type = item.kind === "dropdown" ? "dropdown" : item.kind === "checkbox" ? "multi_choice" : "single_choice";
       const role = roleFor(item);
+      if (type === "multi_choice" && unit && weightFor(weights ?? new Map(), unit.rowKey)) {
+        warnings.push(`“${item.title}” is a tick-box question with a Numeric weight — set its option points by hand in the builder.`);
+      }
       return {
         ...base,
         type,

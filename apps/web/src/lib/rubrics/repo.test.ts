@@ -13,6 +13,7 @@ import { DEMO_RUBRIC } from "./demo";
 import { type Rubric, unitsOf } from "./model";
 import {
   assignToTask,
+  attachMediaIds,
   createRubric,
   deleteDraft,
   duplicateRubric,
@@ -199,6 +200,52 @@ describe("rubric repository", () => {
       expect(getVersion(db, admin, first.versionId).sections[1].items[0].title).toBe("Criterion 1. Renamed");
       expect(getVersion(db, admin, third.versionId)).toMatchObject({ version: 2, status: "draft", title: "Re-imported" });
       expect(db.select().from(rubricVersions).all()).toHaveLength(2);
+    });
+  });
+
+  describe("review fixes", () => {
+    const withMissingImage = (): Rubric => {
+      const r = { ...content(), source: "google_form" as const };
+      r.sections[0].media = [{ id: "m-1-0", kind: "image", mediaId: null, alt: "drawing", sourceRef: "1:0:s-blob-v1-IMAGE-x" }];
+      return r;
+    };
+
+    it("refuses to overwrite a re-imported draft that an admin edited", () => {
+      const first = saveImportedRubric(db, admin, withMissingImage(), { sourceRef: "form-2" });
+      const edited = getVersion(db, admin, first.versionId);
+      edited.title = "Hand-tuned points";
+      saveDraft(db, admin, first.versionId, edited);
+      const changed = withMissingImage();
+      changed.sections[1].items[0].title = "Criterion 1. From Google again";
+      expect(() => saveImportedRubric(db, admin, changed, { sourceRef: "form-2" })).toThrow(/edited after it was imported/);
+      expect(getVersion(db, admin, first.versionId).title).toBe("Hand-tuned points");
+    });
+
+    it("merges retried pictures into the current draft and keeps them on a later import without images", () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "rg-media-"));
+      try {
+        const { row } = saveMedia(db, admin, { bytes: png(), originalName: "p.png" }, { dir });
+        const first = saveImportedRubric(db, admin, withMissingImage(), { sourceRef: "form-3" });
+        // Meanwhile the admin edits the draft; the retry must not undo that.
+        const edited = getVersion(db, admin, first.versionId);
+        edited.description = "Edited during the download";
+        saveDraft(db, admin, first.versionId, edited);
+        expect(attachMediaIds(db, admin, first.versionId, { "m-1-0": { mediaId: row.id } })).toEqual({ attached: 1 });
+        const now = getVersion(db, admin, first.versionId);
+        expect(now.description).toBe("Edited during the download");
+        expect(now.sections[0].media?.[0].mediaId).toBe(row.id);
+        // Re-importing without Forms API access carries the stored picture over instead of dropping it.
+        const again = saveImportedRubric(db, admin, { ...withMissingImage(), description: "Edited during the download" }, { sourceRef: "form-3" });
+        expect(again.outcome).toBe("unchanged");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("never attaches pictures to a published version", () => {
+      const { versionId } = createRubric(db, admin, { title: "S", content: content() });
+      publishVersion(db, admin, versionId);
+      expect(() => attachMediaIds(db, admin, versionId, {})).toThrow(RubricLockedError);
     });
   });
 });

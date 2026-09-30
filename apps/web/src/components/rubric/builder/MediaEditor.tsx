@@ -21,6 +21,7 @@ export const ACCEPT = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video
 export function MediaEditor({
   media,
   onChange,
+  onAdd,
   upload,
   mediaUrl = defaultMediaUrl,
   disabled,
@@ -28,6 +29,8 @@ export function MediaEditor({
 }: {
   media: Media[];
   onChange: (media: Media[]) => void;
+  /** Called after an upload finishes; must append against the latest state, not the render that started it. */
+  onAdd: (media: Media) => void;
   upload?: Uploader;
   mediaUrl?: MediaUrl;
   disabled?: boolean;
@@ -46,7 +49,7 @@ export function MediaEditor({
     setProgress(0);
     try {
       const res = await upload(file, setProgress);
-      onChange([...media, newMedia(res)]);
+      onAdd(newMedia(res));
       if (res.durationUnknown) setNotice("The video doesn't state its length — it was accepted (≤ 50 MB) and flagged. Keep clips under 2 minutes.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ITEM_LABELS } from "@/lib/rubrics/builder-ops";
-import { ITEM_TYPES, type Item, type ItemType, type Section } from "@/lib/rubrics/model";
+import { ITEM_TYPES, type Item, type ItemType, type Media, type Section } from "@/lib/rubrics/model";
 import { cn } from "@/lib/utils";
 import type { MediaUrl } from "../SheetMedia";
 import { AreaField, DragHandle, Field, MoveButtons } from "./fields";
@@ -25,6 +25,9 @@ export interface SectionEditorProps {
   onRemove: () => void;
   onAddItem: (type: ItemType) => void;
   onItemChange: (item: Item) => void;
+  /** Appends uploaded media against the latest state (uploads take seconds; other edits may land meanwhile). */
+  onItemAddMedia: (itemId: string, media: Media) => void;
+  onAddSectionMedia: (media: Media) => void;
   onItemMove: (itemId: string, to: number) => void;
   onItemRemove: (itemId: string) => void;
   onItemDuplicate: (itemId: string) => void;
@@ -75,7 +78,7 @@ export function SectionEditor(props: SectionEditorProps) {
       </header>
       <AreaField label="Section text (optional)" value={section.description ?? ""} disabled={disabled} onChange={(e) => props.onChange({ description: e.target.value || undefined })} />
       {(!disabled || (section.media?.length ?? 0) > 0) && (
-        <MediaEditor label={section.title || "section"} media={section.media ?? []} disabled={disabled} upload={props.upload} mediaUrl={props.mediaUrl} onChange={(media) => props.onChange({ media: media.length ? media : undefined })} />
+        <MediaEditor label={section.title || "section"} media={section.media ?? []} disabled={disabled} upload={props.upload} mediaUrl={props.mediaUrl} onAdd={props.onAddSectionMedia} onChange={(media) => props.onChange({ media: media.length ? media : undefined })} />
       )}
       <div className="grid gap-2">
         {section.items.map((item, i) => (
@@ -89,6 +92,7 @@ export function SectionEditor(props: SectionEditorProps) {
             mediaUrl={props.mediaUrl}
             highlighted={props.highlightedItemId === item.id}
             onChange={props.onItemChange}
+            onAddMedia={(m) => props.onItemAddMedia(item.id, m)}
             onMove={(to) => props.onItemMove(item.id, to)}
             onRemove={() => props.onItemRemove(item.id)}
             onDuplicate={() => props.onItemDuplicate(item.id)}

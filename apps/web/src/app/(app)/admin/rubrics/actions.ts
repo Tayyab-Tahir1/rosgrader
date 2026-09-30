@@ -10,9 +10,10 @@ import { readWeights, sheetsClientFromEnv } from "@/lib/google/sheets";
 import { saveMedia } from "@/lib/media/store";
 import { editFormId, formsAuthFromEnv } from "@/lib/rubrics/forms-api";
 import { fetchImages, importGoogleForm } from "@/lib/rubrics/import-google";
-import type { Rubric } from "@/lib/rubrics/model";
+import { mediaOf, type Rubric } from "@/lib/rubrics/model";
 import {
   assignToTask,
+  attachMediaIds,
   createRubric,
   deleteDraft,
   duplicateRubric,
@@ -203,9 +204,11 @@ export async function retryImagesAction(_prev: RetryState, formData: FormData): 
     if (current.status !== "draft") return { error: "Only drafts can change — use “Edit” to start a new version first." };
     const editLink = String(formData.get("editLink") ?? "");
     const out = await fetchImages(current, current.sourceRef ?? "", editLink ? editFormId(editLink) : undefined, await imageDeps(actor));
-    if (out.attached > 0) saveDraft(db, actor, versionId, out.rubric);
+    // Merge only the fetched ids into the draft as it is now (the admin may have kept editing meanwhile).
+    const found = Object.fromEntries(mediaOf(out.rubric).flatMap((m) => (m.mediaId ? [[m.id, { mediaId: m.mediaId, alt: m.alt }]] : [])));
+    const { attached } = attachMediaIds(db, actor, versionId, found);
     refresh(Number(current.id));
-    return { done: { attached: out.attached, missing: out.missingImages.length, warnings: out.warnings } };
+    return { done: { attached, missing: out.missingImages.length, warnings: out.warnings } };
   } catch (error) {
     if (error instanceof Error && error.name === "FormsApiError") return { error: error.message };
     const message = refusal(error);

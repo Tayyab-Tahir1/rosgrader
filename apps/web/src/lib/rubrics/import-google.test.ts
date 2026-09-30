@@ -10,7 +10,7 @@ import { scoreFromWeights, type WeightMap } from "@/lib/google/weights";
 import { saveMedia } from "@/lib/media/store";
 import { png } from "@/lib/media/test-files";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { editFormId, type FetchLike, FormsApiError, isGoogleContentUrl } from "./forms-api";
+import { downloadImage, editFormId, type FetchLike, FormsApiError, isGoogleContentUrl } from "./forms-api";
 import { importGoogleForm, optionPoints, rubricFromGoogleForm } from "./import-google";
 import { mediaOf, normKey, unitsOf } from "./model";
 import { getVersion, saveImportedRubric } from "./repo";
@@ -245,6 +245,33 @@ describe("images via the Forms API", () => {
     const second = await importGoogleForm(input, deps(fakeGoogle(apiFixture("task-3.1"))));
     const b = saveImportedRubric(db, admin, second.rubric, { sourceRef: second.formId });
     expect(b).toEqual({ ...a, outcome: "unchanged" });
+  });
+});
+
+describe("image downloads", () => {
+  it("checks every redirect hop against the Google allowlist", async () => {
+    const calls: string[] = [];
+    const redirecting: FetchLike = async (url) => {
+      calls.push(url);
+      if (url.includes("hop1")) return new Response(null, { status: 302, headers: { location: "https://lh3.googleusercontent.com/final" } });
+      if (url.includes("final")) return new Response(Buffer.from(png()));
+      return new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data" } });
+    };
+    expect((await downloadImage("https://lh7-rt.googleusercontent.com/hop1", redirecting)).length).toBe(png().length);
+    await expect(downloadImage("https://lh7-rt.googleusercontent.com/evil", redirecting)).rejects.toThrow(/non-Google host/);
+    expect(calls).not.toContain("http://169.254.169.254/latest/meta-data");
+  });
+
+  it("caps the body even without a content-length", async () => {
+    const endless: FetchLike = async () =>
+      new Response(
+        new ReadableStream({
+          pull(c) {
+            c.enqueue(new Uint8Array(1024 * 1024));
+          },
+        }),
+      );
+    await expect(downloadImage("https://lh7-rt.googleusercontent.com/x", endless)).rejects.toThrow(/larger than 10 MB/);
   });
 });
 

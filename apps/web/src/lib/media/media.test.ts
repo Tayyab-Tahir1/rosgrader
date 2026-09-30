@@ -62,6 +62,28 @@ describe("probe", () => {
   });
 });
 
+describe("hostile headers", () => {
+  it("treats a huge DocType as not-WebM instead of crashing", () => {
+    const b = webm();
+    // Rewrite the DocType size (8-byte vint after id 0x4282) to 8 MB.
+    const at = b.findIndex((v, i) => v === 0x42 && b[i + 1] === 0x82);
+    b.set([0x01, 0, 0, 0, 0, 0x80, 0, 0], at + 2);
+    expect(() => sniff(b)).not.toThrow();
+    expect(sniff(b)).toBeNull();
+  });
+
+  it("reads an 'unknown' mp4 v1 duration and a non-positive webm duration as unknown", () => {
+    const v1 = mp4(5);
+    const mvhd = v1.findIndex((v, i) => String.fromCharCode(...v1.subarray(i, i + 4)) === "mvhd");
+    v1[mvhd + 4] = 1; // version 1: creation(8) modification(8) timescale(4) duration(8)
+    v1.set([0, 0, 0x03, 0xe8], mvhd + 4 + 20);
+    v1.set([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], mvhd + 4 + 24);
+    expect(videoDuration(v1, sniff(v1)!)).toBeNull();
+    expect(inspectMedia(v1)).toMatchObject({ ok: true, media: { durationUnknown: true } });
+    expect(videoDuration(webm({ seconds: -5 }), sniff(webm())!)).toBeNull();
+  });
+});
+
 describe("limits", () => {
   it("accepts images up to 10 MB and refuses bigger ones", () => {
     expect(inspectMedia(padTo(png(), IMAGE_MAX_BYTES)).ok).toBe(true);
@@ -227,6 +249,19 @@ describe("storage and serving", () => {
       const big = upload(admin, padTo(webm(), VIDEO_MAX_BYTES + 1));
       expect((await uploadMedia(big[0], ctx(admin))).status).toBe(413);
       expect((await uploadMedia(upload(admin, mp4(300))[0], ctx(admin))).status).toBe(413);
+    });
+
+    it("stops reading a chunk body as soon as it exceeds the chunk size", async () => {
+      const [req] = upload(admin, png());
+      const big = new ReadableStream<Uint8Array>({
+        start(c) {
+          for (let i = 0; i < 5; i++) c.enqueue(new Uint8Array(1024 * 1024));
+          c.close();
+        },
+      });
+      const headers = Object.fromEntries(req.headers);
+      const oversized = new Request("http://localhost/api/media", { method: "POST", headers, body: big, duplex: "half" } as RequestInit);
+      expect((await uploadMedia(oversized, ctx(admin))).status).toBe(413);
     });
 
     it("aborts on an out-of-order chunk", async () => {

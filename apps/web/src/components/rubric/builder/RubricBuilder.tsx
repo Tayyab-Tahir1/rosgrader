@@ -5,7 +5,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Button } from "@/components/ui/button";
 import { addItem, addSection, duplicateItem, moveItem, moveSection, removeItem, removeSection, updateItem, updateSection } from "@/lib/rubrics/builder-ops";
 import { hasErrors, type LintIssue, lintRubric } from "@/lib/rubrics/lint";
-import { type Answers, type Rubric, withDerivedKeys } from "@/lib/rubrics/model";
+import { type Answers, type Item, type Rubric, withDerivedKeys } from "@/lib/rubrics/model";
 import { cn } from "@/lib/utils";
 import { GradingSheet, type SheetLayout } from "../GradingSheet";
 import type { MediaUrl } from "../SheetMedia";
@@ -58,7 +58,13 @@ export function RubricBuilder(props: RubricBuilderProps) {
   const drag = useRef<Drag>(null);
   const saving = useRef<Promise<boolean> | null>(null);
   const first = useRef(true);
-  const disabled = !editable;
+  // Read-only while publishing, so no edit can race the version becoming immutable.
+  const disabled = !editable || publishing;
+  // The host may pass a new function on every render; only draft changes may schedule a save.
+  const onSaveRef = useRef(onSave);
+  useEffect(() => {
+    onSaveRef.current = onSave;
+  });
 
   const preview = useMemo(() => withDerivedKeys(draft), [draft]);
   const issues = useMemo(() => lintRubric(preview), [preview]);
@@ -75,12 +81,13 @@ export function RubricBuilder(props: RubricBuilderProps) {
   };
 
   const flush = useCallback(async (): Promise<boolean> => {
-    if (!onSave || disabled) return true;
+    const save = onSaveRef.current;
+    if (!save || !editable) return true;
     while (saving.current) await saving.current;
     const snapshot = draftRef.current;
     const run = (async () => {
       setSaveState("saving");
-      const res = await onSave(withDerivedKeys(snapshot)).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : "Save failed" }));
+      const res = await save(withDerivedKeys(snapshot)).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : "Save failed" }));
       if (!res.ok) {
         setSaveState("error");
         setError(res.error);
@@ -97,17 +104,17 @@ export function RubricBuilder(props: RubricBuilderProps) {
     } finally {
       saving.current = null;
     }
-  }, [onSave, disabled]);
+  }, [editable]);
 
   useEffect(() => {
     if (first.current) {
       first.current = false;
       return;
     }
-    if (disabled || !onSave) return;
+    if (!editable || !onSaveRef.current) return;
     const t = setTimeout(() => void flush(), autosaveMs);
     return () => clearTimeout(t);
-  }, [draft, disabled, onSave, autosaveMs, flush]);
+  }, [draft, editable, autosaveMs, flush]);
 
   useEffect(() => {
     if (saveState !== "dirty" && saveState !== "saving") return;
@@ -230,6 +237,8 @@ export function RubricBuilder(props: RubricBuilderProps) {
               requestAnimationFrame(() => document.getElementById(`item-${created}`)?.querySelector<HTMLElement>("input")?.focus());
             }}
             onItemChange={(item) => change((r) => updateItem(r, section.id, item.id, () => item))}
+            onItemAddMedia={(itemId, m) => change((r) => updateItem(r, section.id, itemId, (i) => ({ ...i, media: [...(i.media ?? []), m] }) as Item))}
+            onAddSectionMedia={(m) => change((r) => ({ ...r, sections: r.sections.map((s) => (s.id === section.id ? { ...s, media: [...(s.media ?? []), m] } : s)) }))}
             onItemMove={(itemId, to) => change((r) => moveItem(r, { sectionId: section.id, itemId }, { sectionId: section.id, index: to }))}
             onItemRemove={(itemId) => change((r) => removeItem(r, section.id, itemId))}
             onItemDuplicate={(itemId) => change((r) => duplicateItem(r, section.id, itemId))}

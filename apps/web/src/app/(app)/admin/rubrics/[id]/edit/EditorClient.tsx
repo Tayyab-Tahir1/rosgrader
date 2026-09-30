@@ -30,6 +30,8 @@ export interface EditorClientProps {
   rubricId: number;
   versionId: number;
   status: RubricStatus;
+  /** Server-side revision (updatedAt) — a change remounts the builder with the server's content. */
+  revision: string;
   content: Rubric;
   versions: { id: number; version: number; status: RubricStatus }[];
   openDraftId: number | null;
@@ -236,7 +238,7 @@ export function EditorClient(props: EditorClientProps) {
         </p>
       )}
       <RubricBuilder
-        key={`${versionId}-${status}`}
+        key={`${versionId}-${status}-${props.revision}`}
         initial={content}
         editable={editable}
         onSave={editable ? (c) => actions.save(versionId, c) : undefined}
