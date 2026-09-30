@@ -1,29 +1,214 @@
-import { LayoutGrid } from "lucide-react";
+import { Clock, LayoutGrid, Search, SlidersHorizontal, UserMinus } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Table, Th } from "@/components/data/DataTable";
 import { PageHeader } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
+import { type Status, StatusChip } from "@/components/status/StatusChip";
 import { Button } from "@/components/ui/button";
-import { requireAdmin } from "@/lib/auth/server";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import { actorOf, requireAdmin } from "@/lib/auth/server";
+import { getDb } from "@/lib/db/db";
+import { type CellStatus, courseOverview, type MatrixCell } from "@/lib/grades/overview";
+import { formatPoints } from "@/lib/grades/score";
+import { cn } from "@/lib/utils";
+import { courseLabel, currentCourse } from "../../_lib/context";
+import { relative, shortDate } from "../../_lib/view";
 
 export const metadata: Metadata = { title: "Overview" };
 
-export default async function OverviewPage() {
-  await requireAdmin();
+const STATUS_LABEL: Record<CellStatus, string> = { graded: "Graded", "in-progress": "In progress", submitted: "Submitted", missing: "Missing" };
+
+function initials(name: string): string {
+  const p = name.split(/\s+/).filter(Boolean);
+  return ((p[0]?.[0] ?? "") + (p.length > 1 ? p[p.length - 1][0] : "")).toUpperCase();
+}
+
+function Cell({ cell, grader, href }: { cell: MatrixCell; grader: string | null; href: string }) {
+  const title = [
+    STATUS_LABEL[cell.status],
+    cell.detail === "draft" ? "draft in Moodle" : null,
+    grader ? `grader ${grader}` : null,
+    cell.points !== null ? `${formatPoints(cell.points)} pts${cell.overridden ? ` (override; computed ${formatPoints(cell.computed)})` : ""}` : null,
+    cell.adjusted ? "has adjustments" : null,
+    cell.late ? "late" : null,
+    cell.extensionUntil ? `extension until ${shortDate(cell.extensionUntil)}` : null,
+    cell.dropped ? `dropped by ${cell.dropped.by} ${relative(cell.dropped.at)}${cell.dropped.reason ? ` · ${cell.dropped.reason}` : ""} — needs reassignment` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <td
+      className={cn(
+        "h-[var(--row-h-dense)] border-b border-l border-rule px-2",
+        cell.status === "missing" && "bg-sunken/50",
+        cell.dropped && "bg-warn-bg/60 shadow-[inset_3px_0_0_var(--status-warn)]",
+      )}
+      title={title}
+      data-testid="matrix-cell"
+    >
+      <Link href={href} className="flex items-center gap-1.5 outline-none focus-visible:underline">
+        <StatusChip status={cell.status as Status} iconOnly label={title} />
+        {cell.points !== null && (
+          <span className={cn("font-mono text-xs tabular-nums", cell.overridden && "underline decoration-dotted")}>
+            {formatPoints(cell.points)}
+            {cell.adjusted && !cell.overridden && <span className="text-accent">*</span>}
+          </span>
+        )}
+        {grader && <span className="font-mono text-[0.6875rem] text-ink-3">{initials(grader)}</span>}
+        <span className="ml-auto flex items-center gap-1">
+          {cell.dropped && <UserMinus className="size-3 text-warn" aria-label="dropped — needs reassignment" />}
+          {cell.late && <Clock className="size-3 text-late" aria-label="late" />}
+        </span>
+      </Link>
+    </td>
+  );
+}
+
+export default async function OverviewPage({ searchParams }: PageProps<"/admin/overview">) {
+  const admin = await requireAdmin();
+  const course = await currentCourse();
+  if (!course) {
+    return (
+      <>
+        <PageHeader title="Course overview" description="Every student against every task: submitted, late, graded, points and grader." />
+        <EmptyState
+          icon={LayoutGrid}
+          title="No course added yet"
+          action={
+            <Button asChild variant="outline" size="sm">
+              <Link href="/admin/tasks">Add a course from Moodle</Link>
+            </Button>
+          }
+        >
+          Add the course from Moodle on the Tasks page; the matrix fills in from its assignments and submissions.
+        </EmptyState>
+      </>
+    );
+  }
+  const sp = await searchParams;
+  const q = typeof sp.q === "string" ? sp.q.trim().toLowerCase() : "";
+  const graderFilter = Number(sp.grader) || null;
+  const statusFilter = typeof sp.status === "string" && sp.status in STATUS_LABEL ? (sp.status as CellStatus) : null;
+  const lateOnly = sp.late === "1";
+  const droppedOnly = sp.dropped === "1";
+  const o = courseOverview(getDb(), actorOf(admin), course.id);
+  const graderNames = new Map(o.graders.map((g) => [g.id, g.name]));
+  const rows = o.rows.filter(
+    (r) =>
+      (!q || r.student.name.toLowerCase().includes(q) || (r.student.code ?? "").includes(q)) &&
+      (!graderFilter || r.cells.some((c) => c.graderId === graderFilter)) &&
+      (!statusFilter || r.cells.some((c) => c.status === statusFilter)) &&
+      (!lateOnly || r.cells.some((c) => c.late)) &&
+      (!droppedOnly || r.cells.some((c) => c.dropped)),
+  );
+  const droppedCount = o.rows.reduce((n, r) => n + r.cells.filter((c) => c.dropped).length, 0);
+
   return (
     <>
-      <PageHeader title="Course overview" description="Every student against every task: submitted, late, graded, points and grader." />
-      <EmptyState
-        icon={LayoutGrid}
-        title="No tasks synced yet"
-        action={
-          <Button asChild variant="outline" size="sm">
-            <Link href="/admin/users">Invite graders</Link>
-          </Button>
-        }
-      >
-        The matrix fills in once tasks are linked to their Moodle assignments. Meanwhile, invite the grading team.
-      </EmptyState>
+      <PageHeader
+        title="Course overview"
+        description={`${courseLabel(course)} · ${o.rows.length} students × ${o.tasks.length} tasks. Cells show status, final points and grader; * = adjusted, dotted = override.`}
+      />
+      {o.tasks.length > 0 && (
+        <div className="flex flex-wrap border-b border-rule bg-surface" aria-label="Progress per task">
+          {o.tasks.map((t) => (
+            <Link
+              key={t.task.id}
+              href={`/admin/tasks/${t.task.id}/allocation`}
+              className="max-w-80 min-w-48 flex-1 border-r border-rule px-4 py-3 transition-colors hover:bg-sunken/60"
+            >
+              <div className="flex items-baseline justify-between">
+                <span className="text-[0.8125rem] font-semibold">{t.task.title}</span>
+                <span className="text-xs text-ink-3">{t.task.dueAt ? `due ${shortDate(t.task.dueAt)}` : ""}</span>
+              </div>
+              <div className="mt-2 flex h-1.5 bg-sunken" aria-hidden>
+                <span className="bg-graded" style={{ width: `${t.total ? (t.graded / t.total) * 100 : 0}%` }} />
+                <span className="bg-submitted/50" style={{ width: `${t.total ? ((t.submitted - t.graded) / t.total) * 100 : 0}%` }} />
+              </div>
+              <p className="mt-1.5 font-mono text-xs text-ink-2 tabular-nums">
+                {t.graded}/{t.submitted} graded · {t.submitted}/{t.total} in{t.late > 0 && <span className="text-late"> · {t.late} late</span>}
+              </p>
+              <p className="font-mono text-xs text-ink-3 tabular-nums" data-testid="auto-agreement">
+                auto agreement {t.autoAgreement === null ? "—" : `${Math.round(t.autoAgreement * 100)}%`}
+              </p>
+            </Link>
+          ))}
+        </div>
+      )}
+      <form className="flex flex-wrap items-center gap-2 px-5 py-3" role="search" aria-label="Filter students">
+        <div className="relative w-64">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
+          <Input name="q" defaultValue={q} aria-label="Find a student" placeholder="Find student or code" className="h-8 pl-8" />
+        </div>
+        <NativeSelect name="grader" aria-label="Grader" className="w-44" defaultValue={graderFilter ? String(graderFilter) : ""}>
+          <option value="">All graders</option>
+          {o.graders.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </NativeSelect>
+        <NativeSelect name="status" aria-label="Status" className="w-40" defaultValue={statusFilter ?? ""}>
+          <option value="">Any status</option>
+          {Object.entries(STATUS_LABEL).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </NativeSelect>
+        <label className="ml-1 flex items-center gap-1.5 text-[0.8125rem] text-ink-2">
+          <input type="checkbox" name="late" value="1" defaultChecked={lateOnly} className="accent-[var(--accent)]" /> Late only
+        </label>
+        <label className="ml-1 flex items-center gap-1.5 text-[0.8125rem] text-ink-2">
+          <input type="checkbox" name="dropped" value="1" defaultChecked={droppedOnly} className="accent-[var(--accent)]" /> Dropped ({droppedCount})
+        </label>
+        <Button type="submit" variant="outline" size="sm">
+          <SlidersHorizontal aria-hidden /> Apply
+        </Button>
+        <div className="ml-auto flex flex-wrap items-center gap-1.5" aria-label="Legend">
+          {(["graded", "in-progress", "submitted", "missing"] as const).map((s) => (
+            <StatusChip key={s} status={s} />
+          ))}
+        </div>
+      </form>
+      <div className="border-t border-rule bg-surface">
+        <Table aria-label="Students by task" className="text-xs">
+          <thead>
+            <tr>
+              <Th className="sticky left-0 z-10 min-w-44">Student</Th>
+              <Th>Code</Th>
+              {o.tasks.map((t) => (
+                <Th key={t.task.id} className="min-w-28 border-l border-rule">
+                  {t.task.title}
+                </Th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.student.id} className="hover:bg-sunken/60" data-testid="matrix-row">
+                <td className="sticky left-0 z-10 h-[var(--row-h-dense)] border-b border-rule bg-surface pr-3 pl-5 text-[0.8125rem] font-medium whitespace-nowrap">
+                  <Link href={`/admin/students/${r.student.id}`} className="hover:underline">
+                    {r.student.name}
+                  </Link>
+                </td>
+                <td className="border-b border-rule px-3 font-mono text-ink-2">{r.student.code}</td>
+                {r.cells.map((cell, i) => (
+                  <Cell
+                    key={o.tasks[i].task.id}
+                    cell={cell}
+                    grader={cell.graderId ? (graderNames.get(cell.graderId) ?? null) : null}
+                    href={cell.status === "missing" ? `/admin/students/${r.student.id}` : `/review/${o.tasks[i].task.id}/${r.student.id}?view=1`}
+                  />
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+        {rows.length === 0 && <p className="px-5 py-6 text-[0.8125rem] text-ink-2">No students match these filters.</p>}
+      </div>
     </>
   );
 }

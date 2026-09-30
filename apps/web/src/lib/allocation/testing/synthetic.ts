@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
+import { taskSlugFromTitle } from "@/lib/moodle/task-slug";
 import {
   allocations,
   analysisRuns,
@@ -48,7 +49,7 @@ export function makeCourse(db: W, moodleCourseId: number, name = "IAS0220_EN_202
 }
 
 export function makeTask(db: W, courseId: number, title: string, sortOrder: number, dueAt: Date | null, now = new Date()): Task {
-  const slug = `task-${title.replace(/^Task\s+/i, "").replace(/\./g, "-").toLowerCase()}`;
+  const slug = taskSlugFromTitle(title).slug;
   return db
     .insert(tasks)
     .values({ courseId, slug, title, sortOrder, dueAt, syncedAt: now, createdAt: now, moodleCmid: 9000 + sortOrder + courseId * 100 })

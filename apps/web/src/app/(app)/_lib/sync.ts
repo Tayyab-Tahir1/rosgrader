@@ -31,3 +31,19 @@ export async function syncIfStale(user: User, courseId: number): Promise<SyncNot
     return { kind: "error", message: error instanceof Error ? error.message : "Moodle sync failed" };
   }
 }
+
+/** The acting admin's own Moodle token (S6 stores it encrypted at sign-in); null when they have none. */
+export function ownMoodleToken(user: User): string | null {
+  if (!user.encMoodleToken) return null;
+  try {
+    return decrypt(user.encMoodleToken);
+  } catch {
+    return null;
+  }
+}
+
+/** Human copy for Moodle failures in admin actions (re-login on invalid tokens). */
+export function moodleErrorMessage(error: unknown): string {
+  if (error instanceof MoodleAuthError) return "Your Moodle sign-in expired — sign in with Uni-ID again, then retry.";
+  return error instanceof Error ? error.message : "Moodle request failed";
+}
