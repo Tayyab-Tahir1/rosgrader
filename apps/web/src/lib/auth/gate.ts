@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { encrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
@@ -104,7 +104,7 @@ export function admitIdentity(db: Db, identity: VerifiedIdentity, inviteToken?: 
       { behavior: "immediate" },
     );
   } catch (error) {
-    if (error instanceof Error && error.name === "TransactionRollbackError") {
+    if (error instanceof TransactionRollbackError) {
       return db.transaction((tx) => refuse(tx, email, "invite_used", now));
     }
     throw error;

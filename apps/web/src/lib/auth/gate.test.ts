@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { decrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
@@ -142,6 +142,16 @@ describe("admitIdentity", () => {
       ok: false,
       reason: "deactivated",
     });
+  });
+
+  it("refuses cleanly and rolls back the new user if the invite claim loses a race", () => {
+    const { link } = createInvite(db, adminActor(), { role: "grader" });
+    db.run(sql`CREATE TRIGGER lose_race BEFORE UPDATE ON invites BEGIN SELECT RAISE(IGNORE); END`);
+    const result = admitIdentity(db, identity({ email: "racer@example.test" }), tokenOf(link));
+    expect(result).toEqual({ ok: false, reason: "invite_used" });
+    expect(db.select().from(users).where(eq(users.email, "racer@example.test")).get()).toBeUndefined();
+    const refusal = db.select().from(auditLog).where(eq(auditLog.action, "auth.refused")).get()!;
+    expect(refusal.meta).toMatchObject({ reason: "invite_used" });
   });
 
   it("audits every refusal with its reason", () => {
