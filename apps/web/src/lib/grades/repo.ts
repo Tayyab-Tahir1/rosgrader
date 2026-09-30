@@ -1,0 +1,78 @@
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import type { Db } from "@/lib/db/db";
+import { gradeAdjustments, grades, scoreOverrides, taskSettings } from "@/lib/db/schema";
+import { type AdjustmentLine, computeFinalScore, type ScoreResult } from "./score";
+
+type Reader = Pick<Db, "select">;
+
+export const scoreKey = (taskId: number, studentId: number) => `${taskId}:${studentId}`;
+
+export interface ScoreRecord extends ScoreResult {
+  adjustments: (AdjustmentLine & { id: number; createdAt: Date; createdBy: number | null })[];
+  override: { id: number; value: number; reason: string; createdAt: Date; createdBy: number } | null;
+  gradeId: number | null;
+  graderId: number | null;
+}
+
+/**
+ * Final scores for every task × student that has a current grade, an active adjustment or an override, over the
+ * given tasks. Keyed by `scoreKey(taskId, studentId)`.
+ */
+export function loadScores(db: Reader, taskIds: number[]): Map<string, ScoreRecord> {
+  const out = new Map<string, ScoreRecord>();
+  if (taskIds.length === 0) return out;
+  const current = db
+    .select({ id: grades.id, taskId: grades.taskId, studentId: grades.studentId, graderId: grades.graderId, points: grades.points })
+    .from(grades)
+    .where(and(inArray(grades.taskId, taskIds), eq(grades.isCurrent, true)))
+    .all();
+  const adjustments = db
+    .select()
+    .from(gradeAdjustments)
+    .where(and(inArray(gradeAdjustments.taskId, taskIds), isNull(gradeAdjustments.removedAt)))
+    .all();
+  const overrides = db
+    .select()
+    .from(scoreOverrides)
+    .where(and(inArray(scoreOverrides.taskId, taskIds), isNull(scoreOverrides.clearedAt)))
+    .all();
+  const negative = new Map(
+    db
+      .select({ taskId: taskSettings.taskId, allow: taskSettings.allowNegative })
+      .from(taskSettings)
+      .where(inArray(taskSettings.taskId, taskIds))
+      .all()
+      .map((s) => [s.taskId, s.allow]),
+  );
+
+  const keys = new Set<string>();
+  const gradeBy = new Map(current.map((g) => [scoreKey(g.taskId, g.studentId), g]));
+  const adjBy = new Map<string, typeof adjustments>();
+  for (const a of adjustments) {
+    const k = scoreKey(a.taskId, a.studentId);
+    adjBy.set(k, [...(adjBy.get(k) ?? []), a]);
+  }
+  const ovBy = new Map(overrides.map((o) => [scoreKey(o.taskId, o.studentId), o]));
+  for (const k of [...gradeBy.keys(), ...adjBy.keys(), ...ovBy.keys()]) keys.add(k);
+
+  for (const k of keys) {
+    const taskId = Number(k.split(":")[0]);
+    const g = gradeBy.get(k);
+    const adj = (adjBy.get(k) ?? []).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id - b.id);
+    const ov = ovBy.get(k);
+    const result = computeFinalScore({
+      rubricScore: g?.points ?? null,
+      adjustments: adj,
+      override: ov ? { value: ov.value, reason: ov.reason } : null,
+      allowNegative: negative.get(taskId) ?? false,
+    });
+    out.set(k, {
+      ...result,
+      adjustments: adj.map((a) => ({ id: a.id, points: a.points, reason: a.reason, kind: a.kind, createdAt: a.createdAt, createdBy: a.createdBy })),
+      override: ov ? { id: ov.id, value: ov.value, reason: ov.reason, createdAt: ov.createdAt, createdBy: ov.createdBy } : null,
+      gradeId: g?.id ?? null,
+      graderId: g?.graderId ?? null,
+    });
+  }
+  return out;
+}

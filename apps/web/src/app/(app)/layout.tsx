@@ -1,18 +1,22 @@
-import { AppShell } from "@/components/shell/AppShell";
-import { CourseSwitcher, TaskSwitcher } from "@/components/shell/ContextSwitchers";
-import { navFor } from "@/components/shell/nav";
-import { SignOutItem } from "@/components/shell/SignOutItem";
 import type { ReactNode } from "react";
 import { GovernanceBanner } from "@/components/governance/GovernanceBanner";
+import { AppShell } from "@/components/shell/AppShell";
+import { CourseSwitcher, LiveTaskSwitcher } from "@/components/shell/ContextSwitchers";
+import { navFor } from "@/components/shell/nav";
+import { SignOutItem } from "@/components/shell/SignOutItem";
 import { openProposalsForBanner, recentAdminAdditions } from "@/lib/auth/governance";
 import { actorOf, homeFor, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
-import { COURSE_LABEL } from "@/lib/course";
+import { switchCourseAction } from "./_lib/actions";
+import { courseLabel, courseTasks, currentCourse, listCourses } from "./_lib/context";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const user = await requireUser();
   const proposals = openProposalsForBanner(getDb(), actorOf(user));
   const additions = recentAdminAdditions(getDb(), actorOf(user));
+  const course = await currentCourse();
+  const courseOptions = listCourses().map((c) => ({ id: c.id, label: courseLabel(c), archived: c.status === "archived" }));
+  const tasks = course ? courseTasks(course.id).map((t) => ({ id: t.id, title: t.title })) : [];
   return (
     <AppShell
       user={{ name: user.fullName, email: user.email, role: user.role }}
@@ -23,8 +27,13 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       signOut={<SignOutItem />}
       context={
         <>
-          <CourseSwitcher label={COURSE_LABEL} />
-          <TaskSwitcher tasks={[]} />
+          <CourseSwitcher
+            label={course ? courseLabel(course) : "No course yet"}
+            courses={courseOptions}
+            currentId={course?.id}
+            action={switchCourseAction}
+          />
+          <LiveTaskSwitcher tasks={tasks} />
         </>
       }
     >

@@ -1,0 +1,87 @@
+import { and, eq, isNull } from "drizzle-orm";
+import { audit } from "@/lib/audit";
+import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
+import type { Db } from "@/lib/db/db";
+import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/schema";
+import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { activeUser } from "./access";
+
+export const DROP_REASON_MAX = 200;
+
+/** Grading has started once the grader saved a draft or a grade for the student. */
+export function gradingStarted(db: Pick<Db, "select">, taskId: number, studentId: number, graderId: number): boolean {
+  const draft = db
+    .select({ id: gradeDrafts.id })
+    .from(gradeDrafts)
+    .where(and(eq(gradeDrafts.taskId, taskId), eq(gradeDrafts.studentId, studentId), eq(gradeDrafts.graderId, graderId)))
+    .get();
+  const grade = db
+    .select({ id: grades.id })
+    .from(grades)
+    .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
+    .get();
+  return Boolean(draft || grade);
+}
+
+/**
+ * A grader drops a student from their own list (PLAN §3): the allocation is removed and the student waits in
+ * the admin's Unassigned pool with the reason. Graders cannot drop once grading started; admins can.
+ */
+export function dropStudent(db: Db, actor: Actor, taskId: number, studentId: number, reason: string | null, now = new Date()) {
+  const text = reason?.trim().slice(0, DROP_REASON_MAX) || null;
+  return db.transaction((tx) => {
+    const user = activeUser(tx, actor);
+    assertTaskWritable(tx, taskId);
+    const alloc = tx
+      .select()
+      .from(allocations)
+      .where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId)))
+      .get();
+    if (!alloc || alloc.graderId !== user.id) throw new AccessDeniedError("Only the grader this student is allocated to can drop them");
+    if (user.role !== "admin" && gradingStarted(tx, taskId, studentId, user.id)) {
+      throw new DomainError("grading_started", "Grading has started — ask an admin to reassign this student");
+    }
+    tx.delete(allocations).where(eq(allocations.id, alloc.id)).run();
+    const drop = tx.insert(allocationDrops).values({ taskId, studentId, graderId: user.id, reason: text, droppedAt: now }).returning().get();
+    audit(tx, { actorId: user.id, action: "allocation.drop", target: `task:${taskId}/student:${studentId}`, meta: { reason: text } }, now);
+    return drop;
+  });
+}
+
+/** Open drops (Unassigned pool entries that still need reassignment) for a task. */
+export function openDrops(db: Pick<Db, "select">, taskId: number) {
+  return db
+    .select()
+    .from(allocationDrops)
+    .where(and(eq(allocationDrops.taskId, taskId), isNull(allocationDrops.resolvedAt)))
+    .all();
+}
+
+function isArchived(db: Pick<Db, "select">, taskId: number): boolean {
+  try {
+    assertTaskWritable(db, taskId);
+    return false;
+  } catch (err) {
+    if (err instanceof DomainError && err.code === "course_archived") return true;
+    throw err;
+  }
+}
+
+/**
+ * The grader confirmed opening a student they graded before: recorded on the allocation (`overrideConfirmed`)
+ * before the review workspace loads or any analysis runs.
+ */
+export function confirmRotation(db: Db, actor: Actor, taskId: number, studentId: number, now = new Date()): void {
+  db.transaction((tx) => {
+    const user = activeUser(tx, actor);
+    const alloc = tx
+      .select()
+      .from(allocations)
+      .where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId)))
+      .get();
+    if (!alloc || alloc.graderId !== user.id) throw new AccessDeniedError("This student is not allocated to you");
+    if (alloc.overrideConfirmed || isArchived(tx, taskId)) return;
+    tx.update(allocations).set({ overrideConfirmed: true }).where(eq(allocations.id, alloc.id)).run();
+    audit(tx, { actorId: user.id, action: "allocation.rotation_confirmed", target: `task:${taskId}/student:${studentId}` }, now);
+  });
+}
