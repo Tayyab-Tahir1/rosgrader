@@ -33,6 +33,12 @@ export function AnalysisRunner({
   const [pending, startTransition] = useTransition();
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(failed ?? null);
+  // a failure noticed by polling (run started elsewhere) arrives as a new prop
+  const [failedProp, setFailedProp] = useState(failed);
+  if (failedProp !== failed) {
+    setFailedProp(failed);
+    if (failed) setError(failed);
+  }
   const started = useRef(false);
 
   const run = (force: boolean) => {

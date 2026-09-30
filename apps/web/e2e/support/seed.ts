@@ -6,7 +6,10 @@ import { dropStudent } from "@/lib/allocation/drops";
 import { type DemoCourse, seedDemoCourse } from "@/lib/allocation/testing/demo-course";
 import { allocations, analysisRuns, grades, submissions, tasks, users } from "@/lib/db/schema";
 import { submissionDir } from "@/lib/files/paths";
+import { saveGrade } from "@/lib/grades/save";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
+import { unitsOf } from "@/lib/rubrics/model";
+import { getTaskRubricVersionId, getVersionForGrading } from "@/lib/rubrics/repo";
 import { addAdjustment, recomputeLatePenalties, setOverride } from "@/lib/grades/adjustments";
 import { updateTaskSettings } from "@/lib/grades/settings";
 
@@ -78,4 +81,23 @@ export function prepareReview(demo: DemoCourse): { versionId: number } {
     db.update(submissions).set({ files: [{ name, size: statSync(target).size, mime: "application/zip" }] }).where(eq(submissions.id, sub.id)).run();
   }
   return { versionId };
+}
+
+/** Submit a complete grade (first option everywhere) for a student of a prepared Task 2, as that student's grader. */
+export function gradeForScreens(demo: DemoCourse, studentIndex: number): void {
+  const db = openDb(path.join(process.env.E2E_DATA_DIR!, "rosgrader.sqlite"));
+  const t2 = demo.tasks.t2.id;
+  const student = demo.students[studentIndex];
+  const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, t2), eq(allocations.studentId, student.id))).get()!;
+  const grader = db.select().from(users).where(eq(users.id, alloc.graderId)).get()!;
+  const actor = { id: grader.id, role: grader.role };
+  const versionId = getTaskRubricVersionId(db, t2)!;
+  const rubric = getVersionForGrading(db, actor, versionId);
+  const answers: Record<string, string | string[]> = {};
+  for (const u of unitsOf(rubric)) {
+    if (u.role === "grader_code" || u.role === "student_code") continue;
+    if (u.options.length > 0) answers[u.key] = u.kind === "multi_choice" ? [u.options[0].label] : u.options[0].label;
+    else if (u.required) answers[u.key] = u.role === "student_comment" ? "Clean package and correct topics. The publish rate is 1 Hz instead of 2 Hz (−1)." : "—";
+  }
+  saveGrade(db, actor, { taskId: t2, studentId: student.id, answers, rubricVersionId: versionId });
 }

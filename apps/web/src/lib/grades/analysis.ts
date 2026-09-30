@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { assertStudentAccess } from "@/lib/allocation/access";
+import { assertRotationConfirmed } from "@/lib/allocation/drops";
 import { audit } from "@/lib/audit";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import { CheckerError } from "@/lib/checker-client/client";
@@ -11,6 +12,7 @@ import type { Db } from "@/lib/db/db";
 import { analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
 import { submissionDir, uniqueSafeNames } from "@/lib/files/paths";
 import type { MoodleClient } from "@/lib/moodle/client";
+import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { MoodleAuthError } from "@/lib/moodle/errors";
 import { fetchSubmissionFiles } from "@/lib/moodle/files";
 import { versionHashOf } from "@/lib/moodle/sync";
@@ -96,6 +98,8 @@ export async function ensureAnalysis(
   const now = (deps.now ?? (() => new Date()))();
   const access = assertStudentAccess(deps.db, actor, taskId, studentId);
   if (access.via === "history") throw new DomainError("read_only", "Earlier grades are read-only; nothing is analysed");
+  assertTaskWritable(deps.db, taskId);
+  assertRotationConfirmed(deps.db, access.user.id, taskId, studentId);
   const current = currentAnalysis(deps.db, taskId, studentId, now);
   if (current.state === "no_submission" || current.state === "running") return current;
   if (current.state === "done" && !opts.force) return current;
@@ -122,9 +126,9 @@ export async function ensureAnalysis(
     return fail(`Could not fetch the submission from Moodle: ${error instanceof Error ? error.message : "unknown error"}`);
   }
   const submissionPath = fetched.files.length === 1 ? fetched.files[0].path : fetched.dir;
-  const peers = await preparePeers(deps.dataDir, taskId, await cachedPeers(deps.db, deps.dataDir, taskId, studentId));
   const started = Date.now();
   try {
+    const peers = await preparePeers(deps.dataDir, taskId, await cachedPeers(deps.db, deps.dataDir, taskId, studentId));
     const report = await deps.checker.analyse({ taskId: task.specId, submissionPath, peerPaths: peers });
     const finishedAt = (deps.now ?? (() => new Date()))();
     deps.db
@@ -136,7 +140,9 @@ export async function ensureAnalysis(
     return { state: "done", runId: run.id, report, cached: false };
   } catch (error) {
     if (error instanceof CheckerError) return fail(error.message);
-    return fail(error instanceof Error ? error.message : "The analysis failed");
+    // file-system or internal errors: logged here, not shown (they carry paths)
+    console.error("analysis failed", { taskId, studentId, runId: run.id }, error);
+    return fail("The analysis failed (internal error) — try Re-analyse, or tell an admin if it keeps failing");
   }
 }
 

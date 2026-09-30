@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanEntryPath, kindOf, listSubmission, readSubmissionEntry, sniffImage } from "./submission-view";
+import { DomainError } from "@/lib/auth/types";
+import { cleanEntryPath, clearSubmissionCache, inflateCapped, kindOf, listSubmission, readSubmissionEntry, sniffImage } from "./submission-view";
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
@@ -72,5 +73,67 @@ describe("submission view", () => {
     expect((await readSubmissionEntry({ files: [a, b] }, "shot.png")).mime).toBe("image/png");
     const bad = tmpFile("bad.zip", "not a zip");
     await expect(listSubmission({ files: [bad] })).rejects.toThrow(/could not be read/);
+  });
+});
+
+describe("submission view limits (untrusted archives)", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+    clearSubmissionCache();
+  });
+  function tmpFile(name: string, data: Buffer | Uint8Array | string) {
+    const dir = mkdtempSync(path.join(tmpdir(), "rg-sv-"));
+    dirs.push(dir);
+    const p = path.join(dir, name);
+    writeFileSync(p, data);
+    return { name, path: p };
+  }
+  /** Rewrite the only entry's declared uncompressed size (central directory and local header) to a lie. */
+  function lieSize(buf: Buffer, size: number): Buffer {
+    buf.writeUInt32LE(size, buf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 24);
+    buf.writeUInt32LE(size, buf.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04])) + 22);
+    return buf;
+  }
+  async function deflated(entries: Record<string, Uint8Array | string>): Promise<Buffer> {
+    const z = new JSZip();
+    for (const [name, data] of Object.entries(entries)) z.file(name, data);
+    return Buffer.from(await z.generateAsync({ type: "uint8array", compression: "DEFLATE" }));
+  }
+
+  it("an entry that lies about its size is cut off at the view limit, not inflated whole", async () => {
+    const buf = lieSize(await deflated({ "pkg/big.py": new Uint8Array(20 * 1024 * 1024).fill(0x61) }), 10);
+    const f = tmpFile("s.zip", buf);
+    const err = await readSubmissionEntry({ files: [f] }, "pkg/big.py").catch((e) => e);
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err.code).toBe("entry_too_large");
+  });
+
+  it("inflateCapped stops at the cap and returns null; within the cap it returns the bytes", async () => {
+    const zip = await JSZip.loadAsync(await deflated({ "a.bin": new Uint8Array(5 * 1024 * 1024).fill(1), "b.txt": "hello" }));
+    expect(await inflateCapped(zip.file("a.bin")!, 1024 * 1024)).toBeNull();
+    expect(Buffer.from((await inflateCapped(zip.file("b.txt")!, 1024))!).toString()).toBe("hello");
+  });
+
+  it("a truncated or corrupt entry is reported as an unreadable archive (a DomainError, not a crash)", async () => {
+    const buf = lieSize(await deflated({ "a.py": "print('hello world')\n".repeat(200) }), 50_000);
+    const f = tmpFile("s.zip", buf);
+    const err = await readSubmissionEntry({ files: [f] }, "a.py").catch((e) => e);
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err.code).toBe("unreadable_archive");
+  });
+
+  it("a nested archive declared larger than the limit is not opened (listed as the file it is)", async () => {
+    const inner = await zipOf({ "a.py": "print(1)" });
+    const buf = lieSize(await deflated({ "inner.zip": inner }), 0xfffffff0);
+    const f = tmpFile("s.zip", buf);
+    expect((await listSubmission({ files: [f] })).map((t) => t.path)).toEqual(["inner.zip"]);
+  });
+
+  it("parses an archive once for repeated reads, and re-reads it after it changes", async () => {
+    const f = tmpFile("s.zip", await zipOf({ "a.py": "v1" }));
+    expect(Buffer.from((await readSubmissionEntry({ files: [f] }, "a.py")).bytes).toString()).toBe("v1");
+    writeFileSync(f.path, await zipOf({ "a.py": "v2-longer" }));
+    expect(Buffer.from((await readSubmissionEntry({ files: [f] }, "a.py")).bytes).toString()).toBe("v2-longer");
   });
 });

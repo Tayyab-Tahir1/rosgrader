@@ -37,6 +37,13 @@ export function ReviewShell(props: ReviewShellProps) {
   const { entries, analysis } = props;
   const firstFile = useMemo(() => entries.find((e) => e.flag === "fail") ?? entries.find((e) => /\.py$/.test(e.path)) ?? entries.find((e) => e.kind === "text") ?? null, [entries]);
   const [file, setFile] = useState<WsEntry | null>(firstFile);
+  const [picked, setPicked] = useState(false);
+  // Until the grader picks a file, follow the best default (the tree and flags arrive with the report).
+  const [defaultPath, setDefaultPath] = useState(firstFile?.path ?? null);
+  if (!picked && (firstFile?.path ?? null) !== defaultPath) {
+    setDefaultPath(firstFile?.path ?? null);
+    setFile(firstFile);
+  }
   const [line, setLine] = useState<number | undefined>();
   const [tab, setTab] = useState("code");
   const images = entries.filter((e) => e.kind === "image");
@@ -57,18 +64,20 @@ export function ReviewShell(props: ReviewShellProps) {
   const openEvidence = (e: WsEvidence) => {
     const hit = entryFor(entries, e.path);
     if (!hit) return;
+    setPicked(true);
     setFile(hit);
     setLine(e.line ?? undefined);
     setTab(hit.kind === "image" ? "screens" : "code");
   };
   const select = (e: WsEntry) => {
+    setPicked(true);
     setFile(e);
     setLine(undefined);
     setTab(e.kind === "image" ? "screens" : "code");
   };
 
   return (
-    <div className="flex h-[calc(100dvh-var(--bar-h)-2.5rem)] min-h-[36rem] flex-col">
+    <div className="relative flex h-[calc(100dvh-var(--bar-h)-2.5rem-1px)] min-h-[36rem] flex-col overflow-hidden">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-rule bg-surface px-4 py-2.5">
         <Link href={props.queueHref} className="inline-flex items-center gap-1 text-[0.8125rem] text-ink-2 hover:text-ink">
           <ArrowLeft className="size-4" aria-hidden /> Queue
@@ -107,14 +116,14 @@ export function ReviewShell(props: ReviewShellProps) {
         </div>
       </div>
       {props.fullSheet ? (
-        <div className="min-h-0 flex-1 overflow-auto bg-bg">{props.fullSheet}</div>
+        <div className="relative min-h-0 flex-1 overflow-auto bg-bg">{props.fullSheet}</div>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_22rem] lg:grid-cols-[12rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[14rem_minmax(0,1fr)_27rem]">
-          <aside className="min-h-0 overflow-auto border-r border-rule bg-bg max-lg:hidden" aria-label="Files">
+          <aside className="relative min-h-0 overflow-auto border-r border-rule bg-bg max-lg:hidden" aria-label="Files">
             <p className="px-3 pt-3 pb-1 text-xs font-medium text-ink-3">{props.filesNote ?? `Submission · ${entries.length} files`}</p>
             <FileTreePane entries={entries} selected={file?.path ?? null} onSelect={select} />
           </aside>
-          <Tabs value={tab} onValueChange={setTab} className="min-h-0 bg-surface">
+          <Tabs value={tab} onValueChange={setTab} className="relative min-h-0 bg-surface">
             <TabsList className="px-2">
               <TabsTrigger value="code">
                 <FileCode2 aria-hidden /> Code
@@ -133,7 +142,7 @@ export function ReviewShell(props: ReviewShellProps) {
             <TabsContent value="code" className="min-h-0 overflow-hidden">
               <SourcePane base={props.base} entry={file && file.kind !== "image" ? file : null} line={line} />
             </TabsContent>
-            <TabsContent value="screens" className="min-h-0 overflow-auto p-4">
+            <TabsContent value="screens" className="relative min-h-0 overflow-auto p-4">
               {images.length === 0 ? (
                 <p className="text-[0.8125rem] text-ink-3">No screenshots in this submission.</p>
               ) : (
@@ -148,14 +157,14 @@ export function ReviewShell(props: ReviewShellProps) {
                 </div>
               )}
             </TabsContent>
-            <TabsContent value="build" className="min-h-0 overflow-auto">
+            <TabsContent value="build" className="relative min-h-0 overflow-auto">
               <BuildLog build={analysis.build} />
             </TabsContent>
-            <TabsContent value="similarity" className="min-h-0 overflow-auto">
+            <TabsContent value="similarity" className="relative min-h-0 overflow-auto">
               <SimilarityPanel base={props.base} hits={analysis.similarity} entries={entries} />
             </TabsContent>
           </Tabs>
-          <aside className="min-h-0 overflow-auto border-l border-rule bg-surface" aria-label="Report and grading sheet">
+          <aside className="relative min-h-0 overflow-auto border-l border-rule bg-surface" aria-label="Report and grading sheet">
             {props.runner}
             {analysis.state === "done" && <ReportPanel checks={analysis.checks} onEvidence={openEvidence} />}
             {props.panel}

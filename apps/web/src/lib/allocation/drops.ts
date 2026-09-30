@@ -5,6 +5,7 @@ import type { Db } from "@/lib/db/db";
 import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { activeUser } from "./access";
+import { priorGradings } from "./rotation";
 
 export const DROP_REASON_MAX = 200;
 
@@ -95,6 +96,29 @@ export function confirmRotation(db: Db, actor: Actor, taskId: number, studentId:
     tx.update(allocations).set({ overrideConfirmed: true }).where(eq(allocations.id, alloc.id)).run();
     audit(tx, { actorId: user.id, action: "allocation.rotation_confirmed", target: `task:${taskId}/student:${studentId}` }, now);
   });
+}
+
+/**
+ * PLAN §3 rotation: the holder graded this student on an earlier task and has not confirmed opening them yet
+ * (a current grade on this task means that already happened). The review page asks first; analysis, drafts and
+ * saves refuse until then, since the page is not the only way to reach them.
+ */
+export function rotationUnconfirmed(db: Pick<Db, "select">, userId: number, taskId: number, studentId: number): boolean {
+  const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
+  if (!alloc || alloc.graderId !== userId || alloc.overrideConfirmed) return false;
+  const graded = db
+    .select({ id: grades.id })
+    .from(grades)
+    .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
+    .get();
+  if (graded) return false;
+  return (priorGradings(db, taskId, [studentId]).get(studentId) ?? []).some((g) => g.graderId === userId);
+}
+
+export function assertRotationConfirmed(db: Pick<Db, "select">, userId: number, taskId: number, studentId: number): void {
+  if (rotationUnconfirmed(db, userId, taskId, studentId)) {
+    throw new DomainError("rotation_unconfirmed", "You graded this student before — open them from your queue and confirm first");
+  }
 }
 
 /** First time the holder opens the review workspace (grading time starts; the queue shows "in progress"). */

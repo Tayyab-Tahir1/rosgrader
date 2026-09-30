@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { confirmRotation } from "@/lib/allocation/drops";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { CheckerError } from "@/lib/checker-client/client";
 import type { Db } from "@/lib/db/db";
-import { analysisRuns, tasks } from "@/lib/db/schema";
+import { analysisRuns, courses, tasks } from "@/lib/db/schema";
 import { submissionDir } from "@/lib/files/paths";
 import { MoodleClient } from "@/lib/moodle/client";
 import { memoryDb, testEnv } from "@/test/helpers";
@@ -73,6 +74,19 @@ describe("analysis on open", () => {
     makeGrade(db, w.t.id, w.s[2].id, w.h.id, 5);
     await expect(ensureAnalysis(deps(), { id: w.h.id, role: "grader" }, w.t.id, w.s[2].id, "")).rejects.toThrow(DomainError);
     expect(calls).toHaveLength(0);
+  });
+
+  it("nothing runs on an archived course, nor for an unconfirmed rotation repeat", async () => {
+    const w = world();
+    const g = { id: w.g.id, role: "grader" as const };
+    const t1 = makeTask(db, w.t.courseId!, "Task 1", 1, null);
+    makeGrade(db, t1.id, w.s[0].id, w.g.id, 6);
+    await expect(ensureAnalysis(deps(), g, w.t.id, w.s[0].id, "")).rejects.toThrow(/graded this student before/);
+    confirmRotation(db, g, w.t.id, w.s[0].id);
+    db.update(courses).set({ status: "archived" }).run();
+    await expect(ensureAnalysis(deps(), g, w.t.id, w.s[0].id, "")).rejects.toThrow(/archived/);
+    expect(calls).toHaveLength(0);
+    expect(db.select().from(analysisRuns).all()).toEqual([]);
   });
 
   it("records failures (no spec, uncached files with Moodle down, checker errors) without throwing", async () => {

@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { assertStudentAccess } from "@/lib/allocation/access";
+import { assertRotationConfirmed } from "@/lib/allocation/drops";
 import { audit } from "@/lib/audit";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { autoAnswersFor, preselected } from "@/lib/checker-client/auto-answers";
@@ -18,13 +19,6 @@ type Reader = Pick<Db, "select">;
 
 export const DRAFT_MAX_BYTES = 256 * 1024;
 
-/** The task's assigned sheet (published / frozen). Throws when none is assigned. */
-export function sheetFor(db: Db, actor: Actor, taskId: number): { versionId: number; rubric: Rubric } {
-  const versionId = getTaskRubricVersionId(db, taskId);
-  if (!versionId) throw new DomainError("no_sheet", "No grading sheet is assigned to this task yet (admin: Grading sheets → assign)");
-  return { versionId, rubric: getVersionForGrading(db, actor, versionId) };
-}
-
 /** Units the app fills itself: the grader's code and the student's code. */
 export function identityAnswers(rubric: Rubric, graderCode: string | null, studentCode: string | null): Answers {
   const out: Answers = {};
@@ -35,10 +29,17 @@ export function identityAnswers(rubric: Rubric, graderCode: string | null, stude
   return out;
 }
 
-/** Dropdown identity items (Task 3.2) need one of their own options; pick the one that contains the code. */
+/**
+ * Dropdown identity items (Task 3.2) need one of their own options: the label that is the code, else the one
+ * label that has the code as a whole token ("900001 — Jane Doe"). Anything else stays the bare code, which
+ * `validateAnswers` then refuses as an unknown option rather than filing the grade under a look-alike.
+ */
 function identityValue(u: Unit, code: string): string {
   if (u.options.length === 0) return code;
-  return u.options.find((o) => o.label === code)?.label ?? u.options.find((o) => o.label.includes(code))?.label ?? code;
+  const exact = u.options.find((o) => o.label.trim() === code);
+  if (exact) return exact.label;
+  const tokens = u.options.filter((o) => o.label.split(/[^\p{L}\p{N}]+/u).includes(code));
+  return tokens.length === 1 ? tokens[0].label : code;
 }
 
 export interface SaveCounts {
@@ -92,20 +93,47 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
     const access = assertStudentAccess(tx, actor, input.taskId, input.studentId);
     if (access.via === "history") throw new AccessDeniedError("This student is no longer allocated to you — the earlier grade is read-only");
     assertTaskWritable(tx, input.taskId);
-    const { versionId, rubric } = sheetFor(tx as Db, actor, input.taskId);
+    const user = access.user;
+    const existing = tx
+      .select()
+      .from(grades)
+      .where(and(eq(grades.taskId, input.taskId), eq(grades.studentId, input.studentId), eq(grades.isCurrent, true)))
+      .get();
+    if (existing) {
+      if (!input.confirmResubmit) throw new DomainError("already_submitted", "This student already has a submitted grade — use “Edit & resubmit”");
+      if (user.role !== "admin" && existing.graderId !== user.id) throw new AccessDeniedError("Only the grader who submitted it or an admin can resubmit");
+    } else {
+      assertRotationConfirmed(tx, user.id, input.taskId, input.studentId);
+    }
+    // A resubmit may keep the version the grade was made with (the page shows that one), or move to the
+    // task's assigned version; a first grade always uses the assigned one.
+    const assigned = getTaskRubricVersionId(tx, input.taskId);
+    const versionId = existing?.rubricVersionId && input.rubricVersionId === existing.rubricVersionId ? existing.rubricVersionId : assigned;
+    if (!versionId) throw new DomainError("no_sheet", "No grading sheet is assigned to this task yet (admin: Grading sheets → assign)");
     if (versionId !== input.rubricVersionId) {
       throw new DomainError("sheet_changed", "The task's grading sheet changed while you were grading — reload to continue with the new sheet");
     }
-    const user = access.user;
+    const rubric = getVersionForGrading(tx as Db, actor, versionId);
     const student = tx.select().from(students).where(eq(students.id, input.studentId)).get();
     if (!student) throw new DomainError("student_not_found", "Student not found");
-    const identity = identityAnswers(rubric, user.graderCode, student.code);
+    // The grade stays the original grader's when an admin corrects it: their code goes on the row (and on the
+    // correction row in the responses sheet); the admin is recorded in the audit.
+    const grader = existing && existing.graderId !== user.id ? tx.select().from(users).where(eq(users.id, existing.graderId)).get() : user;
+    if (!grader) throw new DomainError("grader_not_found", "The grader of this grade no longer exists");
     const identityUnits = unitsOf(rubric).filter((u) => u.role === "grader_code" || u.role === "student_code");
-    if (identityUnits.some((u) => u.role === "grader_code") && !user.graderCode) {
-      throw new DomainError("no_grader_code", "Set your grader code in your profile first — it goes on every grade");
+    if (identityUnits.some((u) => u.role === "grader_code") && !grader.graderCode) {
+      throw new DomainError(
+        "no_grader_code",
+        grader.id === user.id ? "Set your grader code in your profile first — it goes on every grade" : `${grader.fullName} has no grader code — set it under Graders first`,
+      );
     }
-    // app-filled keys always win over anything posted for them
-    const answers: Record<string, unknown> = { ...input.answers, ...identity };
+    if (identityUnits.some((u) => u.role === "student_code") && !student.code) {
+      throw new DomainError("no_student_code", "This student has no student code yet — sync the course or set it under Students first");
+    }
+    // App-filled keys: whatever was posted for them is dropped, then the app's values go in.
+    const answers: Record<string, unknown> = { ...input.answers };
+    for (const u of identityUnits) delete answers[u.key];
+    Object.assign(answers, identityAnswers(rubric, grader.graderCode, student.code));
     const check = validateAnswers(rubric, answers);
     if (!check.ok) {
       const parts = [
@@ -127,16 +155,7 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
     const analysis = currentAnalysis(tx, input.taskId, input.studentId, now);
     const auto = analysis.state === "done" ? preselected(autoAnswersFor(analysis.report, sheetUnits(units)).byKey) : null;
 
-    const existing = tx
-      .select()
-      .from(grades)
-      .where(and(eq(grades.taskId, input.taskId), eq(grades.studentId, input.studentId), eq(grades.isCurrent, true)))
-      .get();
-    if (existing) {
-      if (!input.confirmResubmit) throw new DomainError("already_submitted", "This student already has a submitted grade — use “Edit & resubmit”");
-      if (user.role !== "admin" && existing.graderId !== user.id) throw new AccessDeniedError("Only the grader who submitted it or an admin can resubmit");
-      tx.update(grades).set({ isCurrent: false, updatedAt: now }).where(eq(grades.id, existing.id)).run();
-    }
+    if (existing) tx.update(grades).set({ isCurrent: false, updatedAt: now }).where(eq(grades.id, existing.id)).run();
     markVersionGraded(tx, versionId, now);
     const task = tx.select().from(tasks).where(eq(tasks.id, input.taskId)).get()!;
     const appendPending = taskSettingsOf(tx, input.taskId).appendToSheet && Boolean(task.responsesSheetId);
@@ -145,7 +164,7 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
       .values({
         taskId: input.taskId,
         studentId: input.studentId,
-        graderId: user.id,
+        graderId: grader.id,
         answers: final as Record<string, string>,
         autoAnswers: auto,
         analysisRunId: analysis.state === "done" ? analysis.runId : null,
@@ -168,7 +187,7 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
         actorId: user.id,
         action: existing ? "grade.resubmit" : "grade.save",
         target: `task:${input.taskId}/student:${input.studentId}`,
-        meta: { gradeId: grade.id, previous: existing?.id ?? null, points: score.points, rubricVersionId: versionId, ...counts },
+        meta: { gradeId: grade.id, previous: existing?.id ?? null, graderId: grader.id, points: score.points, rubricVersionId: versionId, ...counts },
       },
       now,
     );
@@ -177,18 +196,26 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
 }
 
 /** Server-side autosave of an unfinished sheet (per grader × student); answers are stored as given. */
-export function saveGradeDraft(db: Db, actor: Actor, taskId: number, studentId: number, answers: Answers, now = new Date()): void {
+export function saveGradeDraft(db: Db, actor: Actor, taskId: number, studentId: number, answers: unknown, now = new Date()): void {
+  if (!isDraftShape(answers)) throw new DomainError("invalid_draft", "The draft could not be saved (unexpected answers)");
   const size = Buffer.byteLength(JSON.stringify(answers));
   if (size > DRAFT_MAX_BYTES) throw new DomainError("draft_too_large", "The draft is too large");
   db.transaction((tx) => {
     const access = assertStudentAccess(tx, actor, taskId, studentId);
     if (access.via === "history") throw new AccessDeniedError("Read-only");
     assertTaskWritable(tx, taskId);
+    assertRotationConfirmed(tx, access.user.id, taskId, studentId);
     tx.insert(gradeDrafts)
       .values({ taskId, studentId, graderId: actor.id, answers, updatedAt: now })
       .onConflictDoUpdate({ target: [gradeDrafts.taskId, gradeDrafts.studentId, gradeDrafts.graderId], set: { answers, updatedAt: now } })
       .run();
   });
+}
+
+/** A draft is a plain object of strings / string arrays (it is loaded back into the sheet as-is). */
+function isDraftShape(v: unknown): v is Answers {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  return Object.values(v).every((a) => typeof a === "string" || (Array.isArray(a) && a.every((x) => typeof x === "string")));
 }
 
 export function loadGradeDraft(db: Reader, actorId: number, taskId: number, studentId: number) {

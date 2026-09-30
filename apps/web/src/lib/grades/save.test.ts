@@ -2,15 +2,16 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { makeAllocation, makeAnalysis, makeCourse, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
+import { confirmRotation } from "@/lib/allocation/drops";
+import { makeAllocation, makeAnalysis, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { analysisRuns, auditLog, courses, gradeAdjustments, gradeDrafts, grades, rubricVersions, submissions, tasks, users } from "@/lib/db/schema";
+import { analysisRuns, auditLog, courses, gradeAdjustments, gradeDrafts, grades, rubricVersions, students, submissions, tasks, users } from "@/lib/db/schema";
 import { type Answers, type Rubric, unitsOf } from "@/lib/rubrics/model";
-import { getVersionForGrading } from "@/lib/rubrics/repo";
+import { assignToTask, editRubric, getVersionForGrading, publishVersion } from "@/lib/rubrics/repo";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { updateTaskSettings } from "./settings";
-import { appendGradeToSheet, type SheetsPort } from "./sheet-append";
+import { appendGradeToSheet, SENDING_STALE_MS, type SheetsPort, sheetRetryable } from "./sheet-append";
 import { currentGrade, loadGradeDraft, saveGrade, saveGradeDraft } from "./save";
 import { assignFixtureRubric } from "./testing/rubric";
 
@@ -133,8 +134,55 @@ describe("grade save", () => {
     expect(currentGrade(db, w.taskId, w.studentId)?.graderName).toBe("Grader Alpha");
     // another grader who is not allocated cannot, an admin can
     expect(() => saveGrade(db, { id: w.other.id, role: "grader" }, { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true })).toThrow(AccessDeniedError);
-    db.update(users).set({ graderCode: "900999" }).where(eq(users.id, w.admin.id)).run();
-    expect(saveGrade(db, A(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true }).grade.graderId).toBe(w.admin.id);
+    expect(saveGrade(db, A(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true }).grade.graderId).toBe(w.g.id);
+  });
+
+  it("an admin's correction stays the original grader's grade (their code), the admin is in the audit", () => {
+    saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+    // the admin has no grader code of their own — not needed to correct someone else's grade
+    const fixed = saveGrade(db, A(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric, (o) => o.at(-1)!), rubricVersionId: w.versionId, confirmResubmit: true });
+    const graderKey = unitsOf(w.rubric).find((u) => u.role === "grader_code")!.key;
+    expect(fixed.grade).toMatchObject({ graderId: w.g.id });
+    expect(fixed.grade.answers[graderKey]).toBe("900001");
+    const entry = db.select().from(auditLog).where(eq(auditLog.action, "grade.resubmit")).get();
+    expect(entry).toMatchObject({ actorId: w.admin.id });
+    expect(entry?.meta).toMatchObject({ graderId: w.g.id });
+    // …so the original grader can still resubmit it afterwards
+    expect(saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true }).resubmitted).toBe(true);
+  });
+
+  it("a resubmit may keep the grade's own sheet version after a newer one is assigned; a first grade may not", () => {
+    saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+    // the admin edits the (now frozen) sheet: a new version, published and assigned
+    const rubricId = db.select().from(rubricVersions).where(eq(rubricVersions.id, w.versionId)).get()!.rubricId;
+    const newer = editRubric(db, A(), rubricId).versionId;
+    publishVersion(db, A(), newer);
+    assignToTask(db, A(), newer, w.taskId);
+    expect(newer).not.toBe(w.versionId);
+    const again = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
+    expect(again.grade.rubricVersionId).toBe(w.versionId);
+    const moved = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: newer, confirmResubmit: true });
+    expect(moved.grade.rubricVersionId).toBe(newer);
+    // the old version is no longer allowed once the grade moved on
+    expect(() => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true })).toThrow(/sheet changed/);
+  });
+
+  it("identity codes are never taken from the client: a student without a code cannot be graded", () => {
+    const studentKey = unitsOf(w.rubric).find((u) => u.role === "student_code")!.key;
+    db.update(students).set({ code: null }).where(eq(students.id, w.studentId)).run();
+    const spoofed = { ...complete(w.rubric), [studentKey]: "900002" };
+    expect(() => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: spoofed, rubricVersionId: w.versionId })).toThrow(/no student code/);
+    expect(db.select().from(grades).all()).toEqual([]);
+  });
+
+  it("a rotation repeat must be confirmed before drafts or grades are saved (not only on the page)", () => {
+    const earlier = makeTask(db, db.select().from(tasks).get()!.courseId!, "Task 1", 1, new Date("2026-09-11T10:00:00Z"));
+    makeGrade(db, earlier.id, w.studentId, w.g.id, 7);
+    expect(() => saveGradeDraft(db, G(), w.taskId, w.studentId, { a: "b" })).toThrow(/graded this student before/);
+    expect(() => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId })).toThrow(/graded this student before/);
+    confirmRotation(db, G(), w.taskId, w.studentId);
+    saveGradeDraft(db, G(), w.taskId, w.studentId, { a: "b" });
+    expect(saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId }).resubmitted).toBe(false);
   });
 
   it("needs a grader code, refuses archived courses, applies the late penalty, clears the draft", () => {
@@ -154,6 +202,9 @@ describe("grade save", () => {
   it("drafts are private to the grader and bounded", () => {
     expect(() => saveGradeDraft(db, { id: w.other.id, role: "grader" }, w.taskId, w.studentId, {})).toThrow(AccessDeniedError);
     expect(() => saveGradeDraft(db, G(), w.taskId, w.studentId, { a: "x".repeat(300_000) })).toThrow(DomainError);
+    for (const bad of [undefined, null, "x", [1], { a: 1 }, { a: [1] }]) {
+      expect(() => saveGradeDraft(db, G(), w.taskId, w.studentId, bad)).toThrow(/draft could not be saved/);
+    }
   });
 
   describe("responses-sheet append", () => {
@@ -199,6 +250,45 @@ describe("grade save", () => {
       expect(await appendGradeToSheet(db, r.grade.id, port({ fail: true }).p)).toMatchObject({ status: "failed" });
       expect(db.select().from(grades).where(eq(grades.id, r.grade.id)).get()).toMatchObject({ sheetStatus: "failed", sheetAttempts: 1 });
       expect(await appendGradeToSheet(db, r.grade.id, port().p)).toMatchObject({ status: "appended" });
+    });
+
+    it("a connector that cannot even connect is recorded as failed (not left pending)", async () => {
+      enable();
+      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const outcome = await appendGradeToSheet(db, r.grade.id, async () => {
+        throw new Error("GOOGLE_SA_JSON is not set");
+      });
+      expect(outcome).toMatchObject({ status: "failed", error: "GOOGLE_SA_JSON is not set" });
+      const g = db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
+      expect(g).toMatchObject({ sheetStatus: "failed" });
+      expect(sheetRetryable(g)).toBe(true);
+    });
+
+    it("two concurrent sends append one row; a replaced grade is never sent", async () => {
+      enable();
+      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const { p, rows } = port();
+      const [a, b] = await Promise.all([appendGradeToSheet(db, r.grade.id, p), appendGradeToSheet(db, r.grade.id, p)]);
+      expect(rows).toHaveLength(1);
+      expect([a.status, b.status].sort()).toEqual(["appended", "skipped"]);
+
+      const second = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
+      const third = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
+      expect(await appendGradeToSheet(db, second.grade.id, p)).toMatchObject({ status: "skipped", reason: /newer grade/ });
+      expect(await appendGradeToSheet(db, third.grade.id, p)).toMatchObject({ status: "appended" });
+      expect(rows).toHaveLength(2);
+    });
+
+    it("a send that died mid-way can be retried once it is stale", async () => {
+      enable();
+      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const t0 = new Date();
+      db.update(grades).set({ sheetStatus: "sending", updatedAt: t0 }).where(eq(grades.id, r.grade.id)).run();
+      const g = () => db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
+      expect(sheetRetryable(g(), new Date(t0.getTime() + 60_000))).toBe(false);
+      expect(await appendGradeToSheet(db, r.grade.id, port().p, new Date(t0.getTime() + 60_000))).toMatchObject({ status: "skipped" });
+      expect(sheetRetryable(g(), new Date(t0.getTime() + SENDING_STALE_MS + 1))).toBe(true);
+      expect(await appendGradeToSheet(db, r.grade.id, port().p, new Date(t0.getTime() + SENDING_STALE_MS + 1))).toMatchObject({ status: "appended" });
     });
   });
 });

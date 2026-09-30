@@ -40,25 +40,130 @@ export function cleanEntryPath(name: string): string | null {
   return p;
 }
 
-async function openZip(buffer: Buffer | Uint8Array, depth = 0): Promise<JSZip> {
+/**
+ * Inflate one entry with a hard cap on the bytes produced: the sizes in the central directory are the student's
+ * to choose, so they are never trusted for limits. null once the cap is passed (inflating stops there).
+ */
+export function inflateCapped(entry: JSZip.JSZipObject, cap: number): Promise<Uint8Array | null> {
+  return new Promise((resolve, reject) => {
+    let stream: JSZip.JSZipStreamHelper<Uint8Array>;
+    try {
+      // internalStream is public JSZip API (async() is built on it) but missing from the typings
+      stream = (entry as unknown as { internalStream(t: "uint8array"): JSZip.JSZipStreamHelper<Uint8Array> }).internalStream("uint8array");
+    } catch {
+      reject(unreadable());
+      return;
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let settled = false;
+    stream
+      .on("data", (chunk: Uint8Array) => {
+        if (settled) return;
+        total += chunk.byteLength;
+        if (total > cap) {
+          settled = true;
+          stream.pause();
+          chunks.length = 0;
+          resolve(null);
+          return;
+        }
+        chunks.push(chunk);
+      })
+      .on("error", () => {
+        if (settled) return;
+        settled = true;
+        reject(unreadable());
+      })
+      .on("end", () => {
+        if (settled) return;
+        settled = true;
+        const out = new Uint8Array(total);
+        let at = 0;
+        for (const c of chunks) {
+          out.set(c, at);
+          at += c.byteLength;
+        }
+        resolve(out);
+      })
+      .resume();
+  });
+}
+
+function unreadable(): DomainError {
+  return new DomainError("unreadable_archive", "The archive could not be read (corrupt or not a zip)");
+}
+
+async function openZip(buffer: Buffer | Uint8Array, depth = 0): Promise<{ zip: JSZip; bytes: number }> {
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(buffer);
   } catch {
-    throw new DomainError("unreadable_archive", "The archive could not be read (corrupt or not a zip)");
+    throw unreadable();
   }
   const files = Object.values(zip.files).filter((f) => !f.dir && cleanEntryPath(f.name));
   if (files.length > MAX_ENTRIES) throw new DomainError("archive_too_large", "The archive has too many entries to show");
-  if (depth === 0 && files.length === 1 && ARCHIVE_EXT.test(files[0].name)) {
-    const inner = await files[0].async("uint8array");
-    if (inner.byteLength <= MAX_ARCHIVE_BYTES) return openZip(inner, 1);
+  if (depth === 0 && files.length === 1 && ARCHIVE_EXT.test(files[0].name) && entrySize(files[0]) <= MAX_ARCHIVE_BYTES) {
+    // the declared size is a first filter only; the inflate itself stops at the cap
+    const inner = await inflateCapped(files[0], MAX_ARCHIVE_BYTES);
+    if (inner) {
+      const opened = await openZip(inner, 1);
+      return { zip: opened.zip, bytes: buffer.byteLength + inner.byteLength };
+    }
   }
-  return zip;
+  return { zip, bytes: buffer.byteLength };
+}
+
+/**
+ * Parsed archives, keyed by file and mtime: the screenshots tab and the code pane ask for many entries of the
+ * same archive in a row, so it is read and parsed once. Bounded by count and by the bytes it keeps alive.
+ */
+const CACHE_ENTRIES = 6;
+const CACHE_BYTES = 400 * 1024 * 1024;
+const zipCache = new Map<string, { zip: Promise<JSZip>; bytes: number }>();
+
+async function loadZip(file: { path: string }): Promise<JSZip> {
+  const st = await stat(file.path);
+  if (st.size > MAX_ARCHIVE_BYTES) throw new DomainError("archive_too_large", "The archive is too large to show");
+  const key = `${file.path}\0${st.mtimeMs}\0${st.size}`;
+  const hit = zipCache.get(key);
+  if (hit) {
+    zipCache.delete(key);
+    zipCache.set(key, hit);
+    return hit.zip;
+  }
+  const slot = { zip: Promise.resolve(null as unknown as JSZip), bytes: st.size };
+  slot.zip = (async () => {
+    const opened = await openZip(await readFile(file.path));
+    slot.bytes = opened.bytes;
+    trimCache();
+    return opened.zip;
+  })();
+  zipCache.set(key, slot);
+  slot.zip.catch(() => zipCache.delete(key));
+  trimCache();
+  return slot.zip;
+}
+
+function trimCache() {
+  let bytes = [...zipCache.values()].reduce((s, e) => s + e.bytes, 0);
+  for (const [key, e] of zipCache) {
+    if (zipCache.size <= 1 || (zipCache.size <= CACHE_ENTRIES && bytes <= CACHE_BYTES)) break;
+    zipCache.delete(key);
+    bytes -= e.bytes;
+  }
+}
+
+/** Test seam: forget parsed archives. */
+export function clearSubmissionCache() {
+  zipCache.clear();
 }
 
 function entrySize(f: JSZip.JSZipObject): number {
-  // uncompressed size from the central directory (not trusted for limits; reads are bounded separately)
-  return (f as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0;
+  // uncompressed size from the central directory: display and a first filter only, never a limit
+  // (JSZip reads it as a signed 32-bit int: ≥ 2 GiB comes back negative)
+  const size = (f as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0;
+  return size < 0 ? size + 2 ** 32 : size;
 }
 
 export interface SubmissionSource {
@@ -71,16 +176,14 @@ export async function listSubmission(source: SubmissionSource): Promise<TreeEntr
   const out: TreeEntry[] = [];
   const many = source.files.length > 1;
   for (const f of source.files) {
-    const size = (await stat(f.path)).size;
     if (ARCHIVE_EXT.test(f.name)) {
-      if (size > MAX_ARCHIVE_BYTES) throw new DomainError("archive_too_large", "The archive is too large to show");
-      const zip = await openZip(await readFile(f.path));
+      const zip = await loadZip(f);
       for (const e of Object.values(zip.files)) {
         const p = e.dir ? null : cleanEntryPath(e.name);
         if (p) out.push({ path: many ? `${f.name}/${p}` : p, size: entrySize(e), kind: kindOf(p) });
       }
     } else {
-      out.push({ path: f.name, size, kind: kindOf(f.name) });
+      out.push({ path: f.name, size: (await stat(f.path)).size, kind: kindOf(f.name) });
     }
   }
   return out.sort((a, b) => a.path.localeCompare(b.path));
@@ -114,12 +217,12 @@ export async function readSubmissionEntry(source: SubmissionSource, entryPath: s
       if (wanted === f.name && (await stat(f.path)).size <= maxBytes) return finish(await readFile(f.path), f.name);
       continue;
     }
-    const zip = await openZip(await readFile(f.path));
+    const zip = await loadZip(f);
     const entry = Object.values(zip.files).find((e) => !e.dir && cleanEntryPath(e.name) === inner);
     if (!entry) continue;
     if (entrySize(entry) > maxBytes) throw new DomainError("entry_too_large", "The file is too large to show — download the original instead");
-    const bytes = await entry.async("uint8array");
-    if (bytes.byteLength > maxBytes) throw new DomainError("entry_too_large", "The file is too large to show — download the original instead");
+    const bytes = await inflateCapped(entry, maxBytes);
+    if (!bytes) throw new DomainError("entry_too_large", "The file is too large to show — download the original instead");
     return finish(bytes, inner);
   }
   throw new DomainError("entry_not_found", "File not found in the submission");

@@ -59,6 +59,9 @@ export function SheetHost(props: SheetHostProps) {
   const [draftState, setDraftState] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [submitting, startSubmit] = useTransition();
   const dirty = useRef(false);
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // set while a submit is under way: a late autosave must not recreate the draft the save just removed
+  const submittingNow = useRef(false);
   const units = useMemo(() => unitsOf(props.rubric), [props.rubric]);
   // The report can arrive after the sheet mounted (analysis on open): pre-select its suggestions for rows that
   // are still unanswered, never over the grader's own answers.
@@ -77,10 +80,13 @@ export function SheetHost(props: SheetHostProps) {
   useEffect(() => {
     if (mode !== "complete" || !dirty.current) return;
     const t = setTimeout(async () => {
+      draftTimer.current = null;
+      if (submittingNow.current) return;
       setDraftState("saving");
       const r = await props.saveDraft(answers);
       setDraftState(r.ok ? "saved" : "failed");
     }, 1200);
+    draftTimer.current = t;
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- saveDraft is a stable server action
   }, [answers, mode]);
@@ -132,7 +138,12 @@ export function SheetHost(props: SheetHostProps) {
   const doSubmit = () =>
     startSubmit(async () => {
       setError(null);
-      const r = await props.submit(answers, props.versionId, resubmit);
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+      submittingNow.current = true;
+      const r = await props.submit(answers, props.versionId, resubmit).finally(() => {
+        submittingNow.current = false;
+      });
       if (r.ok) {
         setSummaryOpen(false);
         setMode("view");
@@ -208,8 +219,11 @@ export function SheetHost(props: SheetHostProps) {
           <DialogHeader>
             <DialogTitle>{resubmit ? "Resubmit this grade?" : "Submit this grade?"}</DialogTitle>
             <DialogDescription>
-              {resubmit ? "The earlier grade stays in the history; " : ""}
-              {props.toSheet ? (resubmit ? "a correction row is appended to the responses sheet." : "the grade is also appended to the responses sheet.") : "the grade is stored in ROSGrader."}
+              {resubmit
+                ? `The earlier grade stays in the history${props.toSheet ? "; a correction row is appended to the responses sheet." : "."}`
+                : props.toSheet
+                  ? "The grade is stored in ROSGrader and appended to the task's responses sheet."
+                  : "The grade is stored in ROSGrader."}
             </DialogDescription>
           </DialogHeader>
           <dl className="grid gap-1.5 text-[0.8125rem]">

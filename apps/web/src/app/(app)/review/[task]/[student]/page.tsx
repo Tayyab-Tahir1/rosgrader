@@ -11,10 +11,11 @@ import { StatusChip } from "@/components/status/StatusChip";
 import { Button } from "@/components/ui/button";
 import { AnalysisRunner } from "@/components/workspace/AnalysisRunner";
 import { ReviewClient, type ReviewSheet } from "@/components/workspace/ReviewClient";
+import { RetrySheetButton } from "@/components/workspace/RetrySheetButton";
 import { LAYOUT_COOKIE } from "@/components/workspace/SheetHost";
 import type { WsEntry, WsEvidence } from "@/components/workspace/types";
 import { assertStudentAccess, loadTask } from "@/lib/allocation/access";
-import { markOpened } from "@/lib/allocation/drops";
+import { markOpened, rotationUnconfirmed } from "@/lib/allocation/drops";
 import { arrangeQueue, loadQueue } from "@/lib/allocation/queue";
 import { priorGradings, taskListLabel } from "@/lib/allocation/rotation";
 import { actorOf, requireUser } from "@/lib/auth/server";
@@ -27,6 +28,7 @@ import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
 import { currentGrade, identityAnswers, loadGradeDraft, sheetUnits } from "@/lib/grades/save";
 import { taskSettingsOf } from "@/lib/grades/settings";
+import { sheetRetryable } from "@/lib/grades/sheet-append";
 import { listSubmission } from "@/lib/grades/submission-view";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { type Answers, rubricSchema, unitsOf } from "@/lib/rubrics/model";
@@ -36,7 +38,7 @@ import { notFoundOn, taskIdParam } from "../../../_lib/context";
 import { flaggedEntries, workspaceAnalysis } from "../../../_lib/review-view";
 import { duration, rotationEntries, scoreView, shortDate, shortDateTime } from "../../../_lib/view";
 import { confirmRotationAction } from "../../../queue/[task]/actions";
-import { analyseAction, saveDraftAction, submitGradeAction } from "./actions";
+import { analyseAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
 
 export const metadata: Metadata = { title: "Review" };
 
@@ -88,7 +90,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
 
   // Rotation: ask before the workspace loads and before any analysis runs (PLAN §3) — whoever holds the student,
   // admins included. Archived courses are read-only, so there is nothing to confirm.
-  if (ownAllocation && mine.length > 0 && !alloc?.overrideConfirmed && !current && !viewOnly && !archived) {
+  if (!viewOnly && !archived && rotationUnconfirmed(db, user.id, taskId, studentId)) {
     return (
       <div className="mx-auto max-w-xl px-5 py-10" data-testid="rotation-interstitial">
         <h1 className="flex items-center gap-2 text-xl font-semibold">
@@ -167,6 +169,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     const draft = canGrade && !current ? loadGradeDraft(db, user.id, taskId, studentId) : undefined;
     const initial: Answers = current ? (current.answers as Answers) : seedAnswers(rubric, auto, { ...((draft?.answers as Answers) ?? {}), ...identity });
     const graderName = current ? currentGrade(db, taskId, studentId)?.graderName : null;
+    const canRetrySheet = Boolean(current) && !archived && (user.role === "admin" || current?.graderId === user.id) && sheetRetryable(current!);
     sheet = {
       rubric,
       versionId,
@@ -177,10 +180,27 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       lockedKeys: units.filter((u) => u.role === "grader_code" || u.role === "student_code").map((u) => u.key),
       mode: current || !canGrade ? "view" : "complete",
       submittedInfo: current ? (
-        <span>
-          Submitted by <strong className="font-medium">{graderName}</strong> · {shortDateTime(current.updatedAt)}
+        <span key="submitted">
+          Submitted by <strong className="font-medium">{graderName}</strong> · {shortDateTime(current.createdAt)}
           {current.sheetStatus === "appended" && current.sheetRow ? ` · sheet row ${current.sheetRow}` : ""}
-          {current.sheetStatus === "failed" && <span className="text-danger"> · not in the responses sheet yet ({current.sheetError})</span>}
+          {current.sheetStatus === "failed" && (
+            <span key="sf" className="text-danger" data-testid="sheet-failed">
+              {" "}
+              · not in the responses sheet yet ({current.sheetError})
+            </span>
+          )}
+          {(current.sheetStatus === "pending" || current.sheetStatus === "sending") && (
+            <span key="sp" className="text-ink-3">
+              {" "}
+              · {sheetRetryable(current) ? "the responses-sheet row did not go out" : "sending to the responses sheet…"}
+            </span>
+          )}
+          {canRetrySheet && (
+            <span key="sr">
+              {" "}
+              <RetrySheetButton action={retrySheetAction.bind(null, taskId, studentId, current.id)} />
+            </span>
+          )}
         </span>
       ) : undefined,
       canResubmit: Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id),
@@ -222,14 +242,14 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
         base: `/review/${taskId}/${studentId}`,
         queueHref: `/queue/${taskId}`,
         title: (
-          <span className="contents">
+          <span key="title" className="contents">
             <h1 key="n" className="text-base font-semibold">{student.fullName}</h1>
             <span key="c" className="font-mono text-xs text-ink-2">{student.code ?? "no code"}</span>
             <span key="t" className="text-xs text-ink-3">{task.title}</span>
           </span>
         ),
         chips: (
-          <span className="contents">
+          <span key="chips" className="contents">
             {sub?.timemodified && <StatusChip key="s" status="submitted" label={`Submitted ${shortDateTime(sub.timemodified)}`} />}
             {lateBy && lateBy > 0 && <StatusChip key="l" status="late" label={`Late ${duration(lateBy)}`} />}
             {sub?.extensionUntil && <StatusChip key="e" status="extension" label={`Ext. until ${shortDate(sub.extensionUntil)}`} />}
@@ -253,13 +273,14 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
         analysis,
         runner: canGrade ? (
           <AnalysisRunner
+            key="runner"
             autoStart={autoStart}
             running={state.state === "running"}
             failed={state.state === "failed" && state.runId !== null ? state.message : analysis.state === "failed" ? analysis.message : undefined}
             action={analyseAction.bind(null, taskId, studentId)}
           />
         ) : analysis.state !== "done" ? (
-          <p className="px-4 py-3 text-[0.8125rem] text-ink-3">{state.state === "no_submission" ? "No submission." : "Not analysed (analysis runs when the grader opens the student)."}</p>
+          <p key="runner" className="px-4 py-3 text-[0.8125rem] text-ink-3">{state.state === "no_submission" ? "No submission." : "Not analysed (analysis runs when the grader opens the student)."}</p>
         ) : null,
       }}
       sheet={sheet}

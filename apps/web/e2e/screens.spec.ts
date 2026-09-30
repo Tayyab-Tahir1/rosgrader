@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
-import { seedScreensCourse } from "./support/seed";
+import { gradeForScreens, prepareReview, seedCourse, seedScreensCourse } from "./support/seed";
 
 /**
  * Screenshots of the real screens on synthetic data (opt-in): SCREENS=1 npx playwright test e2e/screens.spec.ts
@@ -13,14 +13,36 @@ test.describe.configure({ mode: "serial" });
 
 const OUT = path.resolve(__dirname, "../../../docs/screens");
 let demo: DemoCourse;
+let review: DemoCourse;
 test.beforeAll(() => {
   mkdirSync(OUT, { recursive: true });
+  // the review course first: the screens course (newest) stays the current one for overview & co.
+  review = seedCourse({ base: 200, name: "IAS0220_EN_2026_sügis", term: "2026 Autumn" });
+  prepareReview(review);
+  gradeForScreens(review, 15); // Student 16 (Grader Alpha): submitted, for the view mode
   demo = seedScreensCourse();
 });
+
+/** Answer every row the "Needs you" tab still lists. */
+async function answerNeedsYou(page: Page) {
+  const sheet = page.getByTestId("grading-sheet");
+  await sheet.getByRole("tab", { name: /Needs you/ }).click();
+  for (let i = 0; i < 80; i++) {
+    const unit = sheet.getByTestId("sheet-unit").first();
+    if ((await unit.count()) === 0) break;
+    const radio = unit.getByRole("radio").first();
+    const text = unit.getByRole("textbox").first();
+    if (await radio.count()) await radio.check();
+    else if (await text.count()) await text.fill("Clean package. The publish rate is 1 Hz instead of 2 Hz (−1).");
+    else break;
+  }
+}
 
 interface Screen {
   name: string;
   as: string;
+  /** Screens of the grading workspace use the review course. */
+  course?: "review";
   url: (d: DemoCourse) => string;
   prepare?: (page: Page) => Promise<void>;
 }
@@ -89,6 +111,55 @@ const SCREENS: Screen[] = [
   { name: "import-export", as: ADMIN, url: () => "/admin/import-export" },
   { name: "audit", as: ADMIN, url: () => "/admin/audit" },
   { name: "profile", as: ALPHA, url: () => "/profile" },
+  {
+    name: "review-panel",
+    as: ALPHA,
+    course: "review",
+    url: (d) => `/review/${d.tasks.t2.id}/${d.students[5].id}`,
+    prepare: async (page) => {
+      await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
+      await page.getByTestId("grading-sheet").getByRole("tab", { name: /Auto — verify/ }).click();
+    },
+  },
+  {
+    name: "review-full-sheet",
+    as: ALPHA,
+    course: "review",
+    url: (d) => `/review/${d.tasks.t2.id}/${d.students[5].id}`,
+    prepare: async (page) => {
+      await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
+      await page.getByRole("group", { name: "Sheet layout" }).getByRole("button", { name: /Full sheet/ }).click();
+      await expect(page.getByRole("group", { name: "Sheet layout" }).getByRole("button", { name: /Side panel/ })).toBeVisible();
+    },
+  },
+  {
+    name: "review-summary",
+    as: ALPHA,
+    course: "review",
+    url: (d) => `/review/${d.tasks.t2.id}/${d.students[5].id}`,
+    prepare: async (page) => {
+      await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
+      await answerNeedsYou(page);
+      await page.getByTestId("sheet-submit").click();
+      await expect(page.getByTestId("submit-summary")).toBeVisible();
+    },
+  },
+  { name: "review-submitted", as: ALPHA, course: "review", url: (d) => `/review/${d.tasks.t2.id}/${d.students[15].id}` },
+  {
+    name: "review-similarity",
+    as: ADMIN,
+    course: "review",
+    url: (d) => `/review/${d.tasks.t2.id}/${d.students[0].id}`,
+    prepare: async (page) => {
+      await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
+      await page.getByRole("tab", { name: /Similarity/ }).click();
+      const first = page.getByTestId("similar-student").first();
+      if (await first.count()) {
+        await first.getByRole("button").first().click();
+        await expect(page.getByTestId("side-by-side")).toBeVisible();
+      }
+    },
+  },
 ];
 
 for (const width of [1440, 1024]) {
@@ -101,7 +172,7 @@ for (const width of [1440, 1024]) {
           await page.getByLabel("Or type any email").fill(screen.as);
           await page.getByRole("button", { name: "Sign in", exact: true }).click();
           await expect(page).not.toHaveURL(/\/login/);
-          await page.goto(screen.url(demo));
+          await page.goto(screen.url(screen.course === "review" ? review : demo));
           await page.waitForLoadState("networkidle");
           await expect(page.locator("h1").first()).toBeVisible();
           await screen.prepare?.(page);

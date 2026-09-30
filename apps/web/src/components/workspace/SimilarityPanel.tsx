@@ -1,7 +1,7 @@
 "use client";
 
 import { GitCompareArrows, ScanSearch } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { StatusChip } from "@/components/status/StatusChip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { sideBySide } from "@/lib/checker-client/diff";
@@ -70,7 +70,10 @@ export function SimilarityPanel({ base, hits, entries }: { base: string; hits: W
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const flagged = hits.filter((h) => h.level !== "none");
 
+  // only the latest click may fill the pane (responses can arrive out of order)
+  const latest = useRef(0);
   const open = async (p: Pair) => {
+    const seq = ++latest.current;
     setPair(p);
     setLoaded(null);
     const mineEntry = entries.find((e) => e.kind === "text" && (e.path === p.file || e.path.endsWith(`/${p.file}`)));
@@ -81,8 +84,11 @@ export function SimilarityPanel({ base, hits, entries }: { base: string; hits: W
       ]);
       if (!theirsRes.ok) throw new Error(((await theirsRes.json().catch(() => ({}))) as { error?: string }).error ?? "Could not open their file");
       const theirs = (await theirsRes.json()) as { entryPath: string; text: string };
-      setLoaded({ theirs: theirs.text, theirsPath: theirs.entryPath, mine: mineRes?.ok ? await mineRes.text() : "", minePath: mineEntry?.path ?? "(not in this submission)" });
+      const mine = mineRes?.ok ? await mineRes.text() : "";
+      if (seq !== latest.current) return;
+      setLoaded({ theirs: theirs.text, theirsPath: theirs.entryPath, mine, minePath: mineEntry?.path ?? "(not in this submission)" });
     } catch (error) {
+      if (seq !== latest.current) return;
       setLoaded({ error: error instanceof Error ? error.message : "Could not open the files" });
     }
   };

@@ -273,7 +273,7 @@ export const grades = sqliteTable(
     /** The analysis run the auto answers came from. */
     analysisRunId: integer("analysis_run_id").references((): AnySQLiteColumn => analysisRuns.id),
     /** Optional append to the task's Google responses sheet: none (toggle off) · pending · appended · failed. */
-    sheetStatus: text("sheet_status", { enum: ["none", "pending", "appended", "failed"] }).notNull().default("none"),
+    sheetStatus: text("sheet_status", { enum: ["none", "pending", "sending", "appended", "failed"] }).notNull().default("none"),
     sheetError: text("sheet_error"),
     sheetAttempts: integer("sheet_attempts").notNull().default(0),
     sheetRow: integer("sheet_row"),
