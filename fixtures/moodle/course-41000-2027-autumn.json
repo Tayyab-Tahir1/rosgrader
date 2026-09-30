@@ -1,0 +1,211 @@
+{
+ "siteInfo": {
+  "sitename": "Synthetic Moodle",
+  "username": "teacher2001",
+  "firstname": "Tessa",
+  "lastname": "Teacher",
+  "fullname": "Tessa Teacher",
+  "userid": 2001,
+  "siteurl": "https://moodle.example.test",
+  "release": "4.5",
+  "functions": [
+   {
+    "name": "mod_assign_get_assignments",
+    "version": "2024"
+   }
+  ]
+ },
+ "course": {
+  "id": 41000,
+  "fullname": "IAS0220_EN_2027_sügis",
+  "shortname": "IAS0220 2027"
+ },
+ "enrolled": [
+  {
+   "id": 2001,
+   "username": "s2001",
+   "firstname": "Tessa",
+   "lastname": "Teacher",
+   "fullname": "Tessa Teacher",
+   "email": "s2001@students.example.test",
+   "idnumber": "",
+   "roles": [
+    {
+     "roleid": 3,
+     "name": "editingteacher",
+     "shortname": "editingteacher"
+    }
+   ]
+  },
+  {
+   "id": 1001,
+   "username": "s1001",
+   "firstname": "Alpha",
+   "lastname": "Student",
+   "fullname": "Alpha Student",
+   "email": "s1001@students.example.test",
+   "idnumber": "900001",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  },
+  {
+   "id": 1002,
+   "username": "s1002",
+   "firstname": "Beta",
+   "lastname": "Student",
+   "fullname": "Beta Student",
+   "email": "s1002@students.example.test",
+   "idnumber": "900002",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  },
+  {
+   "id": 1007,
+   "username": "s1007",
+   "firstname": "Eta",
+   "lastname": "Student",
+   "fullname": "Eta Student",
+   "email": "s1007@students.example.test",
+   "idnumber": "900007",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  },
+  {
+   "id": 1008,
+   "username": "s1008",
+   "firstname": "Theta",
+   "lastname": "Student",
+   "fullname": "Theta Student",
+   "email": "s1008@students.example.test",
+   "idnumber": "900008",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  }
+ ],
+ "assignments": [
+  {
+   "id": 601,
+   "cmid": 9101,
+   "course": 41000,
+   "name": "Task 1",
+   "duedate": 1821175200,
+   "cutoffdate": 0,
+   "allowsubmissionsfromdate": 0
+  },
+  {
+   "id": 602,
+   "cmid": 9102,
+   "course": 41000,
+   "name": "Task 2",
+   "duedate": 1821780000,
+   "cutoffdate": 0,
+   "allowsubmissionsfromdate": 0
+  }
+ ],
+ "submissions": {
+  "601": [
+   {
+    "id": 8001,
+    "userid": 1001,
+    "attemptnumber": 0,
+    "timecreated": 1821081540,
+    "timemodified": 1821081600,
+    "status": "submitted",
+    "groupid": 0,
+    "latest": 1,
+    "plugins": [
+     {
+      "type": "file",
+      "name": "File submissions",
+      "fileareas": [
+       {
+        "area": "submission_files",
+        "files": [
+         {
+          "filepath": "/",
+          "filename": "ias0220_900001.zip",
+          "filesize": 1500,
+          "mimetype": "application/zip",
+          "timemodified": 1821081600,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/21/assignsubmission_file/submission_files/1/ias0220_900001.zip"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "onlinetext",
+      "name": "Online text",
+      "fileareas": []
+     }
+    ]
+   }
+  ],
+  "602": [
+   {
+    "id": 8101,
+    "userid": 1007,
+    "attemptnumber": 0,
+    "timecreated": 1821779880,
+    "timemodified": 1821779940,
+    "status": "submitted",
+    "groupid": 0,
+    "latest": 1,
+    "plugins": [
+     {
+      "type": "file",
+      "name": "File submissions",
+      "fileareas": [
+       {
+        "area": "submission_files",
+        "files": [
+         {
+          "filepath": "/",
+          "filename": "ias0220_900007.zip",
+          "filesize": 2500,
+          "mimetype": "application/zip",
+          "timemodified": 1821779940,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/22/assignsubmission_file/submission_files/1/ias0220_900007.zip"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "onlinetext",
+      "name": "Online text",
+      "fileareas": []
+     }
+    ]
+   }
+  ]
+ },
+ "flags": {
+  "601": [],
+  "602": []
+ },
+ "grades": {
+  "601": [],
+  "602": []
+ }
+}
