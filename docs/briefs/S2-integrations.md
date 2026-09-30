@@ -4,7 +4,8 @@
 and file cache, a Google Form → rubric parser, a Google Sheets responses writer/reader and weights reader, and
 Excel import/export in the course's existing layout — all tested against synthetic fixtures.
 
-**Starts after S1 is merged to `main`** (uses S1's DB schema, crypto, auth helpers). Read first:
+**S1 and S3 are merged to `main`.** S6 runs in parallel (auth/relay) and also adds a migration (admin
+governance): **you own migration numbering this round** — S6 will rebase on your merge and regenerate its own. (uses S1's DB schema, crypto, auth helpers). Read first:
 `docs/PROGRESS.md` (S0, S1 entries) → `docs/PLAN.md` §2 (Moodle, SharePoint, Drive, Forms facts), §3 rows
 "Rubric source", "Grade output", "Excel", "Autonomy trigger", §5, §6 → `apps/web/src/lib/db/schema.ts` →
 `fixtures/forms/*.json` → `services/checker/README.md` (report contract, if S3 has merged).
@@ -52,7 +53,17 @@ Excel import/export in the course's existing layout — all tested against synth
    (+ `Overview`) → student codes, allocations (grader first name → user match report), done flags, comments;
    dry-run diff before applying. `exportGradingWorkbook()` → same layout (Task sheets + Overview with Yes/No per
    task, green/red fills like the original). Use `exceljs`. Build the synthetic fixture workbook in a test helper.
-6. **Student code resolution** `src/lib/moodle/student-code.ts`: priority Moodle `idnumber` (6 digits) → Excel
+6. **Multi-course (PLAN §3 "Multi-course / next years")**: additive migration adding `courses`
+   (moodleCourseId unique, name, term, status `active|archived`, createdBy, createdAt, lastSyncedAt) and a
+   `courseId` FK on tasks/students(enrolment)/submissions/allocations/grades (students may be enrolled in several
+   courses → use a `course_students` join if cleaner; justify in PR). `listMyMoodleCourses(token)` via
+   `core_enrol_get_users_courses`; `addOrUpdateCourseFromMoodle(courseId, token, actor)` = create/update the
+   course + import its assignments as tasks (keeping existing form/sheet/spec mappings on re-sync) + roster +
+   submissions; `archiveCourse` (read-only afterwards: every mutating lib function for that course refuses).
+   Server-side functions only (admin-guarded with S1's `requireAdmin` / actor re-check); the UI comes in S4.
+   Tests: two courses side by side (e.g. 2026 autumn and 2027 autumn fixtures) with overlapping student ids;
+   re-sync idempotency; archived course refuses writes.
+7. **Student code resolution** `src/lib/moodle/student-code.ts`: priority Moodle `idnumber` (6 digits) → Excel
    import → detected from package name; store `codeSource`; flag mismatches.
 
 ## Definition of Done (from `apps/web`, paste outputs in the PR)
