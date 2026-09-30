@@ -16,7 +16,8 @@ import {
   GOOD_TOKEN,
   loadCourseFixture,
 } from "./testing/fake-moodle";
-import { fetchSubmissionFiles, isEffectivelyLate, isStale, slugify, syncCourse, syncCourseIfStale, versionHashOf } from "./sync";
+import { fetchSubmissionFiles } from "./files";
+import { isEffectivelyLate, isStale, slugify, syncCourse, syncCourseIfStale, versionHashOf } from "./sync";
 
 let db: Db;
 let admin: Actor;
@@ -108,7 +109,7 @@ describe("addOrUpdateCourseFromMoodle + syncCourse", () => {
     const before = dump();
     const again = await syncCourse(deps(fake, new Date(NOW.getTime() + 60_000)), course.id, GOOD_TOKEN);
     expect(again.students).toEqual({ created: 0, updated: 0 });
-    expect(again.tasks).toEqual({ created: 0, updated: 0 });
+    expect(again.tasks).toEqual({ created: 0, updated: 0, removed: 0, restored: 0 });
     expect(again.submissions).toEqual({ created: 0, updated: 0, unchanged: 6 });
     expect(dump()).toEqual(before);
   });
@@ -268,14 +269,14 @@ describe("fetchSubmissionFiles", () => {
     const sub = subOf(t2.id, 1002)!;
     const dataDir = mkdtempSync(path.join(tmpdir(), "rg-data-"));
 
-    const got = await fetchSubmissionFiles({ db, moodle: fake.client, dataDir }, sub.id, GOOD_TOKEN);
+    const got = await fetchSubmissionFiles({ db, moodle: fake.client, dataDir }, admin, sub.id, GOOD_TOKEN);
     expect(got.dir).toBe(path.join(dataDir, "submissions", String(t2.id), "1002", sub.versionHash!));
     expect(got.files.map((f) => f.name).sort()).toEqual(["ias0220_900002.zip", "screenshot.png"]);
     expect(readdirSync(got.dir).sort()).toEqual(["ias0220_900002.zip", "screenshot.png"]);
     expect(got.files.every((f) => existsSync(f.path))).toBe(true);
     expect(fake.downloads).toHaveLength(2);
 
-    await fetchSubmissionFiles({ db, moodle: fake.client, dataDir }, sub.id, GOOD_TOKEN);
+    await fetchSubmissionFiles({ db, moodle: fake.client, dataDir }, admin, sub.id, GOOD_TOKEN);
     expect(fake.downloads).toHaveLength(2); // cache hit
   });
 
@@ -288,7 +289,7 @@ describe("fetchSubmissionFiles", () => {
       .where(eq(submissions.id, sub.id))
       .run();
     const dataDir = mkdtempSync(path.join(tmpdir(), "rg-data-"));
-    const got = await fetchSubmissionFiles({ db, moodle: fake.client, dataDir }, sub.id, GOOD_TOKEN);
+    const got = await fetchSubmissionFiles({ db, moodle: fake.client, dataDir }, admin, sub.id, GOOD_TOKEN);
     expect(got.files[0].path.startsWith(got.dir + path.sep)).toBe(true);
     expect(path.basename(got.files[0].path)).toBe("_.._evil.zip");
   });
@@ -299,7 +300,7 @@ describe("fetchSubmissionFiles", () => {
     const sub = subOf(taskOf(course.id, "task-2").id, 1002)!;
     const dataDir = mkdtempSync(path.join(tmpdir(), "rg-data-"));
     await expect(
-      fetchSubmissionFiles({ db, moodle: fake.client, dataDir, maxFileBytes: 100 }, sub.id, GOOD_TOKEN),
+      fetchSubmissionFiles({ db, moodle: fake.client, dataDir, maxFileBytes: 100 }, admin, sub.id, GOOD_TOKEN),
     ).rejects.toThrow(/limit/);
     const dir = path.join(dataDir, "submissions", String(sub.taskId), "1002", sub.versionHash!);
     expect(readdirSync(dir).filter((n) => n.endsWith(".part"))).toEqual([]);

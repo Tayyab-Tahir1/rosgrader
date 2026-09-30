@@ -32,11 +32,20 @@ export interface FakeMoodle {
   /** Every request as `{fn, params}` (WS calls) or `{file}` (downloads). */
   calls: { fn: string; params: URLSearchParams }[];
   downloads: string[];
+  /** pluginfile pathname → byte count actually served (simulates truncated / oversized downloads). */
+  sizeOverrides: Map<string, number>;
 }
 
 /** In-memory Moodle serving the fixtures — no network. Mutate `courses` between syncs to simulate changes. */
 export function createFakeMoodle(courses: FakeCourse[], userId = 2001): FakeMoodle {
-  const fake: FakeMoodle = { courses, calls: [], downloads: [], fetch: undefined as never, client: undefined as never };
+  const fake: FakeMoodle = {
+    courses,
+    calls: [],
+    downloads: [],
+    sizeOverrides: new Map(),
+    fetch: undefined as never,
+    client: undefined as never,
+  };
   const json = (data: unknown) =>
     new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
   const errors = loadErrorFixtures();
@@ -47,7 +56,7 @@ export function createFakeMoodle(courses: FakeCourse[], userId = 2001): FakeMood
       if (url.searchParams.get("token") !== GOOD_TOKEN) return json(errors.invalidtoken);
       fake.downloads.push(url.pathname);
       const name = decodeURIComponent(url.pathname.split("/").pop() ?? "");
-      const size = findFileSize(courses, url.pathname);
+      const size = fake.sizeOverrides.get(url.pathname) ?? findFileSize(courses, url.pathname);
       return new Response(Buffer.alloc(size, name.charCodeAt(0)), {
         status: 200,
         headers: { "content-type": "application/octet-stream", "content-length": String(size) },

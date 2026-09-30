@@ -1,9 +1,12 @@
 import type { MoodleClient } from "./client";
+import { MoodleTransportError } from "./errors";
 import type { EnrolledUser, MoodleAssignment, MoodleSubmission } from "./schemas";
 
 /** Everything Moodle knows about one course, fetched up front so the DB write can be a single transaction. */
 export interface CourseSnapshot {
   moodleCourseId: number;
+  /** When the fetch started; snapshots older than the last applied one are never written. */
+  fetchedAt: Date;
   courseName: string | null;
   users: EnrolledUser[];
   assignments: MoodleAssignment[];
@@ -16,13 +19,17 @@ export async function fetchCourseSnapshot(
   moodle: MoodleClient,
   moodleCourseId: number,
   token: string,
+  fetchedAt: Date = new Date(),
 ): Promise<CourseSnapshot> {
   const [users, assignResp] = await Promise.all([
     moodle.getEnrolledUsers(moodleCourseId, token),
     moodle.getAssignments(moodleCourseId, token),
   ]);
   const course = assignResp.courses.find((c) => c.id === moodleCourseId);
-  const assignments = course?.assignments ?? [];
+  // A course missing from the answer means "not visible to this token", not "no assignments": never let that
+  // look like every assignment was deleted.
+  if (!course) throw new MoodleTransportError(`Course ${moodleCourseId} is not visible to this Moodle token`);
+  const assignments = course.assignments;
   const submissions = new Map<number, MoodleSubmission[]>();
   const extensions = new Map<number, Map<number, number>>();
   if (assignments.length > 0) {
@@ -37,7 +44,8 @@ export async function fetchCourseSnapshot(
   }
   return {
     moodleCourseId,
-    courseName: course?.fullname ?? null,
+    fetchedAt,
+    courseName: course.fullname ?? null,
     users,
     assignments,
     submissions,

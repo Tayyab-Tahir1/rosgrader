@@ -1,3 +1,5 @@
+import { slugOfTaskLabel } from "@/lib/moodle/task-slug";
+
 /** Header texts of a task sheet in the course's grading workbook (Estonian names kept as-is). */
 export const TASK_COLUMNS = [
   "Eesnimi",
@@ -42,12 +44,9 @@ export interface GradingWorkbook {
   warnings: string[];
 }
 
-const SHEET_NAME = /^task\s*(\d+(?:\.\d+)?)$/i;
-
-/** `Task3.1` / `Task 3.1` → `task-3.1`; null for other sheet names. */
+/** `Task3.1` / `Task 3.1` / `task-3.1` → `task-3.1` (same rule as Moodle titles); null for other sheet names. */
 export function slugOfSheetName(name: string): string | null {
-  const m = SHEET_NAME.exec(name.trim());
-  return m ? `task-${m[1]}` : null;
+  return slugOfTaskLabel(name);
 }
 
 /** `task-3.1` → `Task3.1` (the original workbook's naming); null for slugs that are not `task-<n>`. */

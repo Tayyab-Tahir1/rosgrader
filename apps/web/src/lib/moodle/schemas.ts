@@ -4,29 +4,35 @@ import { z } from "zod";
 const num = z.union([z.number(), z.string().regex(/^-?\d+(\.\d+)?$/).transform(Number)]);
 const int = num.pipe(z.number().int());
 
+/** Moodle emits JSON `null` for unset fields: accept null/undefined and normalise to `undefined`. */
+const opt = <T extends z.ZodType>(schema: T) => schema.nullish().transform((v) => v ?? undefined);
+/** Same, but with a default (`0`, `""`, …) when the field is absent or null. */
+const orDefault = <T extends z.ZodType>(schema: T, fallback: z.output<T>) =>
+  schema.nullish().transform((v): z.output<T> => v ?? fallback);
+
 export const siteInfoSchema = z.looseObject({
-  sitename: z.string().optional(),
+  sitename: opt(z.string()),
   username: z.string(),
-  firstname: z.string().optional().default(""),
-  lastname: z.string().optional().default(""),
+  firstname: orDefault(z.string(), ""),
+  lastname: orDefault(z.string(), ""),
   fullname: z.string(),
   userid: int,
-  siteurl: z.string().optional(),
-  release: z.string().optional(),
-  userissiteadmin: z.boolean().optional(),
-  functions: z.array(z.looseObject({ name: z.string() })).optional().default([]),
+  siteurl: opt(z.string()),
+  release: opt(z.string()),
+  userissiteadmin: opt(z.boolean()),
+  functions: orDefault(z.array(z.looseObject({ name: z.string() })), []),
 });
 export type SiteInfo = z.infer<typeof siteInfoSchema>;
 
 export const enrolledUserSchema = z.looseObject({
   id: int,
-  username: z.string().optional(),
-  firstname: z.string().optional().default(""),
-  lastname: z.string().optional().default(""),
+  username: opt(z.string()),
+  firstname: orDefault(z.string(), ""),
+  lastname: orDefault(z.string(), ""),
   fullname: z.string(),
-  email: z.string().optional(),
-  idnumber: z.string().optional(),
-  roles: z.array(z.looseObject({ shortname: z.string().optional() })).optional(),
+  email: opt(z.string()),
+  idnumber: opt(z.string()),
+  roles: opt(z.array(z.looseObject({ shortname: opt(z.string()) }))),
 });
 export type EnrolledUser = z.infer<typeof enrolledUserSchema>;
 export const enrolledUsersSchema = z.array(enrolledUserSchema);
@@ -34,18 +40,18 @@ export const enrolledUsersSchema = z.array(enrolledUserSchema);
 const assignmentSchema = z.looseObject({
   id: int,
   cmid: int,
-  course: int.optional(),
+  course: opt(int),
   name: z.string(),
-  duedate: int.optional().default(0),
-  cutoffdate: int.optional().default(0),
-  allowsubmissionsfromdate: int.optional().default(0),
+  duedate: orDefault(int, 0),
+  cutoffdate: orDefault(int, 0),
+  allowsubmissionsfromdate: orDefault(int, 0),
 });
 export const assignmentsSchema = z.looseObject({
   courses: z.array(
     z.looseObject({
       id: int,
-      fullname: z.string().optional(),
-      assignments: z.array(assignmentSchema).optional().default([]),
+      fullname: opt(z.string()),
+      assignments: orDefault(z.array(assignmentSchema), []),
     }),
   ),
 });
@@ -53,54 +59,63 @@ export type MoodleAssignment = z.infer<typeof assignmentSchema>;
 
 const fileSchema = z.looseObject({
   filename: z.string(),
-  filepath: z.string().optional(),
+  filepath: opt(z.string()),
   fileurl: z.string(),
   filesize: int,
-  mimetype: z.string().optional(),
-  timemodified: int.optional(),
+  mimetype: opt(z.string()),
+  timemodified: opt(int),
 });
 export type MoodleFile = z.infer<typeof fileSchema>;
 
 const submissionSchema = z.looseObject({
   id: int,
   userid: int,
-  attemptnumber: int.optional().default(0),
+  groupid: orDefault(int, 0),
+  attemptnumber: orDefault(int, 0),
   timemodified: int,
   status: z.string(),
-  latest: z.union([z.number(), z.boolean()]).optional(),
-  plugins: z
-    .array(
+  latest: opt(z.union([z.number(), z.boolean()])),
+  plugins: orDefault(
+    z.array(
       z.looseObject({
         type: z.string(),
-        fileareas: z
-          .array(z.looseObject({ area: z.string().optional(), files: z.array(fileSchema).optional().default([]) }))
-          .optional()
-          .default([]),
+        fileareas: orDefault(
+          z.array(
+            z.looseObject({
+              area: opt(z.string()),
+              files: orDefault(z.array(fileSchema), []),
+            }),
+          ),
+          [],
+        ),
       }),
-    )
-    .optional()
-    .default([]),
+    ),
+    [],
+  ),
 });
 export type MoodleSubmission = z.infer<typeof submissionSchema>;
 export const submissionsSchema = z.looseObject({
-  assignments: z.array(z.looseObject({ assignmentid: int, submissions: z.array(submissionSchema).default([]) })),
+  assignments: z.array(
+    z.looseObject({ assignmentid: int, submissions: orDefault(z.array(submissionSchema), []) }),
+  ),
 });
 
 export const gradesSchema = z.looseObject({
   assignments: z.array(
     z.looseObject({
       assignmentid: int,
-      grades: z
-        .array(
+      grades: orDefault(
+        z.array(
           z.looseObject({
             userid: int,
-            attemptnumber: int.optional().default(0),
-            grade: z.string().optional(),
-            grader: int.optional(),
-            timemodified: int.optional(),
+            attemptnumber: orDefault(int, 0),
+            grade: opt(z.string()),
+            grader: opt(int),
+            timemodified: opt(int),
           }),
-        )
-        .default([]),
+        ),
+        [],
+      ),
     }),
   ),
 });
@@ -110,9 +125,10 @@ export const userFlagsSchema = z.looseObject({
   assignments: z.array(
     z.looseObject({
       assignmentid: int,
-      userflags: z
-        .array(z.looseObject({ userid: int, extensionduedate: int.optional().default(0), locked: int.optional() }))
-        .default([]),
+      userflags: orDefault(
+        z.array(z.looseObject({ userid: int, extensionduedate: orDefault(int, 0), locked: opt(int) })),
+        [],
+      ),
     }),
   ),
 });
@@ -122,10 +138,10 @@ export const userCoursesSchema = z.array(
   z.looseObject({
     id: int,
     fullname: z.string(),
-    shortname: z.string().optional(),
-    idnumber: z.string().optional(),
-    startdate: int.optional(),
-    enddate: int.optional(),
+    shortname: opt(z.string()),
+    idnumber: opt(z.string()),
+    startdate: opt(int),
+    enddate: opt(int),
   }),
 );
 export type MoodleCourseSummary = z.infer<typeof userCoursesSchema>[number];

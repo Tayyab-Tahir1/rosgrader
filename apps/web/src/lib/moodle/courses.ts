@@ -4,6 +4,7 @@ import { type Actor, DomainError } from "@/lib/auth/types";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { type Course, courses } from "@/lib/db/schema";
+import { assertCourseWritable } from "./course-guard";
 import type { MoodleClient } from "./client";
 import { fetchCourseSnapshot } from "./snapshot";
 import { applySnapshot, type SyncResult } from "./sync";
@@ -12,6 +13,8 @@ export interface CourseDeps {
   db: Db;
   moodle: MoodleClient;
   now?: () => Date;
+  /** Test seam: runs between the Moodle fetch and the write transaction (where races can happen). */
+  afterFetch?: () => void | Promise<void>;
 }
 
 export interface MoodleCourseOption {
@@ -64,19 +67,23 @@ export async function addOrUpdateCourseFromMoodle(
   token: string,
 ): Promise<{ course: Course; created: boolean; sync: SyncResult }> {
   assertAdmin(deps.db, actor);
-  const existing = deps.db.select().from(courses).where(eq(courses.moodleCourseId, moodleCourseId)).get();
-  if (existing?.status === "archived") {
-    throw new DomainError("course_archived", `Course "${existing.name}" is archived and read-only`);
+  const preCheck = deps.db.select().from(courses).where(eq(courses.moodleCourseId, moodleCourseId)).get();
+  if (preCheck?.status === "archived") {
+    throw new DomainError("course_archived", `Course "${preCheck.name}" is archived and read-only`);
   }
+  const fetchedAt = (deps.now ?? (() => new Date()))();
   const info = await deps.moodle.getSiteInfo(token);
   const [remote, snap] = await Promise.all([
     deps.moodle.getUserCourses(info.userid, token),
-    fetchCourseSnapshot(deps.moodle, moodleCourseId, token),
+    fetchCourseSnapshot(deps.moodle, moodleCourseId, token, fetchedAt),
   ]);
   const name = remote.find((c) => c.id === moodleCourseId)?.fullname ?? snap.courseName ?? `Moodle course ${moodleCourseId}`;
-  const now = (deps.now ?? (() => new Date()))();
+  await deps.afterFetch?.();
 
   return deps.db.transaction((tx) => {
+    // Re-read inside the transaction: the course may have been archived or created since the pre-check.
+    const existing = tx.select().from(courses).where(eq(courses.moodleCourseId, moodleCourseId)).get();
+    if (existing) assertCourseWritable(tx, existing.id);
     let course: Course;
     if (existing) {
       course = tx
@@ -88,22 +95,22 @@ export async function addOrUpdateCourseFromMoodle(
     } else {
       course = tx
         .insert(courses)
-        .values({ moodleCourseId, name, term: deriveTerm(name), status: "active", createdBy: actor.id, createdAt: now })
+        .values({ moodleCourseId, name, term: deriveTerm(name), status: "active", createdBy: actor.id, createdAt: fetchedAt })
         .returning()
         .get();
     }
-    const sync = applySnapshot(tx, course, snap, now);
+    const sync = applySnapshot(tx, course, snap);
     audit(
       tx,
       {
         actorId: actor.id,
         action: existing ? "course.update" : "course.add",
         target: `course:${course.id}`,
-        meta: { moodleCourseId, tasks: sync.tasks, students: sync.students, submissions: sync.submissions },
+        meta: { moodleCourseId, tasks: sync.tasks, students: sync.students, submissions: sync.submissions, skipped: sync.skipped ?? null },
       },
-      now,
+      fetchedAt,
     );
-    return { course: { ...course, lastSyncedAt: now }, created: !existing, sync };
+    return { course: { ...course, lastSyncedAt: sync.skipped ? course.lastSyncedAt : fetchedAt }, created: !existing, sync };
   });
 }
 
