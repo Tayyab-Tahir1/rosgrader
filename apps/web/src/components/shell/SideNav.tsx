@@ -1,9 +1,10 @@
 "use client";
 
+import { ListChecks } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-import type { NavItem } from "./nav";
+import { NAV_ICONS, type NavItem } from "./nav";
 
 const itemClass =
   "flex h-8 items-center gap-2.5 rounded-[var(--p-radius-1)] px-2.5 text-[0.8125rem] whitespace-nowrap transition-colors [&_svg]:size-4 [&_svg]:shrink-0";
@@ -15,7 +16,7 @@ export function SideNav({ items, activeKey, label }: { items: NavItem[]; activeK
   return (
     <nav aria-label={label} className="flex gap-0.5 overflow-x-auto p-2 md:flex-col md:overflow-visible md:p-3">
       {items.map((item) => {
-        const Icon = item.icon;
+        const Icon = NAV_ICONS[item.key] ?? ListChecks;
         if (!item.href) {
           return (
             <span key={item.key} aria-disabled="true" title="Not part of this mockup" className={cn(itemClass, "cursor-not-allowed text-ink-3/70")}>
