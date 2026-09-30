@@ -18,24 +18,28 @@ interface InPageArg {
   rules: readonly PageRule[];
   numberDisplay: readonly string[];
   totpError: readonly string[];
+  fatal: readonly string[];
 }
 
 interface InPageResult {
-  kind: MsPageKind | "unknown";
+  kind: MsPageKind | "moodle_error" | "unknown";
   number?: string;
   totpError?: boolean;
 }
 
-/** Runs inside the page: one round trip per poll, evaluated against the rendered (visible) DOM only. */
-function detectInPage(arg: InPageArg): InPageResult {
-  const visible = (el: Element): boolean => {
-    const html = el as HTMLElement;
-    if (!html.isConnected) return false;
-    const style = window.getComputedStyle(html);
+/**
+ * Runs inside the page: one round trip per poll, evaluated against the rendered (visible) DOM only.
+ * Kept as plain JavaScript source: the production loader (tsx/esbuild, keepNames) would otherwise inject helpers
+ * such as `__name` into a serialized function, and those do not exist inside the page.
+ */
+const DETECT_SOURCE = `(arg) => {
+  const visible = (el) => {
+    if (!el.isConnected) return false;
+    const style = window.getComputedStyle(el);
     if (style.visibility === "hidden" || style.display === "none") return false;
-    return html.getClientRects().length > 0;
+    return el.getClientRects().length > 0;
   };
-  const anyVisible = (selectors: readonly string[]): Element | null => {
+  const anyVisible = (selectors) => {
     for (const selector of selectors) {
       for (const el of Array.from(document.querySelectorAll(selector))) {
         if (visible(el)) return el;
@@ -48,22 +52,23 @@ function detectInPage(arg: InPageArg): InPageResult {
     const bySelector = rule.visible ? anyVisible(rule.visible) !== null : false;
     const byText = rule.text ? rule.text.some((source) => new RegExp(source, "i").test(text)) : false;
     if (!bySelector && !byText) continue;
-    const result: InPageResult = { kind: rule.kind };
+    const result = { kind: rule.kind };
     if (rule.kind === "number_match") {
       const el = anyVisible(arg.numberDisplay);
-      const digits = el ? (el.textContent ?? "").replace(/\D/g, "") : "";
+      const digits = el ? (el.textContent || "").replace(/\\D/g, "") : "";
       if (digits) result.number = digits.slice(0, 4);
     }
     if (rule.kind === "totp") result.totpError = anyVisible(arg.totpError) !== null;
     return result;
   }
+  if (arg.fatal.some((selector) => Array.from(document.querySelectorAll(selector)).some((el) => visible(el)))) {
+    return { kind: "moodle_error" };
+  }
   return { kind: "unknown" };
-}
+}`;
 
-function moodleErrorVisible(selectors: readonly string[]): boolean {
-  return selectors.some((selector) =>
-    Array.from(document.querySelectorAll(selector)).some((el) => (el as HTMLElement).getClientRects().length > 0),
-  );
+function inPage(arg: InPageArg): string {
+  return `(${DETECT_SOURCE})(${JSON.stringify(arg)})`;
 }
 
 function isNavigationRace(error: unknown): boolean {
@@ -82,16 +87,15 @@ export async function detectPage(page: Page, moodleOrigin: string): Promise<Dete
   const origin = url.origin;
   try {
     if (origin === moodleOrigin) {
-      if (await page.evaluate(moodleErrorVisible, MOODLE.fatalError)) return { kind: "moodle_error", origin };
+      const found = await page.evaluate<InPageResult>(inPage({ rules: [], numberDisplay: [], totpError: [], fatal: MOODLE.fatalError }));
+      if (found.kind === "moodle_error") return { kind: "moodle_error", origin };
       if (url.pathname.startsWith(MOODLE.loginPathPrefix)) return { kind: "moodle_login", origin };
       if (url.pathname.startsWith(MOODLE.oidcPathPrefix)) return { kind: "moodle_oidc", origin };
       return { kind: "moodle_home", origin };
     }
-    const result = await page.evaluate(detectInPage, {
-      rules: PAGE_RULES,
-      numberDisplay: MS.numberDisplay,
-      totpError: MS.totpError,
-    });
+    const result = await page.evaluate<InPageResult>(
+      inPage({ rules: PAGE_RULES, numberDisplay: MS.numberDisplay, totpError: MS.totpError, fatal: [] }),
+    );
     return { ...result, origin };
   } catch (error) {
     if (isNavigationRace(error)) return { kind: "unknown", origin };
