@@ -79,6 +79,18 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
    Unassigned pool (dropped + newly eligible). Tests: eligibility matrix (submitted/draft/new/extension
    future/extension past/late/graded), balance ±1, repeat-pair minimisation, admin-as-grader, idempotent
    "Distribute new".
+3b. **Balancing, drops, under-loaded graders** (user request 2026-09-30, PLAN §3 "Allocation (updated)"):
+   - Pool = active graders + admins with the **"I grade students"** profile switch on (default on for admins;
+     per-task "include me" override on the Distribute preview).
+   - Uneven split: ⌊n/g⌋ each + remainder as +1 to r people, **rotating across tasks** (who got +1 last task goes
+     last; tie-break fewer total students this course); preview shows each person's count (e.g. "9 · 9 · 8 · 8 · 8").
+   - Dropped student: badge **"Dropped by <name> · <relative time> · <reason> — needs reassignment"** (warn colour)
+     in the Unassigned pool, admin overview matrix cell and student timeline; stays until reassigned; audited.
+   - Reassign dialog suggests graders **below fair share** first ("Grader Beta · 6 of fair 8 · can take 2"),
+     with rotation warnings; allocation board highlights under-loaded graders and shows over/under per person;
+     one-click "Rebalance dropped" assigns all dropped students to the under-loaded graders (preview → apply).
+   - Tests: 25 students / 4 graders → 7·6·6·6 then next task the +1 rotates; admin with switch off excluded;
+     drop → pool badge; rebalance picks under-loaded graders and avoids repeat pairs when possible.
 4. **Admin**: `/admin/overview` (students × tasks matrix), `/admin/graders` (assigned/done/remaining/avg time),
    `/admin/students/[id]` (timeline), `/admin/users` (users + invites, role-first invite flow, copy link once),
    `/admin/tasks` (Moodle assignment ↔ form URL ↔ responses sheet ↔ spec, "parse form" preview, weights preview),
