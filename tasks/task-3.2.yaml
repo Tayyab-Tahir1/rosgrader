@@ -1,0 +1,377 @@
+# Check spec for task-3.2. Item titles / row texts / options are copied verbatim from
+# fixtures/forms/task-3.2.json (tests fail if they drift). Answer rules: `on.<status>` picks an
+# option for the worst status of the row's checks; `bands` maps a numeric check detail to an option.
+task_id: task-3.2
+title: Task 3.2 — MuJoCo mass, inertia and collision
+checks:
+- id: task32.package.name
+  kind: package.name
+  title: Package named ias0220_<code>
+- id: task32.package.manifest
+  kind: package.manifest
+  title: package.xml is valid
+- id: task32.files.xml_dir
+  kind: files.find
+  title: MJCF in mujoco/
+  params:
+    patterns:
+    - '*.xml'
+    exclude:
+    - package.xml
+    dirs:
+    - mujoco
+    warn_dirs:
+    - xml
+- id: task32.files.inertia_png
+  kind: files.find
+  title: robot_inertia_task3 screenshot
+  params:
+    names:
+    - robot_inertia_task3.png
+    image: true
+- id: task32.files.mass_png
+  kind: files.find
+  title: robot_mass_task3 screenshot
+  params:
+    names:
+    - robot_mass_task3.png
+    image: true
+- id: task32.files.collision_png
+  kind: files.find
+  title: robot_collision_task3 screenshot
+  params:
+    names:
+    - robot_collision_task3.png
+    image: true
+- id: task32.files.only_desired
+  kind: files.only_desired
+  title: Only desired files
+- id: task32.mj.xml_stats
+  kind: mujoco.xml_stats
+  title: XML facts for cleanliness
+- id: task32.mj.mass_defined
+  kind: mujoco.inertial_defined
+  title: Every link has a mass
+  params:
+    links: &id001
+    - base_body
+    - left_wheel
+    - right_wheel
+    - caster_swivel
+    - caster_wheel
+    - head|*head*
+    field: mass
+- id: task32.mj.inertia_defined
+  kind: mujoco.inertial_defined
+  title: Every link has an inertia matrix
+  params:
+    links: *id001
+    field: inertia
+- id: task32.mj.collision_defined
+  kind: mujoco.collision_defined
+  title: Every link has a collision geom
+  params:
+    links: *id001
+- id: task32.mj.mass_correct
+  kind: mujoco.mass_correct
+  title: Mass plausible per link
+  params:
+    links: *id001
+    density_range:
+    - 50.0
+    - 20000.0
+- id: task32.mj.inertia_correct
+  kind: mujoco.inertia_correct
+  title: Inertia matches geometry + mass
+  params:
+    links: *id001
+    tolerance: 0.1
+items:
+- item: Grader
+  kind: ignore
+  options:
+  - Grader Alpha
+  - Grader Beta
+  - Grader Gamma
+  - Grader Delta
+  - Grader Epsilon
+  - Grader Zeta
+  - Grader Eta
+  - Grader Theta
+  reason: Identity field (grader), filled by the web app from the logged-in user.
+- item: Student number
+  kind: ignore
+  options:
+  - '940540'
+  - '942749'
+  - '969604'
+  - '946218'
+  - '962692'
+  - '964311'
+  - '974263'
+  - '938652'
+  - '952747'
+  - '940901'
+  - '973284'
+  - '931484'
+  - '961582'
+  - '957647'
+  - '960533'
+  - '987365'
+  - '935360'
+  - '913161'
+  - '986615'
+  - '997051'
+  - '920086'
+  - '937093'
+  - '917842'
+  - '999808'
+  - '979154'
+  - '950355'
+  - '949568'
+  - '910938'
+  - '951607'
+  - '919443'
+  - '921103'
+  - '933873'
+  - '912509'
+  - '939954'
+  - '952431'
+  - '992939'
+  - '952521'
+  - '920852'
+  - '986498'
+  - '995612'
+  - '979157'
+  - '979268'
+  - '932333'
+  - '933906'
+  - '913751'
+  - '923571'
+  - '910877'
+  - '918701'
+  - '984325'
+  - '962095'
+  - '958937'
+  - '990190'
+  - '974230'
+  - '972547'
+  - '946434'
+  - '966403'
+  - '993296'
+  - '931345'
+  - '959561'
+  reason: Identity field (student), filled by the web app from the allocation.
+- item: "Criterion 1. Everything is named correctly\n\nAlso, if the images are mostly correctly named, understandable\
+    \ in title what everything is, it is correct. \n"
+  kind: grid
+  options:
+  - Correct
+  - Incorrect
+  rows:
+  - row: The package name is ias0220_<uni_number>
+    checks:
+    - task32.package.name
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: Correct
+        confidence: 0.8
+        basis: auto
+      fail:
+        answer: Incorrect
+        confidence: 0.9
+        basis: auto
+  - row: The MuJoCo xml file is located in the mujocodirectory
+    checks:
+    - task32.files.xml_dir
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: Correct
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: Incorrect
+        confidence: 0.85
+        basis: auto
+  - row: There is a screenshot called robot_inertia_task3.png
+    checks:
+    - task32.files.inertia_png
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: Correct
+        confidence: 0.75
+        basis: auto
+      fail:
+        answer: Incorrect
+        confidence: 0.9
+        basis: auto
+  - row: There is a screenshot called robot_mass_task3.png
+    checks:
+    - task32.files.mass_png
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: Correct
+        confidence: 0.75
+        basis: auto
+      fail:
+        answer: Incorrect
+        confidence: 0.9
+        basis: auto
+  - row: There is a screenshot called robot_collision_task3.png
+    checks:
+    - task32.files.collision_png
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: Correct
+        confidence: 0.75
+        basis: auto
+      fail:
+        answer: Incorrect
+        confidence: 0.9
+        basis: auto
+- item: "Criterion 2. Clean submission. \nDo not penalize the students for not fixing the mistakes from last time.\
+    \ \n\nBe here bit lenient, unless it is very badly organised, give them a break. Not all of them have had time\
+    \ to have a look. Also, you need to tell them exactly which files and where were the ones that were unnecessary.\
+    \ Mention that they should remove the files, and tell them why - having a lot of files make it harder to mark.\
+    \ \n"
+  kind: grid
+  options:
+  - Clean
+  - Not clean
+  rows:
+  - row: The code is clean in the XML file (a bit subjective, you are the judge)
+    checks:
+    - task32.mj.xml_stats
+    note: 'Subjective: judge the XML; facts listed.'
+  - row: The package is correctly organized
+    checks:
+    - task32.files.only_desired
+    - task32.package.manifest
+    - task32.files.xml_dir
+    'on':
+      pass:
+        answer: Clean
+        confidence: 0.7
+        basis: auto
+      warn:
+        answer: Clean
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: Not clean
+        confidence: 0.5
+        basis: needs_human
+    note: Be lenient (form guidance).
+- item: "Criterion 4. Collision, mass and inertia of every link are defined in the XML file. \n\nOnly check the\
+    \ links we gave them, wheels, base link, passive foot, head! \nRest are considered \"decorational\" these do\
+    \ not have to have mass/inertial/collision! "
+  kind: grid
+  options:
+  - 'Yes'
+  - Yes but with error (syntax, missing for 1 or 2 links)
+  - 'No'
+  rows:
+  - row: All links have a mass
+    checks: []
+    bands:
+      check: task32.mj.mass_defined
+      field: missing_count
+      bands:
+      - max: 0
+        answer: 'Yes'
+        confidence: 0.9
+      - max: 2
+        answer: Yes but with error (syntax, missing for 1 or 2 links)
+        confidence: 0.75
+      - max: 1000
+        answer: 'No'
+        confidence: 0.8
+  - row: All links have inertia
+    checks: []
+    bands:
+      check: task32.mj.inertia_defined
+      field: missing_count
+      bands:
+      - max: 0
+        answer: 'Yes'
+        confidence: 0.9
+      - max: 2
+        answer: Yes but with error (syntax, missing for 1 or 2 links)
+        confidence: 0.75
+      - max: 1000
+        answer: 'No'
+        confidence: 0.8
+- item: Criterion 5. Mass, collision, inertia matrix are correct
+  kind: grid
+  options:
+  - All correct
+  - 1 mistake
+  - 2-3 mistakes
+  - 4-6 mistakes
+  rows:
+  - row: Mass
+    checks: []
+    bands:
+      check: task32.mj.mass_correct
+      field: mistake_count
+      bands:
+      - max: 0
+        answer: All correct
+        confidence: 0.4
+        basis: needs_human
+      - max: 1
+        answer: 1 mistake
+        confidence: 0.4
+        basis: needs_human
+      - max: 3
+        answer: 2-3 mistakes
+        confidence: 0.4
+        basis: needs_human
+      - max: 1000
+        answer: 4-6 mistakes
+        confidence: 0.4
+        basis: needs_human
+    note: 'No reference masses configured: judged by density plausibility only.'
+  - row: Inertial matrix
+    checks: []
+    bands:
+      check: task32.mj.inertia_correct
+      field: mistake_count
+      bands:
+      - max: 0
+        answer: All correct
+        confidence: 0.5
+        basis: needs_human
+      - max: 1
+        answer: 1 mistake
+        confidence: 0.5
+        basis: needs_human
+      - max: 3
+        answer: 2-3 mistakes
+        confidence: 0.5
+        basis: needs_human
+      - max: 1000
+        answer: 4-6 mistakes
+        confidence: 0.5
+        basis: needs_human
+    note: Expected inertia computed from each link's main geom and declared mass (±10 %).
