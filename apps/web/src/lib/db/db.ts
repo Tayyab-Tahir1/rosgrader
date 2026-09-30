@@ -3,11 +3,28 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { type BetterSQLite3Database, drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import { isNull, sql } from "drizzle-orm";
 import * as schema from "./schema";
+import { tasks } from "./schema";
 
 export type Db = BetterSQLite3Database<typeof schema>;
 
 const MIGRATIONS_DIR = path.join(process.cwd(), "drizzle");
+
+/**
+ * Migration 0003 added `tasks.course_id` as a nullable column (SQLite cannot add a NOT NULL foreign key without a
+ * table rebuild). No production database predates it, so instead of guessing a course we fail loudly at boot:
+ * every task must belong to a course.
+ */
+export function assertNoLegacyTasks(db: Db): void {
+  const [row] = db.select({ n: sql<number>`count(*)` }).from(tasks).where(isNull(tasks.courseId)).all();
+  if (row && row.n > 0) {
+    throw new Error(
+      `Database has ${row.n} task(s) that have no course (created before multi-course support). ` +
+        "Assign them to a course (UPDATE tasks SET course_id = <id>) or delete them, then restart.",
+    );
+  }
+}
 
 /** Open (creating if needed) a SQLite database, enable WAL + foreign keys, and apply migrations. */
 export function openDb(file: string): Db {
@@ -20,6 +37,7 @@ export function openDb(file: string): Db {
   sqlite.pragma("busy_timeout = 5000");
   const db = drizzle(sqlite, { schema });
   migrate(db, { migrationsFolder: MIGRATIONS_DIR });
+  assertNoLegacyTasks(db);
   return db;
 }
 

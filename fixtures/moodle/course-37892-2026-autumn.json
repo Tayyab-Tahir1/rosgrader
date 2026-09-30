@@ -1,0 +1,417 @@
+{
+ "siteInfo": {
+  "sitename": "Synthetic Moodle",
+  "username": "teacher2001",
+  "firstname": "Tessa",
+  "lastname": "Teacher",
+  "fullname": "Tessa Teacher",
+  "userid": 2001,
+  "siteurl": "https://moodle.example.test",
+  "release": "4.5",
+  "functions": [
+   {
+    "name": "mod_assign_get_assignments",
+    "version": "2024"
+   }
+  ]
+ },
+ "course": {
+  "id": 37892,
+  "fullname": "IAS0220_EN_2026_sügis",
+  "shortname": "IAS0220 2026"
+ },
+ "enrolled": [
+  {
+   "id": 2001,
+   "username": "s2001",
+   "firstname": "Tessa",
+   "lastname": "Teacher",
+   "fullname": "Tessa Teacher",
+   "email": "s2001@students.example.test",
+   "idnumber": "",
+   "roles": [
+    {
+     "roleid": 3,
+     "name": "editingteacher",
+     "shortname": "editingteacher"
+    }
+   ]
+  },
+  {
+   "id": 1001,
+   "username": "s1001",
+   "firstname": "Alpha",
+   "lastname": "Student",
+   "fullname": "Alpha Student",
+   "email": "s1001@students.example.test",
+   "idnumber": "900001",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  },
+  {
+   "id": 1002,
+   "username": "s1002",
+   "firstname": "Beta",
+   "lastname": "Student",
+   "fullname": "Beta Student",
+   "email": "s1002@students.example.test",
+   "idnumber": "900002",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  },
+  {
+   "id": 1003,
+   "username": "s1003",
+   "firstname": "Gamma",
+   "lastname": "Student",
+   "fullname": "Gamma Student",
+   "email": "s1003@students.example.test",
+   "idnumber": "900003",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  },
+  {
+   "id": 1004,
+   "username": "s1004",
+   "firstname": "Delta",
+   "lastname": "Student",
+   "fullname": "Delta Student",
+   "email": "s1004@students.example.test",
+   "idnumber": "900004",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  },
+  {
+   "id": 1005,
+   "username": "s1005",
+   "firstname": "Epsilon",
+   "lastname": "Student",
+   "fullname": "Epsilon Student",
+   "email": "s1005@students.example.test",
+   "idnumber": "",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  },
+  {
+   "id": 1006,
+   "username": "s1006",
+   "firstname": "Zeta",
+   "lastname": "Student",
+   "fullname": "Zeta Student",
+   "email": "s1006@students.example.test",
+   "idnumber": "not-a-code",
+   "roles": [
+    {
+     "roleid": 5,
+     "name": "student",
+     "shortname": "student"
+    }
+   ]
+  }
+ ],
+ "assignments": [
+  {
+   "id": 501,
+   "cmid": 9001,
+   "course": 37892,
+   "name": "Task 1",
+   "duedate": 1789725600,
+   "cutoffdate": 0,
+   "allowsubmissionsfromdate": 0
+  },
+  {
+   "id": 502,
+   "cmid": 9002,
+   "course": 37892,
+   "name": "Task 2",
+   "duedate": 1790330400,
+   "cutoffdate": 1790935200,
+   "allowsubmissionsfromdate": 0
+  },
+  {
+   "id": 503,
+   "cmid": 9003,
+   "course": 37892,
+   "name": "Task 3.1",
+   "duedate": 1790935200,
+   "cutoffdate": 0,
+   "allowsubmissionsfromdate": 0
+  }
+ ],
+ "submissions": {
+  "501": [
+   {
+    "id": 7001,
+    "userid": 1001,
+    "attemptnumber": 0,
+    "timecreated": 1789631940,
+    "timemodified": 1789632000,
+    "status": "submitted",
+    "groupid": 0,
+    "latest": 1,
+    "plugins": [
+     {
+      "type": "file",
+      "name": "File submissions",
+      "fileareas": [
+       {
+        "area": "submission_files",
+        "files": [
+         {
+          "filepath": "/",
+          "filename": "ias0220_900001.zip",
+          "filesize": 1200,
+          "mimetype": "application/zip",
+          "timemodified": 1789632000,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/11/assignsubmission_file/submission_files/1/ias0220_900001.zip"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "onlinetext",
+      "name": "Online text",
+      "fileareas": []
+     }
+    ]
+   },
+   {
+    "id": 7002,
+    "userid": 1002,
+    "attemptnumber": 0,
+    "timecreated": 1789635540,
+    "timemodified": 1789635600,
+    "status": "submitted",
+    "groupid": 0,
+    "latest": 1,
+    "plugins": [
+     {
+      "type": "file",
+      "name": "File submissions",
+      "fileareas": [
+       {
+        "area": "submission_files",
+        "files": [
+         {
+          "filepath": "/",
+          "filename": "ias0220_900002.zip",
+          "filesize": 1300,
+          "mimetype": "application/zip",
+          "timemodified": 1789635600,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/11/assignsubmission_file/submission_files/1/ias0220_900002.zip"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "onlinetext",
+      "name": "Online text",
+      "fileareas": []
+     }
+    ]
+   }
+  ],
+  "502": [
+   {
+    "id": 7101,
+    "userid": 1001,
+    "attemptnumber": 0,
+    "timecreated": 1790236740,
+    "timemodified": 1790236800,
+    "status": "submitted",
+    "groupid": 0,
+    "latest": 1,
+    "plugins": [
+     {
+      "type": "file",
+      "name": "File submissions",
+      "fileareas": [
+       {
+        "area": "submission_files",
+        "files": [
+         {
+          "filepath": "/",
+          "filename": "ias0220_900001.zip",
+          "filesize": 2048,
+          "mimetype": "application/zip",
+          "timemodified": 1790236800,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/12/assignsubmission_file/submission_files/1/ias0220_900001.zip"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "onlinetext",
+      "name": "Online text",
+      "fileareas": []
+     }
+    ]
+   },
+   {
+    "id": 7102,
+    "userid": 1002,
+    "attemptnumber": 0,
+    "timecreated": 1790339340,
+    "timemodified": 1790339400,
+    "status": "submitted",
+    "groupid": 0,
+    "latest": 1,
+    "plugins": [
+     {
+      "type": "file",
+      "name": "File submissions",
+      "fileareas": [
+       {
+        "area": "submission_files",
+        "files": [
+         {
+          "filepath": "/",
+          "filename": "ias0220_900002.zip",
+          "filesize": 4096,
+          "mimetype": "application/zip",
+          "timemodified": 1790339400,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/12/assignsubmission_file/submission_files/1/ias0220_900002.zip"
+         },
+         {
+          "filepath": "/",
+          "filename": "screenshot.png",
+          "filesize": 900,
+          "mimetype": "image/png",
+          "timemodified": 1790339400,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/12/assignsubmission_file/submission_files/1/screenshot.png"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "onlinetext",
+      "name": "Online text",
+      "fileareas": []
+     }
+    ]
+   },
+   {
+    "id": 7103,
+    "userid": 1003,
+    "attemptnumber": 0,
+    "timecreated": 1790272740,
+    "timemodified": 1790272800,
+    "status": "draft",
+    "groupid": 0,
+    "latest": 1,
+    "plugins": [
+     {
+      "type": "file",
+      "name": "File submissions",
+      "fileareas": [
+       {
+        "area": "submission_files",
+        "files": [
+         {
+          "filepath": "/",
+          "filename": "wip.zip",
+          "filesize": 100,
+          "mimetype": "application/zip",
+          "timemodified": 1790272800,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/12/assignsubmission_file/submission_files/1/wip.zip"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "onlinetext",
+      "name": "Online text",
+      "fileareas": []
+     }
+    ]
+   },
+   {
+    "id": 7105,
+    "userid": 1005,
+    "attemptnumber": 0,
+    "timecreated": 1790413140,
+    "timemodified": 1790413200,
+    "status": "submitted",
+    "groupid": 0,
+    "latest": 1,
+    "plugins": [
+     {
+      "type": "file",
+      "name": "File submissions",
+      "fileareas": [
+       {
+        "area": "submission_files",
+        "files": [
+         {
+          "filepath": "/",
+          "filename": "ias0220_900005.tar.gz",
+          "filesize": 3000,
+          "mimetype": "application/gzip",
+          "timemodified": 1790413200,
+          "fileurl": "https://moodle.example.test/webservice/pluginfile.php/12/assignsubmission_file/submission_files/1/ias0220_900005.tar.gz"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "onlinetext",
+      "name": "Online text",
+      "fileareas": []
+     }
+    ]
+   }
+  ],
+  "503": []
+ },
+ "flags": {
+  "501": [],
+  "502": [
+   {
+    "id": 1,
+    "userid": 1005,
+    "locked": 0,
+    "mailed": 0,
+    "extensionduedate": 1790589600,
+    "workflowstate": "",
+    "allocatedmarker": 0
+   }
+  ],
+  "503": []
+ },
+ "grades": {
+  "501": [],
+  "502": [],
+  "503": []
+ }
+}

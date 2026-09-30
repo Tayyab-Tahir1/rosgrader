@@ -1,0 +1,11 @@
+{
+ "spreadsheetId": "1SyntheticSheetIdForTask2AbCdEfGhIjKlMnOp",
+ "tableRange": "'Form responses 1'!A1:AI4",
+ "updates": {
+  "spreadsheetId": "1SyntheticSheetIdForTask2AbCdEfGhIjKlMnOp",
+  "updatedRange": "'Form responses 1'!A5:AI5",
+  "updatedRows": 1,
+  "updatedColumns": 36,
+  "updatedCells": 36
+ }
+}

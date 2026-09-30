@@ -22,6 +22,20 @@
       "when": 1790766068665,
       "tag": "0002_moodle_user_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1790768321923,
+      "tag": "0003_multi_course",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1790769675883,
+      "tag": "0004_task_removed_stale",
+      "breakpoints": true
     }
   ]
 }
