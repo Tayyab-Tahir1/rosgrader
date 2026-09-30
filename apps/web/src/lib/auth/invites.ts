@@ -108,15 +108,18 @@ export function listInvites(db: Db, actor: Actor, now: Date = new Date()): Invit
 }
 
 export function revokeInvite(db: Db, actor: Actor, inviteId: number, now: Date = new Date()): void {
-  assertAdmin(db, actor);
-  db.transaction((tx) => {
-    const invite = tx.select().from(invites).where(eq(invites.id, inviteId)).get();
-    if (!invite) throw new DomainError("not_found", "Invite not found");
-    if (invite.usedAt) throw new DomainError("invite_used", "Invite was already used");
-    if (invite.revokedAt) return;
-    tx.update(invites).set({ revokedAt: now }).where(eq(invites.id, inviteId)).run();
-    audit(tx, { actorId: actor.id, action: "invite.revoke", target: `invite:${inviteId}` }, now);
-  });
+  db.transaction(
+    (tx) => {
+      assertAdmin(tx, actor);
+      const invite = tx.select().from(invites).where(eq(invites.id, inviteId)).get();
+      if (!invite) throw new DomainError("not_found", "Invite not found");
+      if (invite.usedAt) throw new DomainError("invite_used", "Invite was already used");
+      if (invite.revokedAt) return;
+      tx.update(invites).set({ revokedAt: now }).where(eq(invites.id, inviteId)).run();
+      audit(tx, { actorId: actor.id, action: "invite.revoke", target: `invite:${inviteId}` }, now);
+    },
+    { behavior: "immediate" },
+  );
 }
 
 export function findInviteByToken(db: Pick<Db, "select">, token: string): Invite | undefined {

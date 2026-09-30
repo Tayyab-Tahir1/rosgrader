@@ -39,10 +39,10 @@ function assertNotLastAdmin(tx: Tx, userId: number): void {
 }
 
 export function changeRole(db: Db, actor: Actor, userId: number, role: Role, now: Date = new Date()): void {
-  assertAdmin(db, actor);
   if (!ROLES.includes(role)) throw new DomainError("invalid_role", `Unknown role: ${String(role)}`);
   db.transaction(
     (tx) => {
+      assertAdmin(tx, actor);
       const target = loadTarget(tx, userId);
       if (target.role === role) return;
       if (target.role === "admin" && target.active) assertNotLastAdmin(tx, userId);
@@ -54,9 +54,9 @@ export function changeRole(db: Db, actor: Actor, userId: number, role: Role, now
 }
 
 export function setActive(db: Db, actor: Actor, userId: number, active: boolean, now: Date = new Date()): void {
-  assertAdmin(db, actor);
   db.transaction(
     (tx) => {
+      assertAdmin(tx, actor);
       const target = loadTarget(tx, userId);
       if (target.active === active) return;
       if (!active && target.role === "admin") assertNotLastAdmin(tx, userId);
