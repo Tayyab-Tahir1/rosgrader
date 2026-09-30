@@ -1,13 +1,15 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { Gavel } from "lucide-react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { AdjustButton, OverrideButton, RecomputeButton, RemoveAdjustmentButton } from "@/components/grades/AdjustmentDialogs";
 import { Table, Td, Th, Tr } from "@/components/data/DataTable";
 import { PageHeader } from "@/components/shell/AppShell";
 import { loadTask } from "@/lib/allocation/access";
 import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
-import { allocations, grades, students, submissions, users } from "@/lib/db/schema";
+import { allocations, grades, rubricVersions, students, submissions, users } from "@/lib/db/schema";
+import { getTaskRubricVersionId } from "@/lib/rubrics/repo";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatDelta, formatPoints } from "@/lib/grades/score";
 import { taskSettingsOf } from "@/lib/grades/settings";
@@ -43,6 +45,8 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
     .map((sid) => ({ sid, person: people.get(sid), score: scores.get(scoreKey(taskId, sid)) ?? null }))
     .sort((a, b) => (a.person?.name ?? "").localeCompare(b.person?.name ?? "", "en", { numeric: true }));
   const p = settings.latePenalty;
+  const assigned = getTaskRubricVersionId(db, taskId);
+  const sheetRow = assigned ? db.select({ rubricId: rubricVersions.rubricId, version: rubricVersions.version }).from(rubricVersions).where(eq(rubricVersions.id, assigned)).get() : undefined;
 
   return (
     <>
@@ -61,6 +65,23 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
         }
       />
       <TaskTabs taskId={taskId} active="grades" />
+      <p className="flex flex-wrap items-center gap-2 border-b border-rule px-5 py-2 text-xs text-ink-2" data-testid="assigned-sheet">
+        {sheetRow ? (
+          <>
+            Graded with grading sheet v{sheetRow.version}.
+            <Link href={`/admin/rubrics/${sheetRow.rubricId}/edit`} className="font-medium text-accent hover:underline">
+              Open the sheet — change points and “Re-score existing grades” there
+            </Link>
+          </>
+        ) : (
+          <>
+            No grading sheet assigned yet.
+            <Link href="/admin/rubrics" className="font-medium text-accent hover:underline">
+              Assign one under Grading sheets
+            </Link>
+          </>
+        )}
+      </p>
       <div className="bg-surface">
         <Table aria-label="Scores">
           <thead>

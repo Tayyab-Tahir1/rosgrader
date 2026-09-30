@@ -65,7 +65,8 @@ test("opening a student graded before asks first; confirming opens the review an
   await row.getByRole("link", { name }).click();
   await page.getByTestId("rotation-confirm").getByRole("button", { name: "Open anyway" }).click();
   await expect(page).toHaveURL(new RegExp(`/review/${demo.tasks.t2.id}/\\d+$`));
-  await expect(page.getByRole("heading", { name: `${name} · Task 2` })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+  await expect(page.getByRole("tree", { name: "Submission files" })).toBeVisible();
 
   // direct URL to another rotation student shows the server-side interstitial, before anything loads
   await page.goto(`/queue/${demo.tasks.t2.id}`);

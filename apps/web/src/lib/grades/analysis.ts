@@ -11,6 +11,7 @@ import type { Db } from "@/lib/db/db";
 import { analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
 import { submissionDir, uniqueSafeNames } from "@/lib/files/paths";
 import type { MoodleClient } from "@/lib/moodle/client";
+import { MoodleAuthError } from "@/lib/moodle/errors";
 import { fetchSubmissionFiles } from "@/lib/moodle/files";
 import { versionHashOf } from "@/lib/moodle/sync";
 
@@ -117,6 +118,7 @@ export async function ensureAnalysis(
   try {
     fetched = await fetchSubmissionFiles({ db: deps.db, moodle: deps.moodle, dataDir: deps.dataDir }, actor, sub.id, token);
   } catch (error) {
+    if (error instanceof MoodleAuthError) return fail("Your Moodle sign-in expired — sign in again with Uni-ID, then re-analyse.");
     return fail(`Could not fetch the submission from Moodle: ${error instanceof Error ? error.message : "unknown error"}`);
   }
   const submissionPath = fetched.files.length === 1 ? fetched.files[0].path : fetched.dir;

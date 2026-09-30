@@ -1,9 +1,12 @@
+import { copyFileSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { openDb } from "@/lib/db/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { dropStudent } from "@/lib/allocation/drops";
 import { type DemoCourse, seedDemoCourse } from "@/lib/allocation/testing/demo-course";
-import { allocations, grades } from "@/lib/db/schema";
+import { allocations, analysisRuns, grades, submissions, tasks, users } from "@/lib/db/schema";
+import { submissionDir } from "@/lib/files/paths";
+import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { addAdjustment, recomputeLatePenalties, setOverride } from "@/lib/grades/adjustments";
 import { updateTaskSettings } from "@/lib/grades/settings";
 
@@ -39,4 +42,40 @@ export function seedScreensCourse(): DemoCourse {
   updateTaskSettings(db, admin, demo.tasks.t1.id, { latePenalty: { enabled: true, pointsPerDay: 1, cap: 3, graceMinutes: 15 } });
   recomputeLatePenalties(db, admin, demo.tasks.t1.id);
   return demo;
+}
+
+const VARIANTS = ["good", "wrong-rate", "wrong-topic", "bonus", "param-topic", "star-import", "sleep-loop", "bad-package-name"];
+
+/**
+ * Make Task 2 of a demo course gradeable end-to-end without Moodle: the task gets the synthetic Task 2 form as
+ * its grading sheet and the "task-2" check spec, Grader Alpha a grader code, and every Task 2 submission a real
+ * SYNTHETIC fixture archive in the file cache (as if downloaded) — Student 01's archive is also given to
+ * Student 19 so the similarity panel has an identical peer.
+ */
+export function prepareReview(demo: DemoCourse): { versionId: number } {
+  const dir = process.env.E2E_DATA_DIR!;
+  const db = openDb(path.join(dir, "rosgrader.sqlite"));
+  const admin = { id: demo.admin.id, role: "admin" as const };
+  const t2 = demo.tasks.t2;
+  db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, t2.id)).run();
+  const versionId = assignFixtureRubric(db, admin, t2.id, "task-2");
+  for (const g of [demo.admin, ...demo.graders]) {
+    const u = db.select().from(users).where(eq(users.id, g.id)).get()!;
+    if (!u.graderCode) db.update(users).set({ graderCode: `9${String(700000 + u.id).slice(-5)}` }).where(eq(users.id, u.id)).run();
+  }
+  const subs = db.select().from(submissions).where(eq(submissions.taskId, t2.id)).all();
+  // the demo's synthetic analyses don't match the real sheet's rows: analyse for real (fake checker) on open
+  db.delete(analysisRuns).where(inArray(analysisRuns.submissionId, subs.map((s) => s.id))).run();
+  for (const sub of subs) {
+    const student = demo.students.find((s) => s.id === sub.studentId)!;
+    const index = demo.students.indexOf(student);
+    const variant = index === 18 ? VARIANTS[0] : VARIANTS[index % VARIANTS.length];
+    const source = path.resolve(process.cwd(), "../../fixtures/submissions/task-2", `${variant}.zip`);
+    const name = `${student.code}__${variant}.zip`;
+    const target = path.join(submissionDir(dir, t2.id, student.moodleUserId!, sub.versionHash!), name);
+    mkdirSync(path.dirname(target), { recursive: true });
+    copyFileSync(source, target);
+    db.update(submissions).set({ files: [{ name, size: statSync(target).size, mime: "application/zip" }] }).where(eq(submissions.id, sub.id)).run();
+  }
+  return { versionId };
 }

@@ -28,6 +28,8 @@ export interface ReviewShellProps {
   panel: ReactNode;
   /** Full-width layout of the grading sheet replaces the three panes. */
   fullSheet?: ReactNode;
+  /** Open this evidence (e.g. clicked in the grading sheet); `seq` changes on every request. */
+  focus?: { path: string; line: number | null; seq: number } | null;
 }
 
 /** The review workspace: file tree · code / screenshots / build log / similarity · report + grading sheet. */
@@ -39,6 +41,18 @@ export function ReviewShell(props: ReviewShellProps) {
   const [tab, setTab] = useState("code");
   const images = entries.filter((e) => e.kind === "image");
   const flagged = analysis.similarity.filter((s) => s.level !== "none").length;
+
+  const [seen, setSeen] = useState(0);
+  if (props.focus && props.focus.seq !== seen) {
+    // adjust state during render (React's recommended pattern for "reset on prop change")
+    setSeen(props.focus.seq);
+    const hit = entryFor(entries, props.focus.path);
+    if (hit) {
+      setFile(hit);
+      setLine(props.focus.line ?? undefined);
+      setTab(hit.kind === "image" ? "screens" : "code");
+    }
+  }
 
   const openEvidence = (e: WsEvidence) => {
     const hit = entryFor(entries, e.path);

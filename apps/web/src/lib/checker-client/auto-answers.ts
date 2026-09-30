@@ -56,7 +56,8 @@ export interface AutoMapping {
 export function autoAnswersFor(report: CheckerReport, units: readonly SheetUnitRef[]): AutoMapping {
   const unitByNorm = new Map(units.map((u) => [normKey(u.keyNorm || u.key), u]));
   const checkById = new Map(report.checks.map((c) => [c.id, c]));
-  const byKey: Record<string, AutoAnswer> = Object.create(null) as Record<string, AutoAnswer>;
+  // A Map, then fromEntries: own data properties even for titles like "__proto__", and a plain serializable object.
+  const found = new Map<string, AutoAnswer>();
   const unmatched: string[] = [];
   for (const row of report.rubric) {
     const unit = unitByNorm.get(normKey(row.row_key_norm || row.row_key));
@@ -65,9 +66,9 @@ export function autoAnswersFor(report: CheckerReport, units: readonly SheetUnitR
       continue;
     }
     const checks = row.check_ids.map((id) => checkById.get(id)).filter((c): c is ReportCheck => c !== undefined);
-    byKey[unit.key] = toAutoAnswer(row, checks, unit.options);
+    found.set(unit.key, toAutoAnswer(row, checks, unit.options));
   }
-  return { byKey, unmatched };
+  return { byKey: Object.fromEntries(found), unmatched };
 }
 
 /** What gets stored with a grade as "auto said": only rows the sheet pre-selected (usable suggestions). */

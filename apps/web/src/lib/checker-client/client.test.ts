@@ -42,6 +42,14 @@ describe("report → sheet suggestions", () => {
     expect(byKey["Criterion 2 [topic]"]).toMatchObject({ basis: "needs_human", confidence: 0.4, hint: "Topic comes from a parameter" });
     expect(byKey["Criterion 3"]).toEqual({ confidence: 0.9, basis: "auto" });
     expect(unmatched).toEqual(["Gone"]);
+    expect(Object.getPrototypeOf(byKey)).toBe(Object.prototype);
+  });
+
+  it("titles like __proto__ stay plain own keys", () => {
+    const r = parseReport({ ...REPORT, rubric: [{ ...REPORT.rubric[0], row_key: "__proto__", row_key_norm: "__proto__" }] })!;
+    const { byKey } = autoAnswersFor(r, [{ key: "__proto__", keyNorm: "__proto__", options: ["Yes", "No"] }]);
+    expect(Object.hasOwn(byKey, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(byKey)).toBe(Object.prototype);
   });
 
   it("stores as 'auto said' only what the sheet pre-selects (never low-confidence needs-human rows)", () => {
