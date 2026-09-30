@@ -1,0 +1,7 @@
+{
+  "Criterion 1. Screenshot": {
+    "answer": "Has some image",
+    "basis": "needs_human",
+    "confidence": 0.35
+  }
+}

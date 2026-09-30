@@ -1,0 +1,127 @@
+{
+  "Criterion 1. Everything is named correctly. Do not mark down if the Class code is also used or ias_0220.  \n [The package name is ias0220_<uni_number>]": {
+    "answer": "Correct",
+    "basis": "auto",
+    "confidence": 0.95
+  },
+  "Criterion 1. Everything is named correctly. Do not mark down if the Class code is also used or ias_0220.  \n [The xml file is located in a xml directory (accept also mujoco)]": {
+    "answer": "Correct",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 1. Everything is named correctly. Do not mark down if the Class code is also used or ias_0220.  \n [There is a screenshot called robot_mujoco_view_task3.png (or robot_mujoco_task3.png, also allow jpeg or other standard formats)]": {
+    "answer": "Correct",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 2. Clean submission [The code is clean in the xml file (a bit subjective, you are the judge)]": {
+    "answer": null,
+    "basis": "needs_human",
+    "confidence": 0.0
+  },
+  "Criterion 4. Dimensions [Wheel spacing is 0.35m]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 4. Dimensions [Wheel diameter is 0.072m]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 4. Dimensions [Passive wheel is of reasonable dimension (isn't so wide as to touch the wheels)]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.7
+  },
+  "Criterion 4. Dimensions [The head dimensions are all between 20mm and 40mm]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.85
+  },
+  "Criterion 5. Visual properties of every link are defined in the xml file. [All links have a visual property]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.85
+  },
+  "Criterion 6. Support height": {
+    "answer": "Correct",
+    "basis": "auto",
+    "confidence": 0.8
+  },
+  "Criterion 7. Joints correct: left and right wheels are continuous around z, all other joints are fixed, passive wheel is defined relative to the passive wheel holder, all other links' position are defined relative to the base link. \n\n [Left and right wheels are continuous around z (around the blue axis of the wheel, see the relevant lines below).]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 7. Joints correct: left and right wheels are continuous around z, all other joints are fixed, passive wheel is defined relative to the passive wheel holder, all other links' position are defined relative to the base link. \n\n [The z axis of the left and right wheels is coaxial with the y axis of the base_body]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 7. Joints correct: left and right wheels are continuous around z, all other joints are fixed, passive wheel is defined relative to the passive wheel holder, all other links' position are defined relative to the base link. \n\n [caster_yaw and caster_roll are unlimited hinge joints, and my_robot is a free joint.]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 7. Joints correct: left and right wheels are continuous around z, all other joints are fixed, passive wheel is defined relative to the passive wheel holder, all other links' position are defined relative to the base link. \n\n [Passive_wheel is defined relative to passive_wheel_holder (NOT directly defined relative to base_body).]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.95
+  },
+  "Criterion 7. Joints correct: left and right wheels are continuous around z, all other joints are fixed, passive wheel is defined relative to the passive wheel holder, all other links' position are defined relative to the base link. \n\n [All other links are defined relative to base_body]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 7. Joints correct: left and right wheels are continuous around z, all other joints are fixed, passive wheel is defined relative to the passive wheel holder, all other links' position are defined relative to the base link. \n\n [Base footprint in leveled with the bottom of the wheels (you can verify with the visual rectangles in criteria 5 or 7) click any, not giving points.]": {
+    "answer": "Yes",
+    "basis": "needs_human",
+    "confidence": 0.5
+  },
+  "Criterion 8. Links are named correctly [base_body]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.95
+  },
+  "Criterion 8. Links are named correctly [left_wheel]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.95
+  },
+  "Criterion 8. Links are named correctly [right_wheel]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.95
+  },
+  "Criterion 8. Links are named correctly [caster_swivel]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.95
+  },
+  "Criterion 8. Links are named correctly [caster_wheel]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.95
+  },
+  "Criterion 8. Links are named correctly [head (allow alternative names, needs to exist)]": {
+    "answer": "Yes",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 9. Joints are named correctly: base_to_left_wheel, base_to_right_wheel [base_to_left_wheel]": {
+    "answer": "No",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 9. Joints are named correctly: base_to_left_wheel, base_to_right_wheel [base_to_right_wheel]": {
+    "answer": "No",
+    "basis": "auto",
+    "confidence": 0.9
+  },
+  "Criterion 10. Visual markers on wheels": {
+    "answer": "Has visuals",
+    "basis": "auto",
+    "confidence": 0.75
+  }
+}

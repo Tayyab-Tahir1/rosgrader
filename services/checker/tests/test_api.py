@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from checker.app import app
+
+from .conftest import FIXTURES, PEERS
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    root = tmp_path / "data"
+    (root / "task-2").mkdir(parents=True)
+    shutil.copy(FIXTURES / "task-2" / "wrong-topic.zip", root / "task-2" / "s1.zip")
+    shutil.copytree(PEERS, root / "peers")
+    (tmp_path / "outside.zip").write_bytes((FIXTURES / "task-2" / "good.zip").read_bytes())
+    os.symlink(tmp_path / "outside.zip", root / "escape.zip")
+    monkeypatch.setenv("CHECKER_DATA_ROOT", str(root))
+    return TestClient(app)
+
+
+def test_health(client: TestClient) -> None:
+    body = client.get("/health").json()
+    assert body["version"] == "0.1.0" and set(body) >= {"bwrap", "ros", "build_available"}
+
+
+def test_tasks(client: TestClient) -> None:
+    body = {t["task_id"]: t for t in client.get("/tasks").json()}
+    assert set(body) == {"task-1", "task-2", "task-3.1", "task-3.2"}
+    assert body["task-2"]["rubric_rows"] == body["task-2"]["rows_with_checks"] == 30
+
+
+def test_analyse_inside_root(client: TestClient) -> None:
+    resp = client.post("/analyse", json={"task_id": "task-2", "submission_path": "task-2/s1.zip",
+                                         "peer_paths": ["peers/peer-01.zip", "peers/_template.zip"]})
+    assert resp.status_code == 200
+    report = resp.json()
+    velocity = next(r for r in report["rubric"] if r["row"] == 'Publishes to the topic "/velocity"')
+    assert velocity["answer"] == "No" and report["build"]["status"] == "skipped"
+
+
+@pytest.mark.parametrize("path", ["../outside.zip", "/etc/passwd", "escape.zip", "task-2/../../outside.zip"])
+def test_paths_outside_root_are_rejected(client: TestClient, path: str) -> None:
+    resp = client.post("/analyse", json={"task_id": "task-2", "submission_path": path})
+    assert resp.status_code == 400 and "outside data root" in resp.json()["detail"]
+
+
+def test_peer_outside_root_rejected(client: TestClient) -> None:
+    resp = client.post("/analyse", json={"task_id": "task-2", "submission_path": "task-2/s1.zip",
+                                         "peer_paths": ["../outside.zip"]})
+    assert resp.status_code == 400
+
+
+def test_missing_path_and_unknown_task(client: TestClient) -> None:
+    assert client.post("/analyse", json={"task_id": "task-2", "submission_path": "nope.zip"}).status_code == 404
+    resp = client.post("/analyse", json={"task_id": "task-99", "submission_path": "task-2/s1.zip"})
+    assert resp.status_code == 404 and "unknown task" in resp.json()["detail"]
+
+
+def test_unconfigured_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CHECKER_DATA_ROOT", raising=False)
+    resp = TestClient(app).post("/analyse", json={"task_id": "task-2", "submission_path": "x.zip"})
+    assert resp.status_code == 500
