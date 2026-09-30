@@ -65,3 +65,14 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **New user decisions (2026-09-30)**: multi-course support (→ S2) and admin governance by vote (→ S6); PLAN §3.
 - **Next**: S2 `rosgrader-s2-integrations` (cloud, Sonnet) ∥ S6 `rosgrader-s6-relay` (cloud, Opus); then the
   local live Uni-ID test by the supervisor with the user.
+
+## 2026-09-30 — S2 Integrations — ACCEPTED, merged (PR #3)
+- **Evidence (supervisor, fresh checkout `2ceee59`)**: lint ✓ · typecheck ✓ · 29 files / **288 tests** ✓ · build ✓ ·
+  e2e 22 ✓. Form parse counts task-2 29 / task-3.1 23 / task-3.2 11 grid rows; xlsx round-trip; sync idempotent;
+  two courses side by side. Score semantics confirmed against the real Numeric tab.
+- **Review (Sonnet)**: 0 CRITICAL/HIGH; supervisor raised real-title slug matching to HIGH. Fix round 1 added
+  `task-slug.ts` (leading "Task N.M"), removed-assignment handling (migration 0004), blank-Done safety (`x`/blank),
+  duplicate-header refusal, archive race guards, null-tolerant zod, download integrity, authorised file fetch,
+  `eligibility.ts` for Distribute.
+- **Migrations on main**: 0000–0004. S6 (`0003_admin_governance`) and S8 must rebase and renumber.
+- **Next**: S6 security review → S6 fix round (incl. rebase) → live Uni-ID test; S8 running; then S4.
