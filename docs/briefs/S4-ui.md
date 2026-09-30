@@ -38,6 +38,21 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
    **rotation dialog** when the grader graded this student before (confirm → `overrideConfirmed`); Save → DB
    grade + S2 `appendRow` to the responses sheet (idempotent: re-save updates DB and appends a correction row
    only after confirmation — describe behaviour in PR) → next student.
+2a. **The grading sheet** (user request 2026-09-30) — the task's Google-Form rubric rendered in-app is the grading
+   sheet; make it first-class:
+   - Filter tabs on the sheet: **Needs you (n)** · **Auto — verify (n)** · **Edited (n)** · **All**; default tab =
+     "Needs you" when n > 0. Counts update live. A progress line "27/30 answered · 3 left".
+   - Two layouts, toggle remembered per user: **Side panel** (next to code/screenshots, as in the mockup) and
+     **Full sheet** (full-width, form-like, sections per criterion exactly like the Google Form, with the form's
+     section texts and reference images; evidence opens in a drawer). Keyboard: 1-9 picks options, n/p next/prev
+     row needing input.
+   - Auto rows show the evidence one-liner + confidence; "needs you" rows are visually distinct (accent outline) and
+     show the checker's hint/suggestion if any (never pre-selected when basis = needs_human and confidence < 0.5).
+   - **Submit** (= Save grade) is disabled until every required row has an answer; a review summary modal shows
+     points preview (Numeric-tab weights), counts (auto kept / edited / manual), both comments, then "Submit to
+     responses sheet". After submit: read-only "Submitted by <grader> · <time> · sheet row N" with "Edit & resubmit"
+     (admin or same grader; appends a correction row after confirmation, per item 2).
+   - Draft autosave (server-side, per grader+student) so nothing is lost when switching students.
 2b. **Similarity (possible copying) made prominent** (user request 2026-09-30):
    - Queue: a "Similar to …" warning chip on any analysed student whose top similarity ≥ 0.5 (red ≥ 0.8).
    - Review: a Similarity panel listing matched students (name + code + score + shared files) with a
