@@ -161,3 +161,32 @@ describe("admitIdentity", () => {
     expect(refusal.meta).toMatchObject({ reason: "email_mismatch", inviteId: invite.id });
   });
 });
+
+describe("invites and their creator's rights", () => {
+  let db: Db;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+  });
+
+  function twoAdmins() {
+    const a = insertUser(db, "admin");
+    const b = insertUser(db, "admin");
+    return { a: { id: a.id, role: a.role }, b: { id: b.id, role: b.role } };
+  }
+
+  it("refuses an invite whose creator was deactivated behind the revocation", () => {
+    const { a } = twoAdmins();
+    const { link } = createInvite(db, a, { role: "admin" });
+    db.update(users).set({ active: false }).where(eq(users.id, a.id)).run();
+    expect(admitIdentity(db, identity(), tokenOf(link))).toEqual({ ok: false, reason: "invite_revoked" });
+    expect(db.select().from(users).all()).toHaveLength(2);
+  });
+
+  it("refuses an invite whose creator is no longer an admin", () => {
+    const { a } = twoAdmins();
+    const { link } = createInvite(db, a, { role: "grader" });
+    db.update(users).set({ role: "grader" }).where(eq(users.id, a.id)).run();
+    expect(admitIdentity(db, identity(), tokenOf(link))).toEqual({ ok: false, reason: "invite_revoked" });
+  });
+});

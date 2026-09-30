@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
-import { auditLog, invites } from "@/lib/db/schema";
+import { auditLog, invites, users } from "@/lib/db/schema";
 import { identity, insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { admitIdentity } from "./gate";
 import { createInvite, listInvites, previewInvite, revokeInvite } from "./invites";
@@ -91,5 +91,11 @@ describe("invites", () => {
     const preview = previewInvite(db, link.split("/invite/")[1]);
     expect(preview).toEqual({ role: "grader", invitedByName: "Admin One", status: "pending", boundEmail: "x@example.test", expiresAt: expect.any(Date) });
     expect(previewInvite(db, "unknown")).toBeNull();
+  });
+
+  it("previews an invite as revoked once its creator is no longer an active admin", () => {
+    const { link } = createInvite(db, admin, { role: "grader" });
+    db.update(users).set({ active: false }).where(eq(users.id, admin.id)).run();
+    expect(previewInvite(db, link.split("/invite/")[1])?.status).toBe("revoked");
   });
 });

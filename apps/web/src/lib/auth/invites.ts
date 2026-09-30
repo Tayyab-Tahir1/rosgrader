@@ -131,11 +131,13 @@ export function findInviteByToken(db: Pick<Db, "select">, token: string): Invite
 export function previewInvite(db: Db, token: string, now: Date = new Date()) {
   const invite = findInviteByToken(db, token);
   if (!invite) return null;
-  const inviter = db.select({ fullName: users.fullName }).from(users).where(eq(users.id, invite.createdBy)).get();
+  const inviter = db.select().from(users).where(eq(users.id, invite.createdBy)).get();
+  const creatorValid = inviter?.active === true && inviter.role === "admin";
+  const status = inviteStatus(invite, now);
   return {
     role: invite.role,
     invitedByName: inviter?.fullName ?? "an admin",
-    status: inviteStatus(invite, now),
+    status: status === "pending" && !creatorValid ? ("revoked" as const) : status,
     boundEmail: invite.boundEmail,
     expiresAt: invite.expiresAt,
   };

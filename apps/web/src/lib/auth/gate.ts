@@ -70,6 +70,10 @@ function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: 
     const reason = ({ revoked: "invite_revoked", used: "invite_used", expired: "invite_expired" } as const)[status];
     return refuse(tx, email, reason, now, invite.id);
   }
+  const creator = tx.select({ role: users.role, active: users.active }).from(users).where(eq(users.id, invite.createdBy)).get();
+  if (!creator || !creator.active || creator.role !== "admin") {
+    return refuse(tx, email, "invite_revoked", now, invite.id);
+  }
   if (invite.boundEmail && normalizeEmail(invite.boundEmail) !== email) {
     return refuse(tx, email, "email_mismatch", now, invite.id);
   }

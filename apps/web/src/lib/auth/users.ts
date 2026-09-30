@@ -1,7 +1,7 @@
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, isNull, ne } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
-import { type Role, ROLES, users } from "@/lib/db/schema";
+import { invites, type Role, ROLES, users } from "@/lib/db/schema";
 import { assertAdmin } from "./authorize";
 import { destroyUserSessions } from "./session";
 import { AccessDeniedError, type Actor, DomainError } from "./types";
@@ -38,6 +38,18 @@ function assertNotLastAdmin(tx: Tx, userId: number): void {
   }
 }
 
+/** An invite carries its creator's authority: when they stop being an active admin, their unused invites die. */
+function revokeInvitesOf(tx: Tx, actorId: number, ownerId: number, reason: string, now: Date): void {
+  const result = tx
+    .update(invites)
+    .set({ revokedAt: now })
+    .where(and(eq(invites.createdBy, ownerId), isNull(invites.usedAt), isNull(invites.revokedAt)))
+    .run();
+  if (result.changes > 0) {
+    audit(tx, { actorId, action: "invite.revoke_by_owner_change", target: `user:${ownerId}`, meta: { count: result.changes, reason } }, now);
+  }
+}
+
 export function changeRole(db: Db, actor: Actor, userId: number, role: Role, now: Date = new Date()): void {
   if (!ROLES.includes(role)) throw new DomainError("invalid_role", `Unknown role: ${String(role)}`);
   db.transaction(
@@ -47,6 +59,7 @@ export function changeRole(db: Db, actor: Actor, userId: number, role: Role, now
       if (target.role === role) return;
       if (target.role === "admin" && target.active) assertNotLastAdmin(tx, userId);
       tx.update(users).set({ role }).where(eq(users.id, userId)).run();
+      if (target.role === "admin") revokeInvitesOf(tx, actor.id, userId, "demoted", now);
       audit(tx, { actorId: actor.id, action: "user.role", target: `user:${userId}`, meta: { from: target.role, to: role } }, now);
     },
     { behavior: "immediate" },
@@ -61,7 +74,10 @@ export function setActive(db: Db, actor: Actor, userId: number, active: boolean,
       if (target.active === active) return;
       if (!active && target.role === "admin") assertNotLastAdmin(tx, userId);
       tx.update(users).set({ active }).where(eq(users.id, userId)).run();
-      if (!active) destroyUserSessions(tx, userId);
+      if (!active) {
+        destroyUserSessions(tx, userId);
+        revokeInvitesOf(tx, actor.id, userId, "deactivated", now);
+      }
       audit(tx, { actorId: actor.id, action: active ? "user.activate" : "user.deactivate", target: `user:${userId}` }, now);
     },
     { behavior: "immediate" },
