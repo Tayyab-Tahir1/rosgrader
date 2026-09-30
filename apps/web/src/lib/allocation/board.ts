@@ -1,0 +1,355 @@
+import { createHash } from "node:crypto";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { audit } from "@/lib/audit";
+import { assertAdmin } from "@/lib/auth/authorize";
+import { type Actor, DomainError } from "@/lib/auth/types";
+import type { Db } from "@/lib/db/db";
+import {
+  allocationDrops,
+  allocations,
+  distributionRuns,
+  type DistributionKind,
+  gradeDrafts,
+  grades,
+  students,
+  submissions,
+  tasks,
+  users,
+} from "@/lib/db/schema";
+import { type Eligibility, loadEligibility } from "@/lib/moodle/eligibility";
+import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { isEffectivelyLate } from "@/lib/moodle/sync";
+import { loadTask } from "./access";
+import { fairTargets, type Plan, type PlanGrader, type PlanStudent, planDistribution } from "./distribute";
+import { compareTasks, type PriorGrading, pairCounts, priorGradings } from "./rotation";
+
+type Reader = Pick<Db, "select">;
+
+export interface BoardGrader {
+  id: number;
+  name: string;
+  role: "admin" | "grader";
+  load: number;
+  graded: number;
+  /** Fair share of everything on this task (allocated + Unassigned pool). */
+  target: number;
+  courseTotal: number;
+}
+
+export interface BoardRow {
+  studentId: number;
+  name: string;
+  code: string | null;
+  graderId: number;
+  state: "to-do" | "in-progress" | "graded";
+  late: boolean;
+  overrideConfirmed: boolean;
+  prior: PriorGrading[];
+}
+
+export interface PoolEntry {
+  studentId: number;
+  name: string;
+  code: string | null;
+  kind: "dropped" | "new";
+  late: boolean;
+  drop?: { graderId: number; graderName: string; reason: string | null; at: Date };
+  prior: PriorGrading[];
+}
+
+export interface Board {
+  task: { id: number; title: string; courseId: number; archived: boolean; removed: boolean };
+  graders: BoardGrader[];
+  rows: BoardRow[];
+  pool: PoolEntry[];
+  waiting: { studentId: number; name: string; until: Date }[];
+  counts: Record<Eligibility["state"], number> & { allocated: number };
+  /** Distribute is the first split of a task; afterwards only "Distribute new" / "Rebalance dropped". */
+  distributed: boolean;
+  lastRun: { kind: DistributionKind; at: Date; by: string } | null;
+}
+
+/** Every active user grades — admins included, no opt-out (PLAN §3). */
+function pool(db: Reader) {
+  return db
+    .select({ id: users.id, name: users.fullName, role: users.role })
+    .from(users)
+    .where(eq(users.active, true))
+    .all()
+    .sort((a, b) => a.id - b.id);
+}
+
+/** Graders who got the +1 on the most recent earlier task of the course that was distributed. */
+function extrasOfPreviousTask(db: Reader, taskId: number, courseId: number): Set<number> {
+  const current = db.select().from(tasks).where(eq(tasks.id, taskId)).get()!;
+  const earlier = db
+    .select()
+    .from(tasks)
+    .where(eq(tasks.courseId, courseId))
+    .all()
+    .filter((t) => compareTasks(t, current) < 0)
+    .sort(compareTasks)
+    .reverse();
+  for (const t of earlier) {
+    const run = db
+      .select()
+      .from(distributionRuns)
+      .where(and(eq(distributionRuns.taskId, t.id), inArray(distributionRuns.kind, ["distribute", "distribute_new"])))
+      .orderBy(desc(distributionRuns.id))
+      .all();
+    if (run.length > 0) return new Set(run.flatMap((r) => r.extraGraderIds));
+  }
+  return new Set();
+}
+
+function courseTotals(db: Reader, courseId: number): Map<number, number> {
+  const ids = db.select({ id: tasks.id }).from(tasks).where(eq(tasks.courseId, courseId)).all().map((t) => t.id);
+  const out = new Map<number, number>();
+  if (ids.length === 0) return out;
+  for (const a of db.select({ g: allocations.graderId }).from(allocations).where(inArray(allocations.taskId, ids)).all()) {
+    out.set(a.g, (out.get(a.g) ?? 0) + 1);
+  }
+  return out;
+}
+
+/** Admin allocation board for a task: loads vs fair share, allocations, Unassigned pool, waiting extensions. */
+export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Date()): Board {
+  assertAdmin(db, actor);
+  const task = loadTask(db, taskId);
+  const courseId = task.courseId!;
+  const people = pool(db);
+  const names = new Map(db.select({ id: users.id, name: users.fullName }).from(users).all().map((u) => [u.id, u.name]));
+  const allocs = db.select().from(allocations).where(eq(allocations.taskId, taskId)).all();
+  const allocated = new Set(allocs.map((a) => a.studentId));
+  const drops = db
+    .select()
+    .from(allocationDrops)
+    .where(and(eq(allocationDrops.taskId, taskId), isNull(allocationDrops.resolvedAt)))
+    .all();
+  const dropped = new Map(drops.map((d) => [d.studentId, d]));
+  const eligibility = loadEligibility(db as Db, taskId, now);
+  const studentRows = new Map(
+    db
+      .select({ id: students.id, name: students.fullName, code: students.code })
+      .from(students)
+      .all()
+      .map((s) => [s.id, s]),
+  );
+  const subs = new Map(db.select().from(submissions).where(eq(submissions.taskId, taskId)).all().map((s) => [s.studentId, s]));
+  const graded = new Map(
+    db
+      .select({ studentId: grades.studentId, graderId: grades.graderId })
+      .from(grades)
+      .where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true)))
+      .all()
+      .map((g) => [g.studentId, g.graderId]),
+  );
+  const drafts = new Set(
+    db.select({ s: gradeDrafts.studentId, g: gradeDrafts.graderId }).from(gradeDrafts).where(eq(gradeDrafts.taskId, taskId)).all().map((d) => `${d.s}:${d.g}`),
+  );
+  const prior = priorGradings(db, taskId);
+  const late = (id: number) => {
+    const s = subs.get(id);
+    return Boolean(s && isEffectivelyLate(s));
+  };
+  const name = (id: number) => studentRows.get(id)?.name ?? `Student #${id}`;
+
+  const poolEntries: PoolEntry[] = [];
+  for (const d of drops) {
+    if (allocated.has(d.studentId)) continue;
+    poolEntries.push({
+      studentId: d.studentId,
+      name: name(d.studentId),
+      code: studentRows.get(d.studentId)?.code ?? null,
+      kind: "dropped",
+      late: late(d.studentId),
+      drop: { graderId: d.graderId, graderName: names.get(d.graderId) ?? "Unknown", reason: d.reason, at: d.droppedAt },
+      prior: prior.get(d.studentId) ?? [],
+    });
+  }
+  const counts = { eligible: 0, waiting_extension: 0, not_submitted: 0, draft: 0, already_graded: 0, task_removed: 0, allocated: allocs.length };
+  const waiting: Board["waiting"] = [];
+  for (const e of eligibility) {
+    counts[e.result.state] += 1;
+    if (e.result.state === "waiting_extension") waiting.push({ studentId: e.studentId, name: name(e.studentId), until: e.result.until });
+    if (e.result.state === "eligible" && !allocated.has(e.studentId) && !dropped.has(e.studentId)) {
+      poolEntries.push({
+        studentId: e.studentId,
+        name: name(e.studentId),
+        code: studentRows.get(e.studentId)?.code ?? null,
+        kind: "new",
+        late: late(e.studentId),
+        prior: prior.get(e.studentId) ?? [],
+      });
+    }
+  }
+  const totals = courseTotals(db, courseId);
+  const extras = extrasOfPreviousTask(db, taskId, courseId);
+  const planGraders: PlanGrader[] = people.map((p) => ({
+    id: p.id,
+    load: allocs.filter((a) => a.graderId === p.id).length,
+    courseTotal: totals.get(p.id) ?? 0,
+    gotExtraLast: extras.has(p.id),
+  }));
+  const { targets } = fairTargets(allocs.length + poolEntries.length, planGraders);
+  const lastRun = db.select().from(distributionRuns).where(eq(distributionRuns.taskId, taskId)).orderBy(desc(distributionRuns.id)).get();
+
+  return {
+    task: { id: task.id, title: task.title, courseId, archived: task.courseStatus === "archived", removed: task.removedAt !== null },
+    graders: people.map((p, i) => ({
+      id: p.id,
+      name: p.name,
+      role: p.role,
+      load: planGraders[i].load,
+      graded: allocs.filter((a) => a.graderId === p.id && graded.has(a.studentId)).length,
+      target: targets.get(p.id) ?? 0,
+      courseTotal: planGraders[i].courseTotal,
+    })),
+    rows: allocs
+      .map((a) => ({
+        studentId: a.studentId,
+        name: name(a.studentId),
+        code: studentRows.get(a.studentId)?.code ?? null,
+        graderId: a.graderId,
+        state: graded.has(a.studentId)
+          ? ("graded" as const)
+          : drafts.has(`${a.studentId}:${a.graderId}`) || a.openedAt
+            ? ("in-progress" as const)
+            : ("to-do" as const),
+        late: late(a.studentId),
+        overrideConfirmed: a.overrideConfirmed,
+        prior: prior.get(a.studentId) ?? [],
+      }))
+      .sort((x, y) => x.name.localeCompare(y.name, "en", { numeric: true })),
+    pool: poolEntries.sort((x, y) => Number(x.kind === "new") - Number(y.kind === "new") || x.name.localeCompare(y.name, "en", { numeric: true })),
+    waiting: waiting.sort((a, b) => a.until.getTime() - b.until.getTime()),
+    counts,
+    distributed: allocs.length > 0 || lastRun !== undefined,
+    lastRun: lastRun ? { kind: lastRun.kind, at: lastRun.createdAt, by: names.get(lastRun.createdBy) ?? "Unknown" } : null,
+  };
+}
+
+export interface Preview {
+  kind: DistributionKind;
+  plan: Plan;
+  /** Students considered, in order. */
+  studentIds: number[];
+  /** Hash of the inputs; apply refuses when the board changed since the preview. */
+  fingerprint: string;
+}
+
+/** Build the plan for a Distribute / Distribute new / Rebalance dropped click (no writes). */
+export function previewDistribution(db: Reader, actor: Actor, taskId: number, kind: DistributionKind, now = new Date()): Preview {
+  const board = loadBoard(db, actor, taskId, now);
+  if (board.task.removed) throw new DomainError("task_removed", "This assignment was removed from Moodle");
+  if (kind === "distribute" && board.distributed) {
+    throw new DomainError("already_distributed", "This task was already distributed — use “Distribute new” for later arrivals");
+  }
+  const entries = board.pool.filter((p) => (kind === "rebalance" ? p.kind === "dropped" : p.kind === "new"));
+  const counts = new Map(board.graders.map((g) => [g.id, g.courseTotal]));
+  const extras = extrasOfPreviousTask(db, taskId, board.task.courseId);
+  const graders: PlanGrader[] = board.graders.map((g) => ({ id: g.id, load: g.load, courseTotal: counts.get(g.id) ?? 0, gotExtraLast: extras.has(g.id) }));
+  const pairs = pairCounts(new Map(entries.map((e) => [e.studentId, e.prior])));
+  const planStudents: PlanStudent[] = entries.map((e) => ({
+    id: e.studentId,
+    prior: pairs.get(e.studentId) ?? new Map(),
+    // a dropped student never goes back to the grader who dropped them
+    forbidden: e.drop ? [e.drop.graderId] : undefined,
+  }));
+  const plan = planDistribution(planStudents, graders);
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify([kind, graders, planStudents.map((s) => [s.id, [...s.prior], s.forbidden ?? []]), plan.assignments]))
+    .digest("hex")
+    .slice(0, 20);
+  return { kind, plan, studentIds: planStudents.map((s) => s.id), fingerprint };
+}
+
+/** Apply a previewed plan in one transaction; refuses if anything changed since the preview. */
+export function applyDistribution(db: Db, actor: Actor, taskId: number, kind: DistributionKind, fingerprint: string, now = new Date()) {
+  return db.transaction((tx) => {
+    const admin = assertAdmin(tx, actor);
+    assertTaskWritable(tx, taskId);
+    const preview = previewDistribution(tx, actor, taskId, kind, now);
+    if (preview.fingerprint !== fingerprint) {
+      throw new DomainError("preview_stale", "The allocation changed since the preview — review the new preview and apply again");
+    }
+    if (preview.plan.assignments.length === 0) throw new DomainError("nothing_to_assign", "Nobody to assign");
+    for (const a of preview.plan.assignments) {
+      tx.insert(allocations).values({ taskId, studentId: a.studentId, graderId: a.graderId, assignedBy: admin.id, assignedAt: now }).run();
+      if (kind === "rebalance") {
+        tx.update(allocationDrops)
+          .set({ resolvedAt: now, resolvedBy: admin.id, resolvedTo: a.graderId })
+          .where(and(eq(allocationDrops.taskId, taskId), eq(allocationDrops.studentId, a.studentId), isNull(allocationDrops.resolvedAt)))
+          .run();
+      }
+    }
+    const counts: Record<string, number> = {};
+    for (const a of preview.plan.assignments) counts[a.graderId] = (counts[a.graderId] ?? 0) + 1;
+    tx.insert(distributionRuns)
+      .values({ taskId, kind, counts, extraGraderIds: kind === "rebalance" ? [] : preview.plan.extras, createdBy: admin.id, createdAt: now })
+      .run();
+    audit(
+      tx,
+      {
+        actorId: admin.id,
+        action: `allocation.${kind}`,
+        target: `task:${taskId}`,
+        meta: { assigned: preview.plan.assignments.length, repeats: preview.plan.repeats, counts, unassigned: preview.plan.unassigned },
+      },
+      now,
+    );
+    return preview.plan;
+  });
+}
+
+/**
+ * Admin moves one student to a grader (or to themselves). Refuses a grader who graded the student before unless
+ * the admin confirmed the rotation warning; resolves an open drop; audited.
+ */
+export function reassignStudent(
+  db: Db,
+  actor: Actor,
+  taskId: number,
+  studentId: number,
+  graderId: number,
+  opts: { confirmRotation?: boolean } = {},
+  now = new Date(),
+) {
+  return db.transaction((tx) => {
+    const admin = assertAdmin(tx, actor);
+    assertTaskWritable(tx, taskId);
+    const grader = tx.select().from(users).where(eq(users.id, graderId)).get();
+    if (!grader || !grader.active) throw new DomainError("grader_inactive", "Choose an active grader");
+    const graded = tx
+      .select({ id: grades.id })
+      .from(grades)
+      .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
+      .get();
+    if (graded) throw new DomainError("already_graded", "This student is already graded");
+    const repeat = (priorGradings(tx, taskId, [studentId]).get(studentId) ?? []).some((p) => p.graderId === graderId);
+    if (repeat && !opts.confirmRotation) {
+      throw new DomainError("rotation_confirm_required", `${grader.fullName} graded this student before — confirm to assign anyway`);
+    }
+    const existing = tx.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
+    if (existing?.graderId === graderId) return existing;
+    const values = { graderId, assignedBy: admin.id, assignedAt: now, overrideConfirmed: repeat, openedAt: null };
+    const row = existing
+      ? tx.update(allocations).set(values).where(eq(allocations.id, existing.id)).returning().get()
+      : tx.insert(allocations).values({ taskId, studentId, ...values }).returning().get();
+    tx.update(allocationDrops)
+      .set({ resolvedAt: now, resolvedBy: admin.id, resolvedTo: graderId })
+      .where(and(eq(allocationDrops.taskId, taskId), eq(allocationDrops.studentId, studentId), isNull(allocationDrops.resolvedAt)))
+      .run();
+    audit(
+      tx,
+      {
+        actorId: admin.id,
+        action: "allocation.reassign",
+        target: `task:${taskId}/student:${studentId}`,
+        meta: { from: existing?.graderId ?? null, to: graderId, rotationConfirmed: repeat },
+      },
+      now,
+    );
+    return row;
+  });
+}

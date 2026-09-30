@@ -1,0 +1,57 @@
+import type { RotationEntryView } from "./RotationCard";
+
+export interface PreviewView {
+  taskId: number;
+  kind: "distribute" | "distribute_new" | "rebalance";
+  fingerprint: string;
+  summary: string;
+  repeats: number;
+  extras: string[];
+  graders: { id: number; name: string; before: number; after: number; target: number }[];
+  assignments: { student: string; grader: string; repeat: boolean }[];
+  unassigned: string[];
+}
+
+export type PreviewState = { preview?: PreviewView; applied?: number; error?: string };
+export type ReassignState = { ok?: boolean; error?: string; needsConfirm?: boolean };
+
+export interface BoardGraderView {
+  id: number;
+  name: string;
+  initials: string;
+  isAdmin: boolean;
+  isMe: boolean;
+  load: number;
+  graded: number;
+  target: number;
+}
+
+export interface StudentRotation {
+  /** graderId → earlier tasks graded (for suggestions / warnings). */
+  pairs: Record<number, number>;
+  /** graderId → hover-card entries for that grader. */
+  byGrader: Record<number, RotationEntryView[]>;
+  /** "Task 1, 2" per grader id. */
+  labels: Record<number, string>;
+}
+
+export interface BoardRowView {
+  studentId: number;
+  name: string;
+  code: string | null;
+  graderId: number;
+  state: "to-do" | "in-progress" | "graded";
+  late: boolean;
+  rotation: StudentRotation;
+}
+
+export interface PoolEntryView {
+  studentId: number;
+  name: string;
+  code: string | null;
+  kind: "dropped" | "new";
+  late: boolean;
+  badge: string | null;
+  droppedBy: number | null;
+  rotation: StudentRotation;
+}
