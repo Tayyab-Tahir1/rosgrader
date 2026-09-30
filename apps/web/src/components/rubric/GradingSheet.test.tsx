@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEMO_IMAGE_SHA, DEMO_RUBRIC, DEMO_VIDEO_SHA } from "@/lib/rubrics/demo";
-import { type Answers, type Rubric, unitsOf } from "@/lib/rubrics/model";
+import { type Answers, type Rubric, unitsOf, withDerivedKeys } from "@/lib/rubrics/model";
 import { type AutoAnswers, seedAnswers } from "@/lib/rubrics/sheet";
 import { GradingSheet, type GradingSheetProps } from "./GradingSheet";
 
@@ -215,5 +215,39 @@ describe("GradingSheet — media", () => {
     render(<GradingSheet rubric={r} answers={{}} mode="view" mediaUrl={(id) => `/demo/${id}`} />);
     expect(screen.getByTestId("media-missing")).toHaveTextContent("Image missing — “wheel drawing”");
     expect(screen.getByTestId("sheet-video")).toHaveAttribute("src", `/demo/${DEMO_VIDEO_SHA}`);
+  });
+});
+
+describe("GradingSheet — prototype-named questions", () => {
+  it("renders `constructor` / `toString` / `__proto__` questions as unanswered and answers them", async () => {
+    const user = userEvent.setup();
+    const r: Rubric = withDerivedKeys({
+      ...DEMO_RUBRIC,
+      sections: [
+        {
+          id: "s",
+          title: "S",
+          items: [
+            { id: "a", type: "short_text", title: "constructor", key: "", keyNorm: "", required: true },
+            { id: "b", type: "single_choice", title: "toString", key: "", keyNorm: "", required: true, options: [{ id: "o", label: "Yes", points: 1 }] },
+            { id: "c", type: "long_text", title: "__proto__", key: "", keyNorm: "", required: true },
+          ],
+        },
+      ],
+    });
+    const onSubmit = vi.fn();
+    function Proto() {
+      const [answers, setAnswers] = useState<Answers>({});
+      return <GradingSheet rubric={r} answers={answers} mode="complete" onChange={setAnswers} onSubmit={onSubmit} />;
+    }
+    render(<Proto />);
+    expect(screen.getByTestId("sheet-progress")).toHaveTextContent("0/3 answered · 3 left");
+    await user.type(within(rowOf("constructor")).getByRole("textbox"), "900001");
+    await user.click(within(rowOf("toString")).getByText("Yes"));
+    await user.type(within(rowOf("__proto__")).getByRole("textbox"), "ok");
+    await user.click(screen.getByTestId("sheet-submit"));
+    const sent = onSubmit.mock.lastCall![0] as Answers;
+    expect(Object.hasOwn(sent, "__proto__")).toBe(true);
+    expect(sent).toMatchObject({ constructor: "900001", toString: "Yes" });
   });
 });

@@ -4,7 +4,7 @@ import { CircleCheck, Columns2, ListChecks, PanelRight, Send } from "lucide-reac
 import { type KeyboardEvent, type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { type Answers, type AnswerValue, type Item, type Rubric, type Section, type Unit, unitsOf } from "@/lib/rubrics/model";
+import { type Answers, type AnswerValue, type Item, own, type Rubric, type Section, type Unit, unitsOf } from "@/lib/rubrics/model";
 import { scoreRubric, validateAnswers } from "@/lib/rubrics/scoring";
 import {
   answerForDigit,
@@ -95,7 +95,7 @@ export function GradingSheet(props: GradingSheetProps) {
     props.onChange?.({ ...answers, [key]: value });
   };
   const undo = (key: string) => {
-    const a = auto[key];
+    const a = own(auto, key);
     if (a?.answer !== undefined) setAnswer(key, a.answer);
   };
 
@@ -124,7 +124,7 @@ export function GradingSheet(props: GradingSheetProps) {
     if (/^[1-9]$/.test(e.key) && activeKey) {
       const unit = unitByKey.get(activeKey);
       if (!unit || locked.has(unit.key)) return;
-      const next = answerForDigit(unit, answers[unit.key], Number(e.key));
+      const next = answerForDigit(unit, own(answers, unit.key), Number(e.key));
       if (next !== null) {
         e.preventDefault();
         setAnswer(unit.key, next);
@@ -141,7 +141,7 @@ export function GradingSheet(props: GradingSheetProps) {
   };
 
   const renderUnit = (unit: Unit, label: string, description?: string, children?: ReactNode) => {
-    const a = auto[unit.key];
+    const a = own(auto, unit.key);
     const state = stateOf(unit, answers, auto);
     return (
       <SheetUnit
@@ -149,7 +149,7 @@ export function GradingSheet(props: GradingSheetProps) {
         unit={unit}
         label={label}
         description={description}
-        value={answers[unit.key]}
+        value={own(answers, unit.key)}
         state={state}
         auto={a}
         readOnly={readOnly}

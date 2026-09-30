@@ -1,4 +1,4 @@
-import { type Answers, type AnswerValue, type Rubric, type Unit, unitsOf } from "./model";
+import { type Answers, type AnswerValue, own, type Rubric, setOwn, type Unit, unitsOf } from "./model";
 import { isAnswered } from "./scoring";
 
 /**
@@ -43,21 +43,21 @@ export function sameAnswer(a: AnswerValue | undefined, b: AnswerValue | undefine
 }
 
 export function originOf(unit: Pick<Unit, "key">, auto: AutoAnswers): Origin {
-  return usableAuto(auto[unit.key]) ? "auto" : "needs";
+  return usableAuto(own(auto, unit.key)) ? "auto" : "needs";
 }
 
 export function stateOf(unit: Pick<Unit, "key">, answers: Answers, auto: AutoAnswers): UnitState {
-  const a = auto[unit.key];
+  const a = own(auto, unit.key);
   if (!usableAuto(a)) return "needs";
-  return sameAnswer(answers[unit.key], a.answer) ? "auto" : "edited";
+  return sameAnswer(own(answers, unit.key), a.answer) ? "auto" : "edited";
 }
 
 /** Initial answers for a fresh sheet: every usable checker suggestion pre-selected. */
 export function seedAnswers(rubric: Pick<Rubric, "sections">, auto: AutoAnswers, existing: Answers = {}): Answers {
   const out: Answers = { ...existing };
   for (const unit of unitsOf(rubric)) {
-    const a = auto[unit.key];
-    if (out[unit.key] === undefined && usableAuto(a)) out[unit.key] = a.answer;
+    const a = own(auto, unit.key);
+    if (own(out, unit.key) === undefined && usableAuto(a)) setOwn(out, unit.key, a.answer);
   }
   return out;
 }
@@ -82,7 +82,7 @@ export function summarize(units: Unit[], answers: Answers, auto: AutoAnswers): S
   let autoKept = 0;
   let manual = 0;
   for (const u of units) {
-    const done = isAnswered(u, answers[u.key]);
+    const done = isAnswered(u, own(answers, u.key));
     if (done) answered += 1;
     else if (u.required) requiredLeft += 1;
     const state = stateOf(u, answers, auto);
@@ -132,7 +132,7 @@ export function nextNeedingInput(units: Unit[], answers: Answers, fromKey: strin
   for (let step = 1; step <= pool.length; step++) {
     const i = (((start + dir * step) % pool.length) + pool.length) % pool.length;
     const u = pool[i];
-    if (!isAnswered(u, answers[u.key])) return u.key;
+    if (!isAnswered(u, own(answers, u.key))) return u.key;
   }
   return null;
 }

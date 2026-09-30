@@ -27,12 +27,11 @@ export interface ImportResult {
   warnings: string[];
 }
 
-const round = (n: number) => Math.round(n * 1000) / 1000 || 0;
-
 export function optionPoints(weight: number | undefined, label: string, options: string[]): number {
   if (!weight) return 0;
   const value = answerValue(label, options);
-  return round(weight > 0 ? weight * value : weight * (1 - value));
+  // Stored unrounded (e.g. −1/3): only totals are rounded, with the same rule as S2's scoreFromWeights.
+  return (weight > 0 ? weight * value : weight * (1 - value)) || 0;
 }
 
 function roleFor(item: FormItem): FieldRole | undefined {

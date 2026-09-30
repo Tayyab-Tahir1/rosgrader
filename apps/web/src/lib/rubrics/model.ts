@@ -154,6 +154,19 @@ export type Rubric = z.infer<typeof rubricSchema>;
 export type AnswerValue = string | string[];
 export type Answers = Record<string, AnswerValue>;
 
+/**
+ * Own-property lookup for maps keyed by question titles: a question titled "constructor", "toString" or
+ * "__proto__" must never read Object.prototype.
+ */
+export function own<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** Set an own property even for keys like "__proto__" (plain assignment would change the prototype). */
+export function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 /** Collapse whitespace exactly like the checker's `norm_ws` and S2's `normKey`. */
 export function normKey(s: string): string {
   return s.split(/\s+/).filter(Boolean).join(" ");

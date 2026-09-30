@@ -1,13 +1,15 @@
-import { type Answers, type AnswerValue, type Rubric, type Unit, unitsOf } from "./model";
+import { type AnswerValue, own, type Rubric, type Unit, unitsOf } from "./model";
+import { roundPoints } from "./points";
 
 export interface ScoreLine {
   key: string;
   answer: AnswerValue;
+  /** Unrounded; only totals are rounded. */
   points: number;
 }
 
 export interface Score {
-  /** Sum of the points of every answer given. */
+  /** Sum of the points of every answer given (rounded with `roundPoints`). */
   points: number;
   /** Best achievable total (every unit at its highest option; multi-choice: all positive options). */
   max: number;
@@ -16,11 +18,18 @@ export interface Score {
   lines: ScoreLine[];
 }
 
-const round = (n: number) => Math.round(n * 1000) / 1000 || 0;
+/** Answers arriving from a client are untrusted: anything may sit under a key. */
+export type UntrustedAnswers = Readonly<Record<string, unknown>>;
 
-function selected(answer: AnswerValue | undefined): string[] {
-  if (answer === undefined) return [];
-  return Array.isArray(answer) ? answer : [answer];
+function isAnswerValue(v: unknown): v is AnswerValue {
+  return typeof v === "string" || (Array.isArray(v) && v.every((x) => typeof x === "string"));
+}
+
+/** The distinct labels an answer selects (a hostile shape selects nothing). */
+function selected(answer: unknown): string[] {
+  if (typeof answer === "string") return [answer];
+  if (Array.isArray(answer)) return [...new Set(answer.filter((x): x is string => typeof x === "string"))];
+  return [];
 }
 
 function unitRange(unit: Unit): { max: number; min: number } {
@@ -36,10 +45,11 @@ function unitRange(unit: Unit): { max: number; min: number } {
 }
 
 /**
- * Pure score of a set of answers against a rubric: each chosen option adds its points (penalties are
- * negative points). Text answers and unknown labels score 0 — `validateAnswers` reports the latter.
+ * Pure score of a set of answers against a rubric: each chosen option adds its points once (penalties are
+ * negative points). Blank or unanswered rows, text answers, unknown labels and malformed values score 0 —
+ * `validateAnswers` reports the last two.
  */
-export function scoreRubric(rubric: Pick<Rubric, "sections">, answers: Answers): Score {
+export function scoreRubric(rubric: Pick<Rubric, "sections">, answers: UntrustedAnswers): Score {
   let points = 0;
   let max = 0;
   let min = 0;
@@ -48,20 +58,20 @@ export function scoreRubric(rubric: Pick<Rubric, "sections">, answers: Answers):
     const range = unitRange(unit);
     max += range.max;
     min += range.min;
-    const answer = answers[unit.key];
-    if (answer === undefined || unit.options.length === 0) continue;
+    const answer = own(answers, unit.key);
+    if (!isAnswerValue(answer) || unit.options.length === 0) continue;
     const byLabel = new Map(unit.options.map((o) => [o.label, o.points]));
     const linePoints = selected(answer).reduce((s, label) => s + (byLabel.get(label) ?? 0), 0);
     points += linePoints;
-    lines.push({ key: unit.key, answer, points: round(linePoints) });
+    lines.push({ key: unit.key, answer, points: linePoints });
   }
-  return { points: round(points), max: round(max), min: round(min), lines };
+  return { points: roundPoints(points), max: roundPoints(max), min: roundPoints(min), lines };
 }
 
-export function isAnswered(unit: Pick<Unit, "kind">, answer: AnswerValue | undefined): boolean {
-  if (answer === undefined) return false;
+export function isAnswered(unit: Pick<Unit, "kind">, answer: unknown): boolean {
+  if (typeof answer === "string") return answer.trim() !== "";
   if (Array.isArray(answer)) return answer.length > 0;
-  return answer.trim() !== "";
+  return false;
 }
 
 export interface MissingAnswer {
@@ -73,7 +83,7 @@ export interface MissingAnswer {
 
 export interface InvalidAnswer {
   key: string;
-  reason: "unknown_option" | "not_multiple" | "unknown_key";
+  reason: "unknown_option" | "not_multiple" | "unknown_key" | "duplicate_option" | "bad_shape";
 }
 
 export interface AnswerValidation {
@@ -82,25 +92,38 @@ export interface AnswerValidation {
   invalid: InvalidAnswer[];
 }
 
-/** Which required units are unanswered, and which answers don't fit the rubric (the Submit gate). */
-export function validateAnswers(rubric: Pick<Rubric, "sections">, answers: Answers): AnswerValidation {
+/**
+ * Which required units are unanswered, and which answers don't fit the rubric: unknown keys, labels that are
+ * not the unit's options, duplicates, arrays where one answer is expected, and anything that is not a string
+ * or an array of strings. The Submit gate — and S4 re-runs it on the server for every posted grade.
+ */
+export function validateAnswers(rubric: Pick<Rubric, "sections">, answers: UntrustedAnswers): AnswerValidation {
   const units = unitsOf(rubric);
   const missing: MissingAnswer[] = [];
   const invalid: InvalidAnswer[] = [];
   const known = new Set(units.map((u) => u.key));
   for (const unit of units) {
-    const answer = answers[unit.key];
+    const answer = own(answers, unit.key);
+    if (answer !== undefined && !isAnswerValue(answer)) {
+      invalid.push({ key: unit.key, reason: "bad_shape" });
+      continue;
+    }
     if (!isAnswered(unit, answer)) {
       if (unit.required) missing.push({ key: unit.key, title: unit.title, row: unit.row, sectionId: unit.sectionId });
       continue;
     }
-    if (unit.options.length === 0) continue;
     if (Array.isArray(answer) && unit.kind !== "multi_choice") {
-      invalid.push({ key: unit.key, reason: "not_multiple" });
+      invalid.push({ key: unit.key, reason: unit.options.length === 0 ? "bad_shape" : "not_multiple" });
+      continue;
+    }
+    if (unit.options.length === 0) continue;
+    const picked = Array.isArray(answer) ? answer : [answer as string];
+    if (new Set(picked).size !== picked.length) {
+      invalid.push({ key: unit.key, reason: "duplicate_option" });
       continue;
     }
     const labels = new Set(unit.options.map((o) => o.label));
-    if (selected(answer).some((a) => !labels.has(a))) invalid.push({ key: unit.key, reason: "unknown_option" });
+    if (picked.some((a) => !labels.has(a))) invalid.push({ key: unit.key, reason: "unknown_option" });
   }
   for (const key of Object.keys(answers)) {
     if (!known.has(key)) invalid.push({ key, reason: "unknown_key" });
