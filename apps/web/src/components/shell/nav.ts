@@ -1,5 +1,6 @@
 import {
   ArrowDownUp,
+  ClipboardCheck,
   ClipboardList,
   GraduationCap,
   KeyRound,
@@ -25,6 +26,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
   profile: UserRound,
   overview: LayoutGrid,
   tasks: ClipboardList,
+  rubrics: ClipboardCheck,
   allocation: Shuffle,
   graders: UsersRound,
   students: GraduationCap,
@@ -41,6 +43,7 @@ export const GRADER_NAV: NavItem[] = [
 export const ADMIN_NAV: NavItem[] = [
   { key: "overview", label: "Overview", href: "/admin/overview" },
   { key: "tasks", label: "Tasks", href: "/admin/tasks" },
+  { key: "rubrics", label: "Grading sheets", href: "/admin/rubrics" },
   { key: "allocation", label: "Allocation", href: "/admin/allocation" },
   { key: "graders", label: "Graders", href: "/admin/graders" },
   { key: "students", label: "Students", href: "/admin/students" },

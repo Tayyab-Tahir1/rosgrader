@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { auditLog, courses, grades, rubricVersions, students, tasks } from "@/lib/db/schema";

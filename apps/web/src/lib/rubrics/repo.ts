@@ -16,8 +16,8 @@ import { assertEditable, nextDraft, publish, RubricLockedError, statusAfterGrade
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 function contentHash(r: Rubric): string {
-  const { version: _v, status: _s, id: _i, ...rest } = r;
-  return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
+  // Version, status and id live in the row; only the content itself is hashed.
+  return createHash("sha256").update(JSON.stringify({ ...r, version: undefined, status: undefined, id: undefined })).digest("hex");
 }
 
 function fromRow(row: RubricVersionRow, taskId: number | null): Rubric {
@@ -413,5 +413,16 @@ export function listPublishedVersions(db: Db, actor: Actor) {
     .leftJoin(courses, eq(courses.id, tasks.courseId))
     .where(inArray(rubricVersions.status, ["published", "frozen"]))
     .orderBy(asc(rubrics.title), desc(rubricVersions.version))
+    .all();
+}
+
+/** Tasks currently graded with a version (for the builder's status line). */
+export function tasksGradedWith(db: Db, actor: Actor, versionId: number): { id: number; title: string }[] {
+  assertAdmin(db, actor);
+  return db
+    .select({ id: tasks.id, title: tasks.title })
+    .from(taskRubric)
+    .innerJoin(tasks, eq(tasks.id, taskRubric.taskId))
+    .where(eq(taskRubric.rubricVersionId, versionId))
     .all();
 }

@@ -4,8 +4,8 @@ import { type Rubric, withDerivedKeys } from "./model";
  * Synthetic demo rubric for the /mockup pages, the component tests and the e2e flow. Invented content in the
  * style of the IAS0220 sheets; the media ids are the sha256 of the files in `fixtures/media/`.
  */
-export const DEMO_IMAGE_SHA = "c2ea0e5a0b8d8bd20bce07d0f0dcd4ca81ba9aec1b09cd5a64b1fd8e89a1b5b8";
-export const DEMO_VIDEO_SHA = "4d7cbd0b35d1b8bd9ba69ad4cf8fb4e87ffa4b4d11d9f1d11ad2ab0f67e07e8a";
+export const DEMO_IMAGE_SHA = "ff94500840882f8cb179bfecb3156f1097e287bf05b0d4c6238a0c167fafe8c9";
+export const DEMO_VIDEO_SHA = "40db3d299ab9c11edaea285bc784c94ead42a31ce3a502ce5e67e8411c8a63ff";
 
 const yesAlmostNo = [
   { id: "c-yes", label: "Yes" },

@@ -135,7 +135,7 @@ describe("images via the Forms API", () => {
         return Response.json(api);
       }
       const n = Number(/SYNTHETIC-[\w.-]+-(\d+)/.exec(url)?.[1] ?? 0);
-      if (n > 0) return new Response(png(100 + n, 50));
+      if (n > 0) return new Response(Buffer.from(png(100 + n, 50)));
       return new Response("nope", { status: 404 });
     };
   }
