@@ -6,7 +6,10 @@ import ast
 import re
 from typing import Any, Iterable
 
-from ..pyast import Endpoint, ModuleFacts, dotted, functions_reachable, normalise_msg_type, safe_eval
+from ..looprate import loop_rate
+from ..pyast import (Endpoint, ModuleFacts, dotted, functions_reachable, normalise_msg_type, resolve_name,
+                     safe_eval)
+from ..rosmsgs import KNOWN_MSGS, package_of
 from ..submission import Submission
 from . import Outcome, ev, register
 
@@ -59,6 +62,19 @@ def _endpoints(facts: ModuleFacts, kind: str, topic: str) -> list[Endpoint]:
     return [e for e in facts.endpoints if e.kind == kind and topic_match(e.topic, topic)]
 
 
+def _require(facts: ModuleFacts, kind: str, topic: str) -> list[Endpoint]:
+    """Endpoints on `topic`; if none match but some topic is not statically known -> warn (never a fail)."""
+    hits = _endpoints(facts, kind, topic)
+    unresolved = [e for e in facts.endpoints if e.kind == kind and e.topic is None]
+    if not hits and unresolved:
+        srcs = ", ".join(f"`{e.topic_src}`" for e in unresolved)
+        raise _Missing(Outcome("warn", f"{kind.capitalize()} topic given as {srcs} cannot be resolved "
+                                       f"statically; check whether it is {topic}.",
+                               [_ev(facts, e.line) for e in unresolved],
+                               {"file": facts.path, "unresolved_topics": [e.topic_src for e in unresolved]}))
+    return hits
+
+
 def _ev(facts: ModuleFacts, line: int) -> Any:
     return ev(facts.path, line, facts.excerpt(line))
 
@@ -70,10 +86,14 @@ def node_name(sub: Submission, params: dict[str, Any]) -> Outcome:
     rel, facts = _load(sub, params)
     expected = params["node"]
     names = facts.node_names
-    evidence = [_ev(facts, site.line) for _name, site in names]
-    details = {"file": rel, "node_names": [n for n, _ in names]}
+    unresolved = facts.unresolved_node_names
+    evidence = [_ev(facts, site.line) for _name, site in names + unresolved]
+    details = {"file": rel, "node_names": [n for n, _ in names], "unresolved": [s for s, _ in unresolved]}
     if any(name == expected for name, _ in names):
         return Outcome("pass", f"Node is named '{expected}' in {rel}.", evidence, details)
+    if unresolved:
+        return Outcome("warn", f"Node name given as `{unresolved[0][0]}` cannot be resolved statically.",
+                       evidence, details)
     if names:
         return Outcome("fail", f"Node name is '{names[0][0]}', expected '{expected}'.", evidence, details)
     return Outcome("fail", f"No Node(...)/super().__init__('...') name found in {rel}.", [ev(rel)], details)
@@ -86,7 +106,7 @@ def endpoint(sub: Submission, params: dict[str, Any]) -> Outcome:
     rel, facts = _load(sub, params)
     kind, topic = params["kind"], params["topic"]
     want_type = params.get("msg_type")
-    hits = _endpoints(facts, kind, topic)
+    hits = _require(facts, kind, topic)
     others = [e for e in facts.endpoints if e.kind == kind]
     details = {"file": rel, "found": [{"topic": e.topic, "msg_type": e.msg_type, "line": e.line} for e in others]}
     verb = "Publishes to" if kind == "publisher" else "Subscribes to"
@@ -98,6 +118,9 @@ def endpoint(sub: Submission, params: dict[str, Any]) -> Outcome:
     evidence = [_ev(facts, h.line) for h in hits]
     if want_type:
         norm = normalise_msg_type(want_type)
+        if hit.msg_type is None:
+            return Outcome("warn", f"Message type of {topic} cannot be resolved statically "
+                                   f"(star import or alias?).", evidence, details)
         if hit.msg_type != norm:
             return Outcome("fail", f"{topic} uses type {hit.msg_type}, expected {norm}.", evidence, details)
         return Outcome("pass", f"{topic} uses {norm} ({rel}:{hit.line}).", evidence, details)
@@ -106,16 +129,19 @@ def endpoint(sub: Submission, params: dict[str, Any]) -> Outcome:
     return Outcome("pass", f"{verb} {topic} ({rel}:{hit.line}).", evidence, details)
 
 
+def _publish_sites(facts: ModuleFacts, topic: str) -> list[Any]:
+    vars_ = {p.var for p in _require(facts, "publisher", topic) if p.var}
+    return [site for owner, site in facts.publishes if owner in vars_]
+
+
 def _publishing_functions(facts: ModuleFacts, topic: str) -> set[str]:
-    pubs = _endpoints(facts, "publisher", topic)
-    vars_ = {p.var for p in pubs if p.var}
-    return {site.function for owner, site in facts.publishes if owner in vars_ and site.function}
+    return {site.function for site in _publish_sites(facts, topic) if site.function}
 
 
 def _topic_functions(facts: ModuleFacts, topic: str, role: str) -> set[str]:
     """Functions involved in handling `topic`: publisher side or subscription callback side."""
     if role == "subscription":
-        starts = {e.callback for e in _endpoints(facts, "subscription", topic) if e.callback}
+        starts = {e.callback for e in _require(facts, "subscription", topic) if e.callback}
         return set().union(*(functions_reachable(facts, s) for s in starts)) if starts else set()
     publishing = _publishing_functions(facts, topic)
     related = set(publishing)
@@ -141,7 +167,7 @@ def publish_rate(sub: Submission, params: dict[str, Any]) -> Outcome:
     details: dict[str, Any] = {"file": rel, "timers": [{"period": t.period, "expr": t.period_src,
                                                         "line": t.line} for t in facts.timers]}
     if not timers:
-        return Outcome("fail", f"No timer found that publishes {topic}.", [ev(rel)], details)
+        return _rate_without_timer(facts, topic, want, tol, details)
     timer = timers[0]
     evidence = [_ev(facts, timer.line)]
     if timer.period is None or timer.period <= 0:
@@ -154,6 +180,25 @@ def publish_rate(sub: Submission, params: dict[str, Any]) -> Outcome:
     if status == "pass" and note:
         status = "warn"
     return Outcome(status, msg if status != "fail" else f"{msg[:-1]}, expected {want:g} Hz.", evidence, details)
+
+
+def _rate_without_timer(facts: ModuleFacts, topic: str, want: float, tol: float,
+                        details: dict[str, Any]) -> Outcome:
+    """No timer drives the topic: look for a sleep/rate loop; unresolved -> warn, missing publisher -> fail."""
+    if not _endpoints(facts, "publisher", topic):
+        return Outcome("fail", f"No publisher on {topic}, so no publishing rate.", [ev(facts.path)], details)
+    sites = _publish_sites(facts, topic)
+    loop = loop_rate(facts, {s.function for s in sites if s.function}, {s.line for s in sites})
+    if loop is None:
+        return Outcome("warn", f"{topic} is published without a create_timer or recognisable sleep/rate loop.",
+                       [ev(facts.path)], details)
+    evidence = [_ev(facts, loop.line)]
+    if loop.hz is None:
+        return Outcome("warn", f"Loop rate `{loop.src}` could not be evaluated statically.", evidence, details)
+    details["hz"] = round(loop.hz, 4)
+    ok = abs(loop.hz - want) <= tol * want
+    return Outcome("pass" if ok else "fail", f"{topic} published in a loop with {loop.src} -> {loop.hz:g} Hz"
+                                             f"{'' if ok else f', expected {want:g} Hz'}.", evidence, details)
 
 
 @register("ros.logs_for_topic")
@@ -175,19 +220,19 @@ def logs_for_topic(sub: Submission, params: dict[str, Any]) -> Outcome:
 
 
 def _resolved_call(facts: ModuleFacts, name: str) -> str:
-    head, _, rest = name.partition(".")
-    base = facts.imports.get(head, head)
-    return f"{base}.{rest}" if rest else base
+    return resolve_name(facts, name)
 
 
 def _list_values(facts: ModuleFacts, node: ast.AST, depth: int = 0) -> list[Any] | None:
-    if isinstance(node, ast.Name) and facts.tree is not None:
-        if depth > 5:
+    """Literal values of a list/tuple/set/range, following a name or `self.<attr>` bound exactly once."""
+    if isinstance(node, (ast.Name, ast.Attribute)) and facts.tree is not None:
+        key = node.id if isinstance(node, ast.Name) else node.attr
+        if depth > 5 or (isinstance(node, ast.Attribute) and dotted(node.value) not in ("self", "cls")):
             return None
-        for assign in ast.walk(facts.tree):
-            if isinstance(assign, ast.Assign) and any(dotted(t) == node.id for t in assign.targets):
-                return _list_values(facts, assign.value, depth + 1)
-        return None
+        values = [a.value for a in ast.walk(facts.tree) if isinstance(a, ast.Assign)
+                  for t in a.targets if isinstance(t, (ast.Name, ast.Attribute))
+                  and (t.id if isinstance(t, ast.Name) else t.attr) == key]
+        return _list_values(facts, values[0], depth + 1) if len(values) == 1 else None
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         try:
             return [safe_eval(e, facts.constants) for e in node.elts]
@@ -201,54 +246,100 @@ def _list_values(facts: ModuleFacts, node: ast.AST, depth: int = 0) -> list[Any]
     return None
 
 
-def _random_draw(facts: ModuleFacts, call: ast.Call) -> tuple[int, list[Any] | None] | None:
-    """(number of draws, value set) for a random call, None if not a random call."""
-    name = _resolved_call(facts, dotted(call.func))
-    ints = []
+def _call_ints(facts: ModuleFacts, call: ast.Call) -> list[Any]:
+    out = []
     for arg in call.args:
         try:
-            ints.append(safe_eval(arg, facts.constants))
+            out.append(safe_eval(arg, facts.constants))
         except ValueError:
-            ints.append(None)
+            out.append(None)
+    return out
+
+
+def _random_draw(facts: ModuleFacts, call: ast.Call) -> tuple[int, list[Any] | None, str] | None:
+    """(draws, value set, kind) with kind `set` | `continuous` | `unresolved`; None if not a random call."""
+    name = _resolved_call(facts, dotted(call.func))
+    ints = _call_ints(facts, call)
     if name.endswith(("random.choice", "random.choices", "random.sample")) and call.args:
         values = _list_values(facts, call.args[0])
         k = next((kw.value for kw in call.keywords if kw.arg == "k"), None)
         count = int(k.value) if isinstance(k, ast.Constant) and isinstance(k.value, int) else 1
-        return count, values
-    if name.endswith("random.randint") and len(ints) == 2 and None not in ints:
+        return count, values, "set" if values is not None else "unresolved"
+    if name.endswith("random.randint"):
+        if len(ints) != 2 or None in ints:
+            return 1, None, "unresolved"
         high = ints[1] if name.startswith("random.") else ints[1] - 1  # numpy upper bound is exclusive
-        return 1, list(range(int(ints[0]), int(high) + 1))
-    if name.endswith("random.randrange") and len(ints) >= 2 and None not in ints:
-        return 1, list(range(*[int(i) for i in ints]))
+        return 1, list(range(int(ints[0]), int(high) + 1)), "set"
+    if name.endswith("random.randrange"):
+        if not ints or None in ints:
+            return 1, None, "unresolved"
+        return 1, list(range(*[int(i) for i in ints])), "set"
     if name.endswith(("random.uniform", "random.random", "random.rand")):
-        return 1, None
+        return 1, None, "continuous"
     return None
+
+
+def _apply_offset(facts: ModuleFacts, call: ast.Call, parents: dict[int, ast.AST],
+                  values: list[Any]) -> list[Any] | None:
+    """`random.randint(0, 2) - 1` -> shift the value set; a non-constant offset -> None (unresolved)."""
+    node: ast.AST = call
+    parent = parents.get(id(node))
+    while isinstance(parent, ast.Call) and dotted(parent.func) in ("float", "int"):  # float(random.x(...)) - 1
+        node, parent = parent, parents.get(id(parent))
+    if not (isinstance(parent, ast.BinOp) and isinstance(parent.op, (ast.Add, ast.Sub))):
+        return values
+    other = parent.right if parent.left is node else parent.left
+    try:
+        offset = safe_eval(other, facts.constants)
+    except ValueError:
+        return None
+    if not isinstance(offset, (int, float)):
+        return None
+    if isinstance(parent.op, ast.Sub) and parent.left is node:
+        return [v - offset for v in values]
+    if isinstance(parent.op, ast.Sub):
+        return [offset - v for v in values]
+    return [v + offset for v in values]
+
+
+def _classify_draws(facts: ModuleFacts, want: list[Any]) -> tuple[int, list[int], list[int], list[int]]:
+    parents = {id(child): node for node in ast.walk(facts.tree) for child in ast.iter_child_nodes(node)} \
+        if facts.tree else {}
+    draws, wrong, unresolved, lines = 0, [], [], []
+    for call in facts.calls:
+        found = _random_draw(facts, call.node)
+        if found is None:
+            continue
+        count, values, kind = found
+        lines.append(call.line)
+        if values is not None:
+            values = _apply_offset(facts, call.node, parents, values)
+            kind = kind if values is not None else "unresolved"
+        if kind == "unresolved":
+            unresolved.append(call.line)
+        elif values is not None and sorted(set(values)) == want:
+            draws += count
+        else:
+            wrong.append(call.line)
+    return draws, wrong, unresolved, lines
 
 
 @register("ros.random_values")
 @guarded
 def random_values(sub: Submission, params: dict[str, Any]) -> Outcome:
-    """x and y get random values from the expected set (choice/randint/randrange/numpy)."""
+    """x and y get random values from the expected set (choice/randint/randrange/numpy, offsets)."""
     rel, facts = _load(sub, params)
     want = sorted(params.get("values", [-1, 0, 1]))
-    draws, wrong = 0, []
-    evidence = []
-    for call in facts.calls:
-        found = _random_draw(facts, call.node)
-        if found is None:
-            continue
-        count, values = found
-        evidence.append(_ev(facts, call.line))
-        if values is not None and sorted(set(values)) == want:
-            draws += count
-        else:
-            wrong.append(call.line)
-    details = {"file": rel, "draws": draws, "other_random_calls": wrong, "expected": want}
-    if draws >= 2 and not wrong:
+    draws, wrong, unresolved, lines = _classify_draws(facts, want)
+    evidence = [_ev(facts, line) for line in lines]
+    details = {"file": rel, "draws": draws, "other_random_calls": wrong, "unresolved_random_calls": unresolved,
+               "expected": want}
+    if draws >= 2 and not wrong and not unresolved:
         return Outcome("pass", f"{draws} random draws from {set(want)} (x and y).", evidence, details)
-    if draws >= 1:
-        return Outcome("warn", f"{draws} draw(s) from {set(want)}; x/y independence or extra "
-                               f"random calls need a look.", evidence, details)
+    if draws >= 1 or unresolved:
+        what = f"{len(unresolved)} random call(s) with values not statically known" if unresolved else \
+            f"{draws} draw(s) from {set(want)}; x/y independence or extra random calls"
+        return Outcome("warn", f"{what} need a look.", evidence, details)
     if wrong:
         return Outcome("fail", f"Random values found but not from {set(want)}.", evidence, details)
     return Outcome("fail", "No random value generation found.", [ev(rel)], details)
@@ -405,15 +496,19 @@ def position_update(sub: Submission, params: dict[str, Any]) -> Outcome:
 @register("ros.uses_msg")
 @guarded
 def uses_msg(sub: Submission, params: dict[str, Any]) -> Outcome:
-    """A message type is imported and instantiated."""
+    """A message type is imported and instantiated (star imports of known packages are resolved)."""
     rel, facts = _load(sub, params)
     want = normalise_msg_type(params["msg_type"])
     local = [name for name, full in facts.imports.items() if normalise_msg_type(full) == want]
     built = [c for c in facts.calls if normalise_msg_type(_resolved_call(facts, c.name)) == want]
-    details = {"file": rel, "imported_as": local}
+    opaque = [m for m in facts.star_imports if package_of(m) not in KNOWN_MSGS]
+    details = {"file": rel, "imported_as": local, "star_imports": facts.star_imports}
     if built:
         return Outcome("pass", f"{want} instantiated at {rel}:{built[0].line}.",
                        [_ev(facts, c.line) for c in built[:2]], details)
     if local:
         return Outcome("warn", f"{want} imported but never instantiated.", [ev(rel)], details)
+    if opaque:
+        return Outcome("warn", f"{want} not found, but `from {opaque[0]} import *` may provide it.", [ev(rel)],
+                       details)
     return Outcome("fail", f"{want} is not used in {rel}.", [ev(rel)], details)
