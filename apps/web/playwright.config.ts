@@ -13,6 +13,8 @@ process.env.E2E_SECRET_KEY ??= randomBytes(32).toString("base64");
 
 export default defineConfig({
   testDir: "./e2e",
+  // Mockup captures are opt-in: SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts
+  testIgnore: process.env.SCREENSHOTS ? [] : ["**/screenshots.spec.ts"],
   fullyParallel: false,
   workers: 1,
   forbidOnly: !!process.env.CI,

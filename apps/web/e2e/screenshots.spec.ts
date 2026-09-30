@@ -1,8 +1,7 @@
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
-/** Mockup captures for PR review. Opt-in: SCREENSHOTS=1 npm run test:e2e -- screenshots */
-test.skip(!process.env.SCREENSHOTS, "set SCREENSHOTS=1 to capture docs/mockups/*.png");
+/** Mockup captures for PR review (opt-in, see playwright.config.ts): docs/mockups/<screen>-<width>-<scheme>.png */
 
 const OUT = path.resolve(__dirname, "../../../docs/mockups");
 
