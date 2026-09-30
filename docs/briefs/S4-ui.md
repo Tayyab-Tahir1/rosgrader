@@ -1,6 +1,8 @@
 # S4 brief — worker `rosgrader-s4-ui` (Sonnet high, routine + design) — the real UI on real data paths
 
-> DRAFT — finalised by the supervisor after the user approves the S1 mockup (screens/feedback may change).
+> Mockup **approved by the user on 2026-09-30** without changes — build the real screens in that exact visual
+> language. Supervisor note carried over: the queue shows auto-check results only for students that were opened
+> (analysed); never-opened rows show "Runs when you open" (PLAN §3 "Autonomy trigger").
 
 **Goal (one line):** turn the approved S1 mockups into the working app: grader queue, review workspace wired to
 the checker report and rubric, admin overview/allocation/graders/students/users & invites/tasks config/import-

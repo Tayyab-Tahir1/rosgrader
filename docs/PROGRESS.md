@@ -29,7 +29,7 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   Security review (Opus): 0 CRITICAL/HIGH; MEDIUM: invites survive creator demotion; grader code not unique.
   LOW: bind to moodleUserId; dev-login second kill switch; absolute session cap + CSP.
 - **Merge gate**: fresh-clone build + full DoD green; all S1-fixes items tested.
-- **Open**: user approval of mockups (screenshots in PR #2).
+- **Open**: none on design — user **approved the mockups** 2026-09-30 (no changes requested).
 
 ## 2026-09-30 — S3 Checker (PR #1) — fix round 1
 - **Owner**: cloud worker `rosgrader-s3-checker` (Opus); supervisor local.
