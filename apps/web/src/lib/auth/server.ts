@@ -4,13 +4,13 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { getDb } from "@/lib/db/db";
 import type { User } from "@/lib/db/schema";
-import { SESSION_COOKIE, secureCookies, sessionCookieOptions } from "./cookie";
+import { secureCookies, sessionCookieName, sessionCookieOptions } from "./cookie";
 import { createSession, destroySession, lookupSession } from "./session";
 import type { Actor } from "./types";
 
 /** The signed-in user for this request, or null. Memoised per request. */
 export const getCurrentUser = cache(async (): Promise<User | null> => {
-  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const token = (await cookies()).get(sessionCookieName())?.value;
   if (!token) return null;
   return lookupSession(getDb(), token)?.user ?? null;
 });
@@ -41,14 +41,14 @@ export function homeFor(user: Pick<User, "role">): string {
 export async function startSession(userId: number): Promise<void> {
   const userAgent = (await headers()).get("user-agent");
   const { token, expiresAt } = createSession(getDb(), userId, { userAgent });
-  (await cookies()).set(SESSION_COOKIE, token, sessionCookieOptions(expiresAt, secureCookies()));
+  (await cookies()).set(sessionCookieName(), token, sessionCookieOptions(expiresAt, secureCookies()));
 }
 
 /** Server Functions only: destroy the current session and clear the cookie. */
 export async function endSession(): Promise<void> {
   const store = await cookies();
-  const token = store.get(SESSION_COOKIE)?.value;
+  const token = store.get(sessionCookieName())?.value;
   if (token) destroySession(getDb(), token);
-  store.delete(SESSION_COOKIE);
+  store.delete(sessionCookieName());
 }
 

@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE, SESSION_TTL_MS, secureCookies, sessionCookieOptions } from "@/lib/auth/cookie";
+import { SESSION_TTL_MS, secureCookies, sessionCookieName, sessionCookieOptions } from "@/lib/auth/cookie";
 
 const PUBLIC_PREFIXES = ["/login", "/invite/", "/not-invited", "/about", "/mockup", "/logout"];
 
@@ -12,7 +12,7 @@ function isPublic(pathname: string): boolean {
  * Real authorization happens in pages, actions and route handlers (requireUser/requireAdmin).
  */
 export function proxy(request: NextRequest) {
-  const token = request.cookies.get(SESSION_COOKIE)?.value;
+  const token = request.cookies.get(sessionCookieName())?.value;
   const { pathname, search } = request.nextUrl;
   if (!token && !isPublic(pathname) && pathname !== "/") {
     const url = new URL("/login", request.url);
@@ -23,7 +23,7 @@ export function proxy(request: NextRequest) {
   // Only on plain navigations: login/logout server actions (POST) set or clear the cookie themselves.
   if (token && request.method === "GET") {
     const expires = new Date(Date.now() + SESSION_TTL_MS);
-    response.cookies.set(SESSION_COOKIE, token, sessionCookieOptions(expires, secureCookies()));
+    response.cookies.set(sessionCookieName(), token, sessionCookieOptions(expires, secureCookies()));
   }
   return response;
 }

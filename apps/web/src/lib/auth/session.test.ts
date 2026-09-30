@@ -1,12 +1,14 @@
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { sessions, users } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import {
   SESSION_COOKIE,
+  SESSION_MAX_AGE_MS,
   SESSION_TTL_MS,
+  sessionCookieName,
   createSession,
   destroySession,
   lookupSession,
@@ -73,5 +75,33 @@ describe("sessions", () => {
     expect(SESSION_COOKIE).toBe("rg_session");
     expect(dev).toMatchObject({ httpOnly: true, sameSite: "lax", path: "/", secure: false, expires });
     expect(sessionCookieOptions(expires, true).secure).toBe(true);
+  });
+
+  it("caps a session at 7 days after creation, however active it is", () => {
+    const u = insertUser(db, "grader");
+    const t0 = new Date("2026-10-01T08:00:00Z");
+    const { token } = createSession(db, u.id, { now: t0 });
+    let t = t0.getTime();
+    while (t + 6 * 3600_000 < t0.getTime() + SESSION_MAX_AGE_MS) {
+      t += 6 * 3600_000;
+      const found = lookupSession(db, token, new Date(t));
+      expect(found).not.toBeNull();
+      expect(found!.expiresAt.getTime()).toBeLessThanOrEqual(t0.getTime() + SESSION_MAX_AGE_MS);
+    }
+    expect(lookupSession(db, token, new Date(t0.getTime() + SESSION_MAX_AGE_MS))).toBeNull();
+    expect(SESSION_MAX_AGE_MS).toBe(7 * 24 * 3600_000);
+  });
+});
+
+describe("session cookie name", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("uses the __Host- prefix in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(sessionCookieName()).toBe("__Host-rg_session");
+    vi.stubEnv("NODE_ENV", "development");
+    expect(sessionCookieName()).toBe(SESSION_COOKIE);
   });
 });

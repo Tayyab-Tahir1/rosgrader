@@ -3,9 +3,9 @@ import { randomToken, sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { sessions, type User, users } from "@/lib/db/schema";
 
-import { SESSION_TTL_MS } from "./cookie";
+import { SESSION_MAX_AGE_MS, SESSION_TTL_MS } from "./cookie";
 
-export { SESSION_COOKIE, SESSION_TTL_MS, sessionCookieOptions } from "./cookie";
+export { SESSION_COOKIE, SESSION_MAX_AGE_MS, SESSION_TTL_MS, sessionCookieName, sessionCookieOptions } from "./cookie";
 
 /** Skip the sliding-expiry write when the session was refreshed less than a minute ago. */
 const SLIDE_THRESHOLD_MS = 60 * 1000;
@@ -41,12 +41,13 @@ export function lookupSession(db: Db, token: string, now: Date = new Date()): Ac
     .where(eq(sessions.id, id))
     .get();
   if (!row) return null;
-  if (row.session.expiresAt.getTime() <= now.getTime()) {
+  const hardLimit = row.session.createdAt.getTime() + SESSION_MAX_AGE_MS;
+  if (row.session.expiresAt.getTime() <= now.getTime() || hardLimit <= now.getTime()) {
     db.delete(sessions).where(eq(sessions.id, id)).run();
     return null;
   }
   if (!row.user.active) return null;
-  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+  const expiresAt = new Date(Math.min(now.getTime() + SESSION_TTL_MS, hardLimit));
   if (expiresAt.getTime() - row.session.expiresAt.getTime() >= SLIDE_THRESHOLD_MS) {
     db.update(sessions).set({ expiresAt }).where(eq(sessions.id, id)).run();
     return { user: row.user, expiresAt };

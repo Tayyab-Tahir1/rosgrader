@@ -1,9 +1,9 @@
 import { NextRequest } from "next/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { proxy } from "./proxy";
 
-function request(path: string, method = "GET", cookie?: string) {
-  const headers = new Headers(cookie ? { cookie: `rg_session=${cookie}` } : {});
+function request(path: string, method = "GET", cookie?: string, name = "rg_session") {
+  const headers = new Headers(cookie ? { cookie: `${name}=${cookie}` } : {});
   return new NextRequest(new URL(path, "http://localhost:3000"), { method, headers });
 }
 
@@ -30,5 +30,18 @@ describe("proxy", () => {
   it("never touches the cookie on POSTs, so server actions own login/logout cookies", () => {
     expect(proxy(request("/login", "POST", "old")).headers.get("set-cookie")).toBeNull();
     expect(proxy(request("/admin/users", "POST", "tok")).headers.get("set-cookie")).toBeNull();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("uses the Secure __Host- cookie in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(proxy(request("/queue", "GET", "tok")).headers.get("location")).toMatch(/\/login/);
+    const setCookie = proxy(request("/queue", "GET", "tok", "__Host-rg_session")).headers.get("set-cookie") ?? "";
+    expect(setCookie).toMatch(/^__Host-rg_session=tok/);
+    expect(setCookie).toMatch(/Secure/i);
+    expect(setCookie).toMatch(/Path=\//);
   });
 });
