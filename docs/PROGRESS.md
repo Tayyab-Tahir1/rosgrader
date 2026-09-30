@@ -55,3 +55,13 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   `row_key_norm`; `/analyse` 180 s wall-clock, returns schema-valid `status:error` on timeout/crash.
 - **Open**: sandbox on newpc needs AppArmor userns allowance for bwrap (S7, sudo, user-approved); Task 3.2
   expected masses unknown (needs_human); similarity threshold calibration on real data (S6).
+
+## 2026-09-30 — S1 Foundation — ACCEPTED, merged `bd25e9a` (PR #2)
+- **Evidence (supervisor, fresh clone of `027d280`)**: lint ✓ · `npm run typecheck` ✓ · 18 files / **115 tests** ✓ ·
+  build ✓ · **22 e2e** ✓ (incl. nonce CSP + security headers). Worker CI on Node 20.20 green. Spot-checked tests
+  for `identity_mismatch`, owner-change invite revocation, `code_locked`, localhost-only dev login.
+- **Supervisor fix**: vendored skills' `data/` folders had been excluded by the old `.gitignore` → committed
+  `8a6ce78` (cloud sessions now get the ui-ux-pro-max databases).
+- **New user decisions (2026-09-30)**: multi-course support (→ S2) and admin governance by vote (→ S6); PLAN §3.
+- **Next**: S2 `rosgrader-s2-integrations` (cloud, Sonnet) ∥ S6 `rosgrader-s6-relay` (cloud, Opus); then the
+  local live Uni-ID test by the supervisor with the user.
