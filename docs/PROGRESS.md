@@ -46,3 +46,12 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **Environment facts for S7**: newpc lacks `python3.12-venv` (no ensurepip) → use
   `python3 -m venv --without-pip --system-site-packages` + `python -m pip`, or ask user to `apt install
   python3.12-venv`; bwrap needs an AppArmor profile (`/etc/apparmor.d/bwrap`, userns allow) — sudo, user-approved.
+
+## 2026-09-30 — S3 Checker — ACCEPTED, merged `cd8a695` (PR #1)
+- **Evidence (supervisor, newpc Python 3.12.3)**: fix round 1 → py_compile ✓ · pytest **269 passed / 1 skipped**
+  (ros: AppArmor) · `param-topic` → 7 rows to human, no confident "No" ✓ · `wheel-axis-on-joint` → coaxial row
+  fails ✓. All 9 review items + Q2/Q3 covered by named regression tests (PR #1 "Fix round 1" table).
+- **Contract for consumers**: `services/checker/report.schema.json` `schema_version "1"`; match rubric rows on
+  `row_key_norm`; `/analyse` 180 s wall-clock, returns schema-valid `status:error` on timeout/crash.
+- **Open**: sandbox on newpc needs AppArmor userns allowance for bwrap (S7, sudo, user-approved); Task 3.2
+  expected masses unknown (needs_human); similarity threshold calibration on real data (S6).
