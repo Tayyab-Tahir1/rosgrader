@@ -1,5 +1,8 @@
 # S4 brief — worker `rosgrader-s4-ui` (Sonnet high, routine + design) — the real UI on real data paths
 
+> **S8 builds the shared `GradingSheet` component** (`src/components/rubric/**`) and the Rubric v2 model — embed and
+> wire it; do not build a second sheet component.
+>
 > Mockup **approved by the user on 2026-09-30** without changes — build the real screens in that exact visual
 > language. Supervisor note carried over: the queue shows auto-check results only for students that were opened
 > (analysed); never-opened rows show "Runs when you open" (PLAN §3 "Autonomy trigger").
