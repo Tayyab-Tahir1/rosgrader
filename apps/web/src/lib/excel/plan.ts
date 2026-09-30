@@ -221,18 +221,21 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
         }
       }
 
-      const done = row.done === true;
+      // Blank Done = "no opinion" (the real workbook writes `x` when done and leaves the rest empty), so it can
+      // never flip a stored true; only an explicit value is compared and written.
       const comments = row.comments === "" ? null : row.comments;
-      if (done || comments !== null || row.done === false) {
+      if (row.done !== null || comments !== null) {
         const cur = db
           .select()
           .from(gradingMarks)
           .where(and(eq(gradingMarks.taskId, task.id), eq(gradingMarks.studentId, student.id)))
           .get();
+        const done = row.done ?? cur?.done ?? false;
+        const same = cur ? cur.done === done && (comments === null || cur.comments === comments) : !done && comments === null;
         let action: ImportPlan["markChanges"][number]["action"];
-        if (!cur) action = done || comments !== null ? "add" : "unchanged";
-        else if (cur.source === "manual") action = cur.done === done && (comments === null || cur.comments === comments) ? "unchanged" : "kept_manual";
-        else action = cur.done === done && (comments === null || cur.comments === comments) ? "unchanged" : "update";
+        if (same) action = "unchanged";
+        else if (!cur) action = "add";
+        else action = cur.source === "manual" ? "kept_manual" : "update";
         plan.markChanges.push({ task: task.slug, taskId: task.id, student: ref, action, done, comments });
       }
     });

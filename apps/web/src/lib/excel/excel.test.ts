@@ -97,9 +97,13 @@ describe("exportGradingWorkbook", () => {
     warnings: [],
   };
 
+  // Done is written as `x` / blank like the real workbook, so "not done" comes back as blank (no opinion).
+  const blankDone = (tasksIn: GradingWorkbook["tasks"]) =>
+    tasksIn.map((t) => ({ ...t, rows: t.rows.map((r) => ({ ...r, done: r.done ? true : null })) }));
+
   it("round-trips: export → import gives back the same data", async () => {
     const back = await importGradingWorkbook(await exportGradingWorkbook(model));
-    expect(back.tasks).toEqual(model.tasks);
+    expect(back.tasks).toEqual(blankDone(model.tasks));
     expect(back.overview).toEqual(model.overview);
   });
 
@@ -252,7 +256,13 @@ describe("import into a course (dry run → apply)", () => {
 
     const buf = await exportCourseWorkbook(db, admin, courseId);
     const back = await importGradingWorkbook(buf);
-    expect(back.tasks).toEqual(model.tasks.map((t) => ({ ...t, sheetName: t.slug.replace("task-", "Task") })));
+    expect(back.tasks).toEqual(
+      model.tasks.map((t) => ({
+        ...t,
+        sheetName: t.slug.replace("task-", "Task"),
+        rows: t.rows.map((r) => ({ ...r, done: r.done ? true : null })),
+      })),
+    );
     expect(back.overview).toEqual(model.overview);
     expect(() => buildExportModel(db, { id: insertUser(db, "grader").id, role: "admin" }, courseId)).toThrow(AccessDeniedError);
     expect(db.select().from(submissions).all().length).toBeGreaterThan(0);

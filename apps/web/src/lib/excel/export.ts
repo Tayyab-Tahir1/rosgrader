@@ -10,6 +10,8 @@ const GREEN = { fill: "FFC6EFCE", font: "FF006100" };
 const RED = { fill: "FFFFC7CE", font: "FF9C0006" };
 
 const yesNo = (v: boolean | null) => (v === null ? "" : v ? "Yes" : "No");
+/** The real workbook marks Done with `x` and leaves it blank otherwise. */
+const doneMark = (v: boolean | null) => (v ? "x" : "");
 
 function paintYesNo(cell: ExcelJS.Cell, value: boolean | null): void {
   if (value === null) return;
@@ -48,7 +50,7 @@ export async function exportGradingWorkbook(model: GradingWorkbook): Promise<Buf
         r.packageNumber,
         yesNo(r.submitted),
         r.grader,
-        yesNo(r.done),
+        doneMark(r.done),
         r.comments,
       ]);
       paintYesNo(row.getCell(4), r.submitted);
