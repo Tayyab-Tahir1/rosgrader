@@ -51,6 +51,16 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
    ("27 auto kept · 3 edited · 2 answered manually"). Store both the auto answer and the final answer per row in
    the grade record (analysis run id + overrides), so admins can later measure checker accuracy
    (`/admin/overview` → per-task "auto agreement %").
+2d. **Rotation warning up front, on the list** (user request 2026-09-30): the grader must see it *before*
+   opening a student.
+   - Queue row: an amber **"You graded in Task 2, 3.1"** chip (all earlier tasks of this course where this
+     grader graded the student) with tooltip; a summary above the table ("3 of your 10 students were graded by
+     you before"); a filter/toggle "Hide / show students I graded before"; sort puts them last by default.
+   - Row actions right in the queue (no need to open the student): **"Ask admin to reassign"** (creates a swap
+     request visible on the admin allocation board, audited) and **"Release to pool"** (only if not started).
+   - Opening such a student asks for confirmation **before** the review workspace loads and **before** any
+     analysis runs (no wasted checker run if the grader backs out); confirming records `overrideConfirmed`.
+   - Admin allocation board shows the same chip on every student×grader cell and lists pending swap requests.
 3. **Allocation** `src/lib/allocation/` (pure, tested) + `/admin/tasks/[task]/allocation`: auto-assign
    (balance + minimise repeat pairs using prior grades/allocations), manual reassign with rotation warning,
    "unassigned" pool.
