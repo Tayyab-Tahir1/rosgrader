@@ -137,3 +137,30 @@ export async function ensureAnalysis(
     return fail(error instanceof Error ? error.message : "The analysis failed");
   }
 }
+
+/** The student's current submission files if they are completely cached (the review opened them before). */
+export async function cachedSubmission(
+  db: Reader,
+  dataDir: string,
+  taskId: number,
+  studentId: number,
+): Promise<{ version: string; files: { name: string; path: string }[] } | null> {
+  const row = db
+    .select({ sub: submissions, moodleUserId: students.moodleUserId })
+    .from(submissions)
+    .innerJoin(students, eq(students.id, submissions.studentId))
+    .where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId)))
+    .get();
+  const files = row?.sub.files ?? [];
+  if (!row || row.moodleUserId === null || files.length === 0) return null;
+  const version = row.sub.versionHash ?? versionHashOf(files, row.sub.timemodified);
+  const dir = submissionDir(dataDir, taskId, row.moodleUserId, version);
+  const names = uniqueSafeNames(files.map((f) => f.name));
+  const out: { name: string; path: string }[] = [];
+  for (const [i, f] of files.entries()) {
+    const p = path.join(dir, names[i]);
+    if ((await stat(p).catch(() => null))?.size !== f.size) return null;
+    out.push({ name: names[i], path: p });
+  }
+  return { version, files: out };
+}

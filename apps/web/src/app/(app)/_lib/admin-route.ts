@@ -2,6 +2,7 @@ import "server-only";
 import { isSameOrigin } from "@/lib/auth/origin";
 import { baseUrl } from "@/lib/auth/invites";
 import { getCurrentUser } from "@/lib/auth/server";
+import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { User } from "@/lib/db/schema";
 
 const noStore = { "cache-control": "no-store" };
@@ -15,4 +16,21 @@ export async function adminFromRequest(request: Request): Promise<{ admin: User 
   if (!user || !user.active) return { response: Response.json({ error: "Sign in first" }, { status: 401, headers: noStore }) };
   if (user.role !== "admin") return { response: Response.json({ error: "Admins only" }, { status: 403, headers: noStore }) };
   return { admin: user };
+}
+
+/** Route handlers for any signed-in, active user (per-student access is checked by the caller). */
+export async function userFromRequest(): Promise<{ user: User } | { response: Response }> {
+  const user = await getCurrentUser();
+  if (!user || !user.active) return { response: Response.json({ error: "Sign in first" }, { status: 401, headers: noStore }) };
+  return { user };
+}
+
+/** Map lib errors to JSON responses (403 for access, 404 for missing, 400 otherwise). */
+export function errorResponse(error: unknown): Response {
+  if (error instanceof AccessDeniedError) return Response.json({ error: error.message }, { status: 403, headers: noStore });
+  if (error instanceof DomainError) {
+    const status = /not_found|not_cached|not_analysed/.test(error.code) ? 404 : error.code.endsWith("too_large") ? 413 : 400;
+    return Response.json({ error: error.message }, { status, headers: noStore });
+  }
+  throw error;
 }

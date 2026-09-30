@@ -96,3 +96,10 @@ export function confirmRotation(db: Db, actor: Actor, taskId: number, studentId:
     audit(tx, { actorId: user.id, action: "allocation.rotation_confirmed", target: `task:${taskId}/student:${studentId}` }, now);
   });
 }
+
+/** First time the holder opens the review workspace (grading time starts; the queue shows "in progress"). */
+export function markOpened(db: Db, actor: Actor, taskId: number, studentId: number, now = new Date()): void {
+  const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
+  if (!alloc || alloc.graderId !== actor.id || alloc.openedAt || isArchived(db, taskId)) return;
+  db.update(allocations).set({ openedAt: now }).where(and(eq(allocations.id, alloc.id), isNull(allocations.openedAt))).run();
+}

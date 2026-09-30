@@ -1,0 +1,80 @@
+import "server-only";
+import { inArray } from "drizzle-orm";
+import { entryFor, type WsAnalysis, type WsEntry } from "@/components/workspace/types";
+import { similarityHits, similarityLevel } from "@/lib/checker-client/report";
+import type { Db } from "@/lib/db/db";
+import { students } from "@/lib/db/schema";
+import type { AnalysisState } from "@/lib/grades/analysis";
+import type { TreeEntry } from "@/lib/grades/submission-view";
+
+/** Report → serializable workspace model (names for similarity peers; the student never matches themself). */
+export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, studentId: number, thresholds: { flag: number; strong: number }, finishedAt: Date | null): WsAnalysis {
+  if (state.state !== "done") {
+    return {
+      state: state.state === "failed" && state.runId === null ? "not_run" : state.state,
+      message: state.state === "failed" ? state.message : undefined,
+      checks: [],
+      build: null,
+      similarity: [],
+      flags: [],
+      packageName: null,
+      detectedCode: null,
+      finishedAt: null,
+    };
+  }
+  const r = state.report;
+  const hits = similarityHits(r).filter((h) => h.studentId !== studentId);
+  const people = new Map(
+    hits.length
+      ? db
+          .select({ id: students.id, name: students.fullName, code: students.code })
+          .from(students)
+          .where(
+            inArray(
+              students.id,
+              hits.map((h) => h.studentId),
+            ),
+          )
+          .all()
+          .map((s) => [s.id, s])
+      : [],
+  );
+  return {
+    state: r.status === "error" ? "failed" : "done",
+    message: r.status === "error" ? `The checker could not analyse this submission (${r.reason || "error"})` : undefined,
+    checks: r.checks.map((c) => ({
+      id: c.id,
+      title: c.title || c.id,
+      status: c.status,
+      summary: c.summary,
+      optional: c.details?.optional === true,
+      evidence: c.evidence.map((e) => ({ path: e.path, line: e.line ?? null, excerpt: e.excerpt ?? null })),
+    })),
+    build: r.build ? { status: r.build.status, reason: r.build.reason, log: r.build.log_tail, seconds: r.build.duration_s } : null,
+    similarity: hits.map((h) => ({
+      studentId: h.studentId,
+      name: people.get(h.studentId)?.name ?? `Student #${h.studentId}`,
+      code: people.get(h.studentId)?.code ?? null,
+      score: h.score,
+      level: similarityLevel(h.score, thresholds),
+      sharedFiles: h.sharedFiles,
+    })),
+    flags: r.submission?.flags ?? [],
+    packageName: r.submission?.package_name ?? null,
+    detectedCode: r.submission?.detected_student_code ?? null,
+    finishedAt: finishedAt?.toISOString() ?? null,
+  };
+}
+
+/** Tree entries with fail / warn dots where checks point. */
+export function flaggedEntries(tree: TreeEntry[], analysis: WsAnalysis): WsEntry[] {
+  const entries: WsEntry[] = tree.map((t) => ({ path: t.path, size: t.size, kind: t.kind }));
+  for (const c of analysis.checks) {
+    if (c.status !== "fail" && c.status !== "warn") continue;
+    for (const e of c.evidence) {
+      const hit = entryFor(entries, e.path);
+      if (hit && hit.flag !== "fail") hit.flag = c.status === "fail" ? "fail" : "warn";
+    }
+  }
+  return entries;
+}

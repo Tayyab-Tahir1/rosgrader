@@ -1,10 +1,13 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
+import { assertStudentAccess } from "@/lib/allocation/access";
 import { assertAdmin } from "@/lib/auth/authorize";
-import type { Actor } from "@/lib/auth/types";
+import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { parseReport, similarityHits, similarityLevel, type SimilarityLevel } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
 import { allocations, analysisRuns, grades, students, submissions, users } from "@/lib/db/schema";
+import { cachedSubmission, currentAnalysis } from "./analysis";
 import { taskSettingsOf } from "./settings";
+import { listSubmission, readSubmissionEntry } from "./submission-view";
 
 type Reader = Pick<Db, "select">;
 
@@ -76,4 +79,34 @@ export function similarityPairs(db: Reader, actor: Actor, taskId: number): { pai
     }
   }
   return { pairs: [...best.values()].sort((p, q) => q.score - p.score), analysed, thresholds };
+}
+
+/**
+ * A shared file of a flagged peer, for the review's side-by-side view. Only reachable when the viewer may open
+ * `studentId` and that student's current analysis lists the peer at or above the flag threshold with this file
+ * among the shared ones — graders never browse other students' submissions freely.
+ */
+export async function peerSharedFile(
+  db: Reader,
+  dataDir: string,
+  actor: Actor,
+  taskId: number,
+  studentId: number,
+  peerStudentId: number,
+  fileName: string,
+): Promise<{ entryPath: string; text: string; peer: { name: string; code: string | null } }> {
+  assertStudentAccess(db, actor, taskId, studentId);
+  const current = currentAnalysis(db, taskId, studentId);
+  if (current.state !== "done") throw new DomainError("not_analysed", "Open the student first");
+  const flag = taskSettingsOf(db, taskId).similarity.flag;
+  const hit = similarityHits(current.report).find((h) => h.studentId === peerStudentId && h.score >= flag);
+  if (!hit || !hit.sharedFiles.includes(fileName)) throw new AccessDeniedError("That file is not part of a flagged similarity");
+  const peerFiles = await cachedSubmission(db, dataDir, taskId, peerStudentId);
+  if (!peerFiles) throw new DomainError("peer_not_cached", "The other submission is no longer cached");
+  const tree = await listSubmission(peerFiles);
+  const entry = tree.find((e) => e.kind === "text" && (e.path === fileName || e.path.endsWith(`/${fileName}`)));
+  if (!entry) throw new DomainError("entry_not_found", "The shared file was not found in the other submission");
+  const { bytes } = await readSubmissionEntry(peerFiles, entry.path);
+  const person = db.select({ name: students.fullName, code: students.code }).from(students).where(eq(students.id, peerStudentId)).get();
+  return { entryPath: entry.path, text: new TextDecoder().decode(bytes), peer: { name: person?.name ?? `Student #${peerStudentId}`, code: person?.code ?? null } };
 }
