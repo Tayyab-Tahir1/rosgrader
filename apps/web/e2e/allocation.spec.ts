@@ -1,6 +1,7 @@
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { seedCourse } from "./support/seed";
+import { closeContexts, newContext } from "./support/contexts";
 
 /** Admin allocation on a synthetic course: Distribute with preview, drops → pool → rebalance, reassign with rotation confirm. */
 test.describe.configure({ mode: "serial" });
@@ -10,8 +11,10 @@ test.beforeAll(() => {
   demo = seedCourse();
 });
 
+test.afterEach(closeContexts);
+
 async function signIn(browser: Browser, email: string): Promise<Page> {
-  const page = await (await browser.newContext()).newPage();
+  const page = await (await newContext(browser)).newPage();
   await page.goto("/login");
   await page.getByLabel("Or type any email").fill(email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();

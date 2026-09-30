@@ -3,6 +3,7 @@ import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { TASK_COLUMNS } from "@/lib/excel/types";
 import { seedCourse } from "./support/seed";
+import { closeContexts, newContext } from "./support/contexts";
 
 /** Admin screens on a synthetic course: overview, graders, timeline, tasks config, import/export, similarity, audit. */
 test.describe.configure({ mode: "serial" });
@@ -12,8 +13,10 @@ test.beforeAll(() => {
   demo = seedCourse();
 });
 
+test.afterEach(closeContexts);
+
 async function signIn(browser: Browser, email: string): Promise<Page> {
-  const page = await (await browser.newContext({ acceptDownloads: true })).newPage();
+  const page = await (await newContext(browser, { acceptDownloads: true })).newPage();
   await page.goto("/login");
   await page.getByLabel("Or type any email").fill(email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();

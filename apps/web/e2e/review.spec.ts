@@ -1,6 +1,7 @@
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { prepareReview, seedCourse } from "./support/seed";
+import { closeContexts, newContext } from "./support/contexts";
 
 /**
  * The grading flow on a synthetic course with the fake checker: open → analysis → grading sheet pre-filled from
@@ -14,8 +15,10 @@ test.beforeAll(() => {
   prepareReview(demo);
 });
 
+test.afterEach(closeContexts);
+
 async function signIn(browser: Browser, email: string): Promise<Page> {
-  const page = await (await browser.newContext()).newPage();
+  const page = await (await newContext(browser)).newPage();
   await page.goto("/login");
   await page.getByLabel("Or type any email").fill(email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();

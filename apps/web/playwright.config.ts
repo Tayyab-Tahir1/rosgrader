@@ -27,6 +27,9 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"]],
   timeout: 60_000,
+  // The suite runs against `next dev`, which compiles each route on its first visit: on CI runners a first
+  // client navigation can take longer than Playwright's 5 s default for a single assertion.
+  expect: { timeout: 15_000 },
   use: {
     baseURL: BASE_URL,
     trace: "retain-on-failure",
