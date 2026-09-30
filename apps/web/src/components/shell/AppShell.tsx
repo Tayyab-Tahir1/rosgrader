@@ -42,7 +42,7 @@ export function AppShell(props: AppShellProps) {
         </div>
       </header>
       <div className="flex flex-1 flex-col md:flex-row">
-        <aside className="border-b border-rule bg-bg md:sticky md:top-[var(--bar-h)] md:max-h-[calc(100dvh-var(--bar-h))] md:self-start md:w-[var(--nav-w)] md:shrink-0 md:border-r md:border-b-0">
+        <aside className="border-b border-rule bg-bg md:sticky md:top-[var(--bar-h)] md:max-h-[calc(100dvh-var(--bar-h))] md:self-start md:w-[3.25rem] md:shrink-0 xl:w-[var(--nav-w)] md:border-r md:border-b-0">
           <SideNav items={nav} activeKey={activeKey} label={user.role === "admin" ? "Admin navigation" : "Grader navigation"} />
         </aside>
         <main id="main" className="min-w-0 flex-1">

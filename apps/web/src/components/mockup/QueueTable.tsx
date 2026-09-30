@@ -79,7 +79,7 @@ export function QueueTable({ rows }: { rows: (QueueRow & { href: string })[] }) 
               onClick={() => router.push(hrefs[i])}
             >
               <Td className="font-mono text-xs text-ink-3">{String(i + 1).padStart(2, "0")}</Td>
-              <Td className="font-medium">
+              <Td className="font-medium whitespace-nowrap">
                 <Link href={hrefs[i]} className="outline-none hover:underline focus-visible:underline" onFocus={() => setSelected(i)}>
                   {row.name}
                 </Link>
@@ -103,7 +103,7 @@ export function QueueTable({ rows }: { rows: (QueueRow & { href: string })[] }) 
               </Td>
               <Td>
                 {row.gradedBefore && (
-                  <span className="inline-flex items-center gap-1 text-xs text-warn" title={`You graded this student in ${row.gradedBefore}`}>
+                  <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-warn" title={`You graded this student in ${row.gradedBefore}`}>
                     <History className="size-3.5" aria-hidden /> You, {row.gradedBefore}
                   </span>
                 )}

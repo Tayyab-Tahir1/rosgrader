@@ -24,7 +24,7 @@ export function openDb(file: string): Db {
 }
 
 export function dataDir(): string {
-  return path.resolve(process.env.DATA_DIR || "./.data");
+  return path.resolve(/*turbopackIgnore: true*/ process.env.DATA_DIR || "./.data");
 }
 
 const globalForDb = globalThis as unknown as { rosgraderDb?: Db };

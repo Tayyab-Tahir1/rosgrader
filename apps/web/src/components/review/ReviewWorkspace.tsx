@@ -87,8 +87,8 @@ function WorkspaceHeader({ queueHref }: { queueHref: string }) {
         <Button variant="ghost" size="icon-sm" aria-label="Next student">
           <ChevronRight />
         </Button>
-        <Button variant="outline" size="sm">
-          <Download aria-hidden /> Download original
+        <Button variant="outline" size="sm" aria-label="Download original submission">
+          <Download aria-hidden /> <span className="max-xl:hidden">Download original</span>
         </Button>
         <Button size="sm">
           <Save aria-hidden /> Save grade
@@ -120,7 +120,7 @@ export function ReviewWorkspace({ queueHref, confirmRotation }: { queueHref: str
   return (
     <div className="flex h-[calc(100dvh-var(--bar-h)-2.5rem)] min-h-[36rem] flex-col">
       <WorkspaceHeader queueHref={queueHref} />
-      <div className="grid min-h-0 flex-1 grid-cols-[14rem_minmax(0,1fr)_27rem] max-lg:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_22rem] lg:grid-cols-[12rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[14rem_minmax(0,1fr)_27rem]">
         <aside className="min-h-0 overflow-auto border-r border-rule bg-bg max-lg:hidden" aria-label="Files">
           <p className="px-3 pt-3 pb-1 text-xs font-medium text-ink-3">Submission · v1 · 11 files</p>
           <FileTree root={FILE_TREE} selected={file} onSelect={selectNode} />

@@ -9,6 +9,7 @@ export function AdminOnly() {
     <EmptyState
       icon={ShieldAlert}
       title="Admins only"
+      level={1}
       action={
         <Button asChild variant="outline" size="sm">
           <Link href="/mockup/queue?as=grader">Go to my queue</Link>

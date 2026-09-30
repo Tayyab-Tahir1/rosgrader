@@ -28,7 +28,7 @@ export function CheckMeter({ counts, className, compact = false }: { counts: Che
       </div>
       <span className="font-mono text-xs whitespace-nowrap text-ink-2 tabular-nums" aria-hidden>
         {auto}/{total} auto
-        {!compact && counts.needsHuman > 0 && <span className="text-needs-human"> · {counts.needsHuman} need you</span>}
+        {!compact && counts.needsHuman > 0 && <span className="text-needs-human max-xl:hidden"> · {counts.needsHuman} need you</span>}
       </span>
     </div>
   );
