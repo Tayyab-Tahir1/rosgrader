@@ -6,10 +6,12 @@ import { confirmRotation } from "@/lib/allocation/drops";
 import { makeAllocation, makeAnalysis, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { analysisRuns, auditLog, courses, gradeAdjustments, gradeDrafts, grades, rubricVersions, students, submissions, tasks, users } from "@/lib/db/schema";
+import { allocations, analysisRuns, auditLog, courses, gradeAdjustments, gradeDrafts, grades, rubricVersions, students, submissions, taskRubric, tasks, users } from "@/lib/db/schema";
 import { type Answers, type Rubric, unitsOf } from "@/lib/rubrics/model";
 import { assignToTask, editRubric, getVersionForGrading, publishVersion } from "@/lib/rubrics/repo";
 import { memoryDb, testEnv } from "@/test/helpers";
+import { addAdjustment } from "./adjustments";
+import { loadScores, scoreKey } from "./repo";
 import { updateTaskSettings } from "./settings";
 import { appendGradeToSheet, SENDING_STALE_MS, type SheetsPort, sheetRetryable } from "./sheet-append";
 import { currentGrade, loadGradeDraft, saveGrade, saveGradeDraft } from "./save";
@@ -91,6 +93,38 @@ describe("grade save", () => {
     expect(() => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: { ...base, [grid.key]: { toString: 1 } }, rubricVersionId: w.versionId })).toThrow(/bad_shape/);
     expect(() => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: base, rubricVersionId: w.versionId + 99 })).toThrow(/sheet changed/);
     expect(db.select().from(grades).all()).toEqual([]);
+  });
+
+  it("refuses non-allocated graders, read-only history, duplicate options and tasks without an assigned sheet", () => {
+    const other = { id: w.other.id, role: "grader" as const };
+    const save = (actor: { id: number; role: "grader" | "admin" }, answers: Record<string, unknown> = complete(w.rubric), extra: Partial<Parameters<typeof saveGrade>[2]> = {}) =>
+      saveGrade(db, actor, { taskId: w.taskId, studentId: w.studentId, answers, rubricVersionId: w.versionId, ...extra });
+    // not allocated
+    expect(() => save(other)).toThrow(AccessDeniedError);
+    // duplicates: the same option twice on a one-answer row
+    const grid = unitsOf(w.rubric).find((u) => u.kind === "grid_row")!;
+    expect(() => save(G(), { ...complete(w.rubric), [grid.key]: [grid.options[0].label, grid.options[0].label] })).toThrow(/cannot be saved/);
+    // no sheet assigned (a first grade needs the task's assigned version)
+    const link = db.select().from(taskRubric).get()!;
+    db.delete(taskRubric).run();
+    expect(() => save(G())).toThrow(/No grading sheet/);
+    db.insert(taskRubric).values(link).run();
+    // history: the grader's grade stays readable after the student moves to someone else, but not writable
+    save(G());
+    db.update(allocations).set({ graderId: w.other.id }).where(eq(allocations.studentId, w.studentId)).run();
+    expect(() => save(G(), complete(w.rubric), { confirmResubmit: true })).toThrow(/read-only/);
+    expect(db.select().from(grades).all()).toHaveLength(1);
+  });
+
+  it("the final score = rubric points + adjustments (late penalty included), with the version frozen", () => {
+    updateTaskSettings(db, A(), w.taskId, { latePenalty: { enabled: true, pointsPerDay: 1, cap: null, graceMinutes: 0 } });
+    const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+    addAdjustment(db, A(), w.taskId, w.studentId, 1.5, "bonus: extra feature");
+    const score = loadScores(db, [w.taskId]).get(scoreKey(w.taskId, w.studentId))!;
+    expect(score.rubricScore).toBe(r.points);
+    expect(score.adjustments.map((a) => a.points).sort()).toEqual([-2, 1.5]);
+    expect(score.final).toBe(Math.max(0, r.points - 2 + 1.5));
+    expect(db.select().from(rubricVersions).where(eq(rubricVersions.id, w.versionId)).get()?.status).toBe("frozen");
   });
 
   it("stores what the checker pre-selected next to the final answers, with the analysis run", () => {

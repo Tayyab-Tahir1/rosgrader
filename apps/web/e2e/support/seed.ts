@@ -15,6 +15,13 @@ import { updateTaskSettings } from "@/lib/grades/settings";
 
 let counter = 0;
 
+/** The e2e server's database, for assertions about what a request did (or did not) store. */
+export function e2eDb() {
+  const dir = process.env.E2E_DATA_DIR;
+  if (!dir) throw new Error("E2E_DATA_DIR is not set (run through playwright.config.ts)");
+  return openDb(path.join(dir, "rosgrader.sqlite"));
+}
+
 /**
  * Write a fresh SYNTHETIC demo course into the e2e server's database (same SQLite file, WAL mode). Each call
  * creates a new course with unique Moodle ids, so specs don't depend on each other's data.
@@ -60,7 +67,9 @@ export function prepareReview(demo: DemoCourse): { versionId: number } {
   const db = openDb(path.join(dir, "rosgrader.sqlite"));
   const admin = { id: demo.admin.id, role: "admin" as const };
   const t2 = demo.tasks.t2;
-  db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, t2.id)).run();
+  // grades also go to the task's responses sheet (the in-memory fake sheet in the e2e server, E2E_FAKE_SHEETS=1)
+  db.update(tasks).set({ specId: "task-2", responsesSheetId: "1SyntheticResponsesSheet0123456789" }).where(eq(tasks.id, t2.id)).run();
+  updateTaskSettings(db, admin, t2.id, { appendToSheet: true });
   const versionId = assignFixtureRubric(db, admin, t2.id, "task-2");
   for (const g of [demo.admin, ...demo.graders]) {
     const u = db.select().from(users).where(eq(users.id, g.id)).get()!;

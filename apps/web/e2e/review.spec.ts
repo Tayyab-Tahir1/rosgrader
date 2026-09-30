@@ -1,6 +1,8 @@
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
-import { prepareReview, seedCourse } from "./support/seed";
+import { and, eq } from "drizzle-orm";
+import { gradeDrafts, grades, users } from "@/lib/db/schema";
+import { e2eDb, prepareReview, seedCourse } from "./support/seed";
 import { closeContexts, newContext } from "./support/contexts";
 
 /**
@@ -65,21 +67,45 @@ test("a grader grades a student end-to-end: analysis on open, pre-filled sheet, 
   // file tree + code viewer
   await expect(page.getByRole("tree", { name: "Submission files" })).toContainText("random_walker.py");
 
-  await answerNeedsYou(sheet);
+  // Submit stays disabled until every required row has an answer
   const submit = sheet.getByTestId("sheet-submit");
+  await expect(submit).toBeDisabled();
+  await answerNeedsYou(sheet);
   await expect(submit).toBeEnabled();
   await submit.click();
   const summary = page.getByTestId("submit-summary");
   await expect(summary.getByTestId("summary-counts")).toContainText(/\d+ auto kept · \d+ edited · \d+ answered manually/);
+  const points = ((await summary.getByTestId("summary-points").textContent()) ?? "").trim().split(/\s+/)[0];
   await summary.getByTestId("confirm-submit").click();
   await expect(sheet).toHaveAttribute("data-mode", "view", { timeout: 15_000 });
-  await expect(page.getByTestId("submitted-info")).toContainText("Submitted by Grader Alpha");
+  await expect(page.getByTestId("submitted-info")).toContainText(/Submitted by Grader Alpha · .+ · sheet row \d+/);
 
   await page.goto(`/queue/${demo.tasks.t2.id}`);
   const row = page.locator(`[data-testid=queue-row][data-student="${student.fullName}"]`);
   await expect(row).toContainText("Graded");
   await expect(row).toContainText(/auto/);
+  await expect(row.getByTestId("queue-points")).toHaveText(points);
   expect(errors).toEqual([]);
+});
+
+test("the admin sees the submitted grade on the task's grades page and can adjust it", async ({ browser }) => {
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  const student = demo.students[0];
+  await admin.goto(`/admin/tasks/${demo.tasks.t2.id}/grades`);
+  const row = admin.locator(`[data-testid=score-row][data-student="${student.fullName}"]`);
+  const before = Number(await row.getByTestId("final-score").textContent());
+  expect(before).toBeGreaterThan(0);
+  await expect(row.getByTestId("sheet-state")).toHaveText(/^row \d+$/);
+  await row.getByRole("button", { name: `Adjust points for ${student.fullName}` }).click();
+  const dialog = admin.getByTestId("adjust-dialog");
+  await dialog.getByLabel(/Points/).fill("-1");
+  await dialog.getByLabel("Reason").fill("style: unused imports");
+  await dialog.getByRole("button", { name: "Add adjustment" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(row.getByTestId("final-score")).toHaveText(String(before - 1));
+  // the student name opens the submitted grade read-only
+  await row.getByRole("link", { name: student.fullName }).click();
+  await expect(admin.getByTestId("grading-sheet")).toHaveAttribute("data-mode", "view");
 });
 
 test("the draft is saved on the server and comes back after switching students", async ({ browser }) => {
@@ -135,6 +161,32 @@ test("an identical peer is flagged and the shared file opens side by side", asyn
   await expect(admin.getByTestId("side-by-side")).toContainText("This student");
   await expect(admin.getByTestId("side-by-side").locator("tr.bg-warn-bg\\/70").first()).toBeVisible();
   await page.close();
+});
+
+test("a grader's own server actions refuse another grader's student when posted directly", async ({ browser }) => {
+  const page = await signIn(browser, "grader.bravo@example.test");
+  const alphas = demo.students[1]; // Student 02: Alpha's
+  await page.goto(`/queue/${demo.tasks.t2.id}`);
+  await page.locator("[data-testid=queue-row] a").first().click();
+  if (await page.getByTestId("rotation-interstitial").count()) await page.getByRole("button", { name: "Open anyway" }).click();
+  await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
+  // capture the draft autosave Bravo's page sends for Bravo's own student…
+  const sent = page.waitForRequest((r) => r.method() === "POST" && Boolean(r.headers()["next-action"]));
+  await page.getByTestId("grading-sheet").getByRole("tab", { name: /^All/ }).click();
+  await page.getByTestId("grading-sheet").getByRole("textbox", { name: /Comments to the student/ }).fill("mine");
+  const draft = await sent;
+  const [taskId, , answers] = JSON.parse(draft.postData()!) as [number, number, Record<string, unknown>];
+  // …and replay it with Alpha's student id (bound arguments travel in the body)
+  const replay = await page.request.post(draft.url(), {
+    headers: { "next-action": draft.headers()["next-action"], "content-type": draft.headers()["content-type"], accept: "text/x-component" },
+    data: JSON.stringify([taskId, alphas.id, answers]),
+  });
+  expect(await replay.text()).toContain("This student is not allocated to you");
+  const db = e2eDb();
+  const bravo = db.select().from(users).where(eq(users.email, "grader.bravo@example.test")).get()!;
+  const mine = (t: typeof gradeDrafts | typeof grades) => and(eq(t.taskId, taskId), eq(t.studentId, alphas.id), eq(t.graderId, bravo.id));
+  expect(db.select().from(gradeDrafts).where(mine(gradeDrafts)).all()).toEqual([]);
+  expect(db.select().from(grades).where(mine(grades)).all()).toEqual([]);
 });
 
 test("graders cannot open files or peers of students who are not theirs", async ({ browser }) => {

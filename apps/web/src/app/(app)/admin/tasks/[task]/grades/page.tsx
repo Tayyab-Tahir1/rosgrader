@@ -4,17 +4,20 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AdjustButton, OverrideButton, RecomputeButton, RemoveAdjustmentButton } from "@/components/grades/AdjustmentDialogs";
 import { Table, Td, Th, Tr } from "@/components/data/DataTable";
+import { RetrySheetButton } from "@/components/workspace/RetrySheetButton";
 import { PageHeader } from "@/components/shell/AppShell";
 import { loadTask } from "@/lib/allocation/access";
 import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
-import { allocations, grades, rubricVersions, students, submissions, users } from "@/lib/db/schema";
+import { allocations, type Grade, grades, rubricVersions, students, submissions, users } from "@/lib/db/schema";
 import { getTaskRubricVersionId } from "@/lib/rubrics/repo";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatDelta, formatPoints } from "@/lib/grades/score";
 import { taskSettingsOf } from "@/lib/grades/settings";
+import { sheetRetryable } from "@/lib/grades/sheet-append";
 import { cn } from "@/lib/utils";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
+import { retrySheetAction } from "../../../../review/[task]/[student]/actions";
 import { TaskTabs } from "../TaskTabs";
 import { addAdjustmentAction, clearOverrideAction, recomputeAction, removeAdjustmentAction, setOverrideAction } from "./actions";
 
@@ -41,6 +44,15 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
     ...db.select({ s: allocations.studentId, g: allocations.graderId }).from(allocations).where(eq(allocations.taskId, taskId)).all().map((a) => [a.s, a.g] as const),
     ...db.select({ s: grades.studentId, g: grades.graderId }).from(grades).where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true))).all().map((g) => [g.s, g.g] as const),
   ]);
+  const current = new Map(
+    db
+      .select()
+      .from(grades)
+      .where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true)))
+      .all()
+      .map((g) => [g.studentId, g] as const),
+  );
+  const toSheet = settings.appendToSheet && Boolean(task.responsesSheetId);
   const rows = ids
     .map((sid) => ({ sid, person: people.get(sid), score: scores.get(scoreKey(taskId, sid)) ?? null }))
     .sort((a, b) => (a.person?.name ?? "").localeCompare(b.person?.name ?? "", "en", { numeric: true }));
@@ -93,6 +105,7 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
               <Th>Override</Th>
               <Th className="text-right">Computed</Th>
               <Th className="text-right">Final</Th>
+              {toSheet && <Th>Responses sheet</Th>}
               <Th>
                 <span className="sr-only">Actions</span>
               </Th>
@@ -105,7 +118,14 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
               return (
                 <Tr key={sid} data-testid="score-row" data-student={name}>
                   <Td className="font-medium whitespace-nowrap">
-                    {name} <span className="font-mono text-xs font-normal text-ink-3">{person?.code}</span>
+                    {current.has(sid) ? (
+                      <Link href={`/review/${taskId}/${sid}?view=1`} className="hover:underline">
+                        {name}
+                      </Link>
+                    ) : (
+                      name
+                    )}{" "}
+                    <span className="font-mono text-xs font-normal text-ink-3">{person?.code}</span>
                   </Td>
                   <Td className="text-ink-2">{g ? names.get(g) : "—"}</Td>
                   <Td className="text-right font-mono">{formatPoints(score?.rubricScore)}</Td>
@@ -141,6 +161,11 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
                   <Td className="text-right font-mono font-semibold" data-testid="final-score">
                     {formatPoints(score?.final)}
                   </Td>
+                  {toSheet && (
+                    <Td className="text-xs" data-testid="sheet-state">
+                      <SheetState grade={current.get(sid)} readOnly={readOnly} taskId={taskId} />
+                    </Td>
+                  )}
                   <Td>
                     {!readOnly && (
                       <span className="flex justify-end gap-0.5">
@@ -165,4 +190,22 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
       </div>
     </>
   );
+}
+
+/** Where the current grade's responses-sheet row stands; failed or stuck rows can be sent again. */
+function SheetState({ grade, readOnly, taskId }: { grade: Grade | undefined; readOnly: boolean; taskId: number }) {
+  if (!grade || grade.sheetStatus === "none") return <span className="text-ink-3">—</span>;
+  if (grade.sheetStatus === "appended") return <span className="font-mono text-ink-2">row {grade.sheetRow}</span>;
+  const retry = !readOnly && sheetRetryable(grade) && <RetrySheetButton action={retrySheetAction.bind(null, taskId, grade.studentId, grade.id)} />;
+  if (grade.sheetStatus === "failed") {
+    return (
+      <span className="flex flex-wrap items-center gap-1.5">
+        <span className="max-w-48 truncate text-danger" title={grade.sheetError ?? undefined}>
+          failed{grade.sheetError ? ` · ${grade.sheetError}` : ""}
+        </span>
+        {retry}
+      </span>
+    );
+  }
+  return <span className="flex flex-wrap items-center gap-1.5 text-ink-3">{retry ? "not sent" : "sending…"}{retry}</span>;
 }

@@ -198,7 +198,9 @@ export function QueueTable({
                 <Td>
                   <StatusChip status={chip.status} label={chip.label} />
                 </Td>
-                <Td className="text-right font-mono text-xs">{row.points}</Td>
+                <Td className="text-right font-mono text-xs" data-testid="queue-points">
+                  {row.points}
+                </Td>
                 <Td>
                   <span className="flex items-center justify-end gap-1">
                     {row.canDrop && (
