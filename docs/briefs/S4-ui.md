@@ -11,7 +11,16 @@
 the checker report and rubric, admin overview/allocation/graders/students/users & invites/tasks config/import-
 export/audit screens — all backed by the DB and the S2/S3 modules, tested end-to-end on synthetic fixtures.
 
-**Starts after S8 is merged** — `main` then has S1 (foundation, auth, invites), S2 (Moodle sync, multi-course,
+**Early start (supervisor decision 2026-09-30):** S4 starts while S8 is in its fix round (PR #5). Work in this
+slice order: **(1)** queue + course switcher, **(2)** allocation/Distribute/drops/balancing, **(3)** admin pages
+(overview, graders, students timeline, tasks & courses, import/export, audit, similarity), **(4)** point adjustments
+& late penalty — none of these need S8. **Before slice (5) review workspace + grading sheet + grade save**, run
+`git fetch origin` and check `git log origin/main --oneline | grep "Merge S8"`: when S8 is merged, `git merge
+origin/main` (renumber your own migration after S8's `0006` if you added one) and build slice 5 on S8's
+`GradingSheet`. If S8 is still not merged when you reach slice 5, finish slices 1–4 polish/tests first, then check
+again every ~10 minutes (do not build a substitute sheet component).
+
+**Once S8 is merged** `main` has S1 (foundation, auth, invites), S2 (Moodle sync, multi-course,
 Forms/Sheets, Excel, `eligibility.ts`, `task-slug.ts`), S3 (checker service + report contract), S6 (Uni-ID relay
 login, governance + banner, `app/(app)/admin/users/**`), S8 (Rubric v2, media, rubric builder at
 `app/(app)/admin/rubrics/**`, shared `GradingSheet`, re-score). Read first: `docs/PROGRESS.md` (all entries) →
@@ -39,8 +48,7 @@ MASTER.md` + `TOKENS.md` + `globals.css` → `docs/mockups/*.png` → `/mockup/*
   `apps/web/src/lib/allocation/**`, `apps/web/src/lib/grades/**`, `apps/web/src/lib/db/**` (additive migration only,
   next number after main's latest), `apps/web/e2e/**`, `docs/screens/**`. Changes to
   `src/lib/{auth,moodle,google,excel,rubrics,media}` only if a bug blocks you — describe each in the PR.
-- This is the largest session: commit and push in slices (queue → review/grade save → allocation → admin pages →
-  adjustments), keeping DoD green at each push, so partial progress is never lost.
+- This is the largest session: commit and push in slices (in the order above), keeping DoD green at each push, so partial progress is never lost.
 - Use the vendored skills (`.claude/skills/`): `frontend-design` quality bar + `ui-ux-pro-max` checklist before
   delivery (contrast, focus, keyboard, reduced motion, 1440/1024/768 layouts, no emoji icons). Reuse the S1 tokens
   and components — do not invent a second visual language. Keep `/mockup/*` until the supervisor removes it.
