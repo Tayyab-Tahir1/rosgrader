@@ -6,8 +6,11 @@ import { DEV_IDENTITIES, devLoginEnabled } from "@/lib/auth/dev-provider";
 import { previewInvite } from "@/lib/auth/invites";
 import { safeNext } from "@/lib/auth/redirect";
 import { getCurrentUser, homeFor } from "@/lib/auth/server";
+import { loginMode } from "@/lib/auth/uniid/config";
+import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { getDb } from "@/lib/db/db";
 import { DevLoginForm } from "./DevLoginForm";
+import { RelayLogin } from "./RelayLogin";
 
 export const metadata: Metadata = { title: "Sign in" };
 
@@ -17,8 +20,12 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const next = safeNext(params.next) ?? undefined;
   const user = await getCurrentUser();
   if (user && !invite) redirect(next ?? homeFor(user));
-  const preview = invite ? previewInvite(getDb(), invite) : null;
+  const db = getDb();
+  const preview = invite ? previewInvite(db, invite) : null;
   const devMode = devLoginEnabled();
+  const relay = loginMode() === "relay";
+  const query = new URLSearchParams({ ...(invite ? { invite } : {}), ...(next ? { next } : {}) }).toString();
+  const manualHref = manualLoginEnabled(db) ? `/login/manual${query ? `?${query}` : ""}` : undefined;
   return (
     <AuthFrame>
       {preview?.status === "pending" && (
@@ -26,11 +33,15 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           You&apos;re joining as <strong>{preview.role === "admin" ? "an admin" : "a grader"}</strong>, invited by {preview.invitedByName}. Sign in to accept.
         </p>
       )}
-      <LoginPanel
-        state="credentials"
-        disabled
-        notice="Uni-ID sign-in is not connected on this server yet. Ask an admin if you expected to sign in here."
-      />
+      {relay ? (
+        <RelayLogin invite={invite} next={next} manualHref={manualHref} />
+      ) : (
+        <LoginPanel
+          state="credentials"
+          disabled
+          notice="Uni-ID sign-in is not connected on this server yet. Ask an admin if you expected to sign in here."
+        />
+      )}
       {devMode && <DevLoginForm identities={DEV_IDENTITIES} invite={invite} next={next} />}
     </AuthFrame>
   );

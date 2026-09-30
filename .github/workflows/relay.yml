@@ -1,0 +1,29 @@
+name: relay
+
+on:
+  pull_request:
+    paths: ["services/relay/**", ".github/workflows/relay.yml"]
+  push:
+    branches: [main]
+    paths: ["services/relay/**", ".github/workflows/relay.yml"]
+
+defaults:
+  run:
+    working-directory: services/relay
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.20"
+          cache: npm
+          cache-dependency-path: services/relay/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      # Tests drive Playwright's Chromium through synthetic pages (production uses system Chrome).
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm test

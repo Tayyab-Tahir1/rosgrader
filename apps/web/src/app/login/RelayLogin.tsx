@@ -1,0 +1,177 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { LoginPanel, type LoginState } from "@/components/auth/LoginPanel";
+import { loginErrorMessage } from "@/lib/auth/uniid/messages";
+import type { RelayClientView } from "@/lib/auth/uniid/view";
+
+const POLL_MS = 1000;
+const ACTIVE = new Set<RelayClientView["state"]>(["working", "mfa_number", "push_wait", "totp_required"]);
+
+const PANEL_STATE: Record<RelayClientView["state"], LoginState> = {
+  idle: "credentials",
+  failed: "credentials",
+  done: "working",
+  working: "working",
+  mfa_number: "mfa-number",
+  push_wait: "push-wait",
+  totp_required: "totp",
+};
+
+async function readView(response: Response): Promise<RelayClientView> {
+  try {
+    return (await response.json()) as RelayClientView;
+  } catch {
+    return { state: "failed", code: "relay_unavailable", message: loginErrorMessage("relay_unavailable") };
+  }
+}
+
+function formatLeft(expiresAt: string | undefined, now: number): string | undefined {
+  if (!expiresAt) return undefined;
+  const left = Math.max(0, Math.floor((Date.parse(expiresAt) - now) / 1000));
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+
+/**
+ * Real Uni-ID sign-in: email + password go to /login/relay (never stored in the page), then the page polls the
+ * relay's state and renders number match, push approval or code entry until the session is created.
+ */
+export function RelayLogin({ invite, next, manualHref }: { invite?: string; next?: string; manualHref?: string }) {
+  const [view, setView] = useState<RelayClientView>({ state: "idle" });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [email, setEmail] = useState<string | undefined>(undefined);
+  const [polls, setPolls] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+
+  const apply = useCallback((next: RelayClientView) => {
+    if (next.state === "done") {
+      setView(next);
+      window.location.assign(next.redirect);
+      return;
+    }
+    if (next.state === "failed") {
+      if (next.redirect) {
+        window.location.assign(next.redirect);
+        return;
+      }
+      setError(next.message || loginErrorMessage(next.code, next.retryAfterSec));
+      setView({ state: "idle" });
+      return;
+    }
+    setView(next);
+    setPolls((n) => n + 1);
+  }, []);
+
+  // Resume an attempt already running for this browser (e.g. after a reload).
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/login/relay", { cache: "no-store" })
+      .then(readView)
+      .then((v) => {
+        if (!cancelled && v.state !== "idle") apply(v);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [apply]);
+
+  const active = ACTIVE.has(view.state);
+
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const response = await fetch("/login/relay", { cache: "no-store" }).catch(() => null);
+      const next = response ? await readView(response) : ({ state: "working" } as RelayClientView);
+      if (!cancelled) apply(next);
+    }, POLL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [active, polls, apply]);
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+
+  async function post(path: string, body?: unknown): Promise<Response | null> {
+    return fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    }).catch(() => null);
+  }
+
+  async function start(typedEmail: string, password: string, form: HTMLFormElement) {
+    setBusy(true);
+    setError(null);
+    setEmail(typedEmail);
+    const response = await post("/login/relay", { email: typedEmail, password, invite, next });
+    // The password is not kept anywhere in the page once it has been sent.
+    const field = form.elements.namedItem("password");
+    if (field instanceof HTMLInputElement) field.value = "";
+    setBusy(false);
+    if (!response) return apply({ state: "failed", code: "relay_unavailable", message: loginErrorMessage("relay_unavailable") });
+    apply(await readView(response));
+  }
+
+  async function submitCode(code: string, form: HTMLFormElement) {
+    setBusy(true);
+    setError(null);
+    const response = await post("/login/relay/totp", { code });
+    form.reset();
+    setBusy(false);
+    if (response?.status === 400) return setError("Enter the 6–8 digit code from your authenticator app.");
+    if (response?.status === 202) return apply({ state: "working", expiresAt: "expiresAt" in view ? view.expiresAt : undefined });
+    setPolls((n) => n + 1);
+  }
+
+  async function switchToCode() {
+    setBusy(true);
+    await post("/login/relay/use-code");
+    setBusy(false);
+    apply({ state: "working", expiresAt: "expiresAt" in view ? view.expiresAt : undefined });
+  }
+
+  async function cancel() {
+    setBusy(true);
+    await fetch("/login/relay", { method: "DELETE" }).catch(() => null);
+    setBusy(false);
+    setError(null);
+    setView({ state: "idle" });
+  }
+
+  const expiresAt = "expiresAt" in view ? view.expiresAt : undefined;
+  return (
+    <LoginPanel
+      state={PANEL_STATE[view.state]}
+      number={view.state === "mfa_number" ? view.number : undefined}
+      codeRetry={view.state === "totp_required" && view.retry}
+      error={error}
+      busy={busy}
+      defaultEmail={email}
+      timeLeft={formatLeft(expiresAt, now)}
+      onSubmitCredentials={start}
+      onSubmitCode={submitCode}
+      onCancel={cancel}
+      onUseCode={switchToCode}
+      notice={
+        manualHref && view.state === "idle" ? (
+          <>
+            Trouble signing in with Uni-ID?{" "}
+            <Link href={manualHref} className="font-medium text-accent hover:underline">
+              Sign in with a Moodle token link instead
+            </Link>
+            .
+          </>
+        ) : undefined
+      }
+    />
+  );
+}

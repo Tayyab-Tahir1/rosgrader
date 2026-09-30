@@ -10,6 +10,10 @@ const BASE_URL = `http://localhost:${PORT}`;
 // Computed once in the runner process; workers inherit it through the environment.
 process.env.E2E_DATA_DIR ??= mkdtempSync(path.join(tmpdir(), "rosgrader-e2e-"));
 process.env.E2E_SECRET_KEY ??= randomBytes(32).toString("base64");
+process.env.E2E_RELAY_SECRET ??= randomBytes(24).toString("hex");
+
+/** Synthetic Uni-ID stack (services/relay/scripts/e2e-stack.ts): relay + fake Moodle + fake Microsoft IdP. */
+export const RELAY_STACK = { relay: 3291, moodle: 3292, idp: 3293 } as const;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -27,19 +31,39 @@ export default defineConfig({
     channel: process.env.PW_CHANNEL || undefined,
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], channel: process.env.PW_CHANNEL || undefined } }],
-  webServer: {
-    // Dev server: the dev login stub is impossible under NODE_ENV=production (next start).
-    command: `npx next dev -p ${PORT}`,
-    url: `${BASE_URL}/login`,
-    timeout: 180_000,
-    reuseExistingServer: false,
-    env: {
-      DATA_DIR: process.env.E2E_DATA_DIR,
-      ROSGRADER_SECRET_KEY: process.env.E2E_SECRET_KEY,
-      ROSGRADER_BOOTSTRAP_ADMIN_EMAIL: "admin.bootstrap@example.test",
-      ROSGRADER_DEV_LOGIN: "1",
-      ROSGRADER_BASE_URL: BASE_URL,
-      NEXT_TELEMETRY_DISABLED: "1",
+  webServer: [
+    {
+      // Needs `npm ci` in services/relay. Loopback only, synthetic accounts only.
+      command: "npm --prefix ../../services/relay run e2e-stack",
+      url: `http://127.0.0.1:${RELAY_STACK.relay}/healthz`,
+      timeout: 60_000,
+      reuseExistingServer: false,
+      env: {
+        RELAY_SHARED_SECRET: process.env.E2E_RELAY_SECRET,
+        E2E_RELAY_PORT: String(RELAY_STACK.relay),
+        E2E_MOODLE_PORT: String(RELAY_STACK.moodle),
+        E2E_IDP_PORT: String(RELAY_STACK.idp),
+        RELAY_BROWSER_CHANNEL: process.env.PW_CHANNEL ?? "",
+      },
     },
-  },
+    {
+      // Dev server: the dev login stub is impossible under NODE_ENV=production (next start).
+      command: `npx next dev -p ${PORT}`,
+      url: `${BASE_URL}/login`,
+      timeout: 180_000,
+      reuseExistingServer: false,
+      env: {
+        DATA_DIR: process.env.E2E_DATA_DIR,
+        ROSGRADER_SECRET_KEY: process.env.E2E_SECRET_KEY,
+        ROSGRADER_BOOTSTRAP_ADMIN_EMAIL: "admin.bootstrap@example.test",
+        ROSGRADER_DEV_LOGIN: "1",
+        ROSGRADER_BASE_URL: BASE_URL,
+        ROSGRADER_LOGIN_MODE: "relay",
+        ROSGRADER_RELAY_URL: `http://127.0.0.1:${RELAY_STACK.relay}`,
+        ROSGRADER_MOODLE_URL: `http://127.0.0.1:${RELAY_STACK.moodle}`,
+        RELAY_SHARED_SECRET: process.env.E2E_RELAY_SECRET,
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
+    },
+  ],
 });

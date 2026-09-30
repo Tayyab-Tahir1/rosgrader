@@ -3,11 +3,15 @@ import { CourseSwitcher, TaskSwitcher } from "@/components/shell/ContextSwitcher
 import { navFor } from "@/components/shell/nav";
 import { SignOutItem } from "@/components/shell/SignOutItem";
 import type { ReactNode } from "react";
-import { homeFor, requireUser } from "@/lib/auth/server";
+import { GovernanceBanner } from "@/components/governance/GovernanceBanner";
+import { openProposalsForBanner } from "@/lib/auth/governance";
+import { actorOf, homeFor, requireUser } from "@/lib/auth/server";
+import { getDb } from "@/lib/db/db";
 import { COURSE_LABEL } from "@/lib/course";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const user = await requireUser();
+  const proposals = openProposalsForBanner(getDb(), actorOf(user));
   return (
     <AppShell
       user={{ name: user.fullName, email: user.email, role: user.role }}
@@ -23,6 +27,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
         </>
       }
     >
+      <GovernanceBanner proposals={proposals} />
       {children}
     </AppShell>
   );
