@@ -1,0 +1,118 @@
+# Uni-ID relay — operations
+
+`services/relay` signs a person in to TalTech Moodle on their behalf: it takes their Uni-ID email + password
+from the web app, drives the Microsoft sign-in in a fresh headless **Google Chrome**, relays the MFA step back to
+the web page, and returns the Moodle mobile web-service token. The web app turns that token into an identity
+(`core_webservice_get_site_info` + `core_user_get_users_by_field`) and runs the invite-only gate.
+
+```
+browser ──/login/relay──▶ web app (Next.js) ──HTTP + x-relay-secret──▶ relay 127.0.0.1:7790 ──Chrome──▶ Moodle / Microsoft
+                              │                                                         (one incognito browser per attempt)
+                              └── Moodle REST (identity, capabilities) ◀── token ◀──────┘
+```
+
+## Environment
+
+Relay (`~/.config/rosgrader/relay.env`, mode 0600; template `services/relay/.env.example`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RELAY_SHARED_SECRET` | — (required, ≥ 32 chars) | Must equal the web app's `RELAY_SHARED_SECRET`. Every call except `/healthz` needs it in `x-relay-secret`. |
+| `RELAY_PORT` | `7790` | Loopback port. The relay **always** binds `127.0.0.1`. |
+| `RELAY_MOODLE_URL` | `https://moodle.taltech.ee` | Moodle `wwwroot`, no trailing slash (the token's md5 is checked against it). |
+| `RELAY_IDP_ORIGINS` | `https://login.microsoftonline.com` | Comma-separated origins where the email/password may be typed. Anything else → `interaction_required / untrusted_origin`. |
+| `RELAY_BROWSER_CHANNEL` | `chrome` | Playwright channel. `chrome` = system Google Chrome (production). Empty = Playwright's Chromium (tests). |
+| `RELAY_HEADLESS` | `1` | `0` opens a visible window (local debugging only). |
+| `RELAY_ATTEMPT_TIMEOUT_MS` | `180000` | Hard limit per attempt (browser closed afterwards). |
+| `RELAY_MAX_CONCURRENT` | `2` | Running attempts at once (more → HTTP 429 `busy`). |
+| `RELAY_RATE_PER_EMAIL` / `RELAY_RATE_GLOBAL` / `RELAY_RATE_WINDOW_MS` | `5` / `20` / `900000` | Sliding-window limits (→ HTTP 429 `rate_limited` with `Retry-After`). |
+| `RELAY_HUMAN_DELAY_MS` | `350-1100` | Random pause before each type/click. |
+| `DEBUG` | — | Must **not** contain `pw:` (Playwright API logs would print typed text); the relay refuses to start. |
+
+Web app (`apps/web/.env.local` / `~/.config/rosgrader/env`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ROSGRADER_LOGIN_MODE` | `dev` | `relay` enables the real Uni-ID form on `/login`. |
+| `ROSGRADER_RELAY_URL` | `http://127.0.0.1:7790` | Where the relay listens. |
+| `RELAY_SHARED_SECRET` | — | Same value as the relay's. |
+| `ROSGRADER_MOODLE_URL` | `https://moodle.taltech.ee` | Moodle REST endpoint for identity resolution. |
+| `ROSGRADER_MANUAL_LOGIN` | `0` | `1` forces the manual token sign-in on (escape hatch when no admin can sign in to toggle it). |
+
+## systemd user unit (sketch for S7)
+
+`~/.config/systemd/user/rosgrader-relay.service`:
+
+```ini
+[Unit]
+Description=ROSGrader Uni-ID relay (127.0.0.1:7790)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/Projects/rosgrader/services/relay
+EnvironmentFile=%h/.config/rosgrader/relay.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node node_modules/.bin/tsx src/main.ts
+Restart=on-failure
+RestartSec=5
+# Chrome needs /tmp for its throwaway profile; nothing else is written.
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=1500M
+TasksMax=512
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+cd ~/Projects/rosgrader/services/relay && npm ci --omit=dev   # tsx and playwright-core are runtime deps; no browser download
+systemctl --user daemon-reload && systemctl --user enable --now rosgrader-relay
+curl -s 127.0.0.1:7790/healthz          # {"ok":true}
+journalctl --user -u rosgrader-relay -f
+```
+
+Google Chrome must be installed system-wide (`google-chrome --version`; newpc has 143). Never run
+`playwright install` on the server.
+
+## Logs
+
+JSON lines on stdout. Events: `attempt.start` (attempt id + 12-hex **hash** of the email), `attempt.state`,
+`driver.page` (`kind` + `origin` of every page seen), `driver.launch`, `attempt.done`, `attempt.error` (`code`,
+`detail`), `attempt.rate_limited`, `attempt.busy`, `http.unauthorized`. Passwords, tokens, email addresses and
+page URLs with query strings are never logged; a redactor also scrubs each attempt's password from every line
+while it runs (tested: `test/driver.test.ts` › "the password never appears in logs or attempt state").
+No tracing, video, HAR or screenshots are ever recorded.
+
+## Patching selectors after Microsoft changes a page
+
+1. Find the attempt in the log. `attempt.error` gives `code`/`detail`; the `driver.page` lines before it show the
+   last recognised page. Typical details: `stuck:<kind>` (we acted, the page stayed), `unexpected_page` (nothing in
+   the table matched for 20 s), `untrusted_origin`, `input_missing`.
+2. Reproduce locally with a visible browser: `RELAY_HEADLESS=0 npm start` (see the live-test runbook) and inspect
+   the page's ids / texts with DevTools.
+3. Edit **only** `src/selectors.ts`: `MS` (controls we type into/click) and `PAGE_RULES` (ordered page
+   recognition; the first rule with a visible selector or matching text wins). Rules marked `?` are best guesses.
+4. Mirror the change in the synthetic replica under `test/pages/` (same ids/texts) and run
+   `npm run lint && npm run typecheck && npm test`.
+5. Restart the unit. While it is broken, admins can turn on **Admin → Users & invites → Sign-in options → manual
+   sign-in** (or set `ROSGRADER_MANUAL_LOGIN=1`) so people can sign in with a pasted Moodle token link.
+
+## Known failure modes
+
+| Symptom (web copy / relay code) | Likely cause | Action |
+|---|---|---|
+| `bad_credentials` | Wrong password or unknown account (`#passwordError` / `#usernameError`). | User retries (5 per 15 min). |
+| `mfa_denied` / `mfa_timeout` | Denied in Authenticator, not answered, or 3 wrong codes. | User retries and approves. |
+| `unsupported_mfa` | Only FIDO key / Windows Hello / other methods offered. | Manual token sign-in. |
+| `interaction_required` + `proof_up` | "More information required" (security-info registration). | User finishes it at moodle.taltech.ee in their browser. |
+| `interaction_required` + `blocked` / `ms_error` | Conditional access, locked account, AADSTS error. | User signs in normally once / contacts TalTech IT. |
+| `interaction_required` + `unexpected_page` or `stuck:*` | Microsoft changed a page. | Patch selectors (above); manual fallback meanwhile. |
+| `interaction_required` + `untrusted_origin` | Login redirected to a host not in `RELAY_IDP_ORIGINS` (e.g. a federated IdP). | Verify the host is legitimate, then add its origin. |
+| `moodle_error` + `login_page` / `error_page` | Moodle rejected the OIDC callback (account not linked, auth_oidc error). | Check the account in Moodle. |
+| `moodle_error` + `launch_no_token` / `token_*` | Mobile service disabled, `typeoflogin` changed, token md5 mismatch. | `tool_mobile_get_public_config`; check `RELAY_MOODLE_URL` exactly equals wwwroot. |
+| `timeout` | 3 minutes passed (slow MFA, hung page). | User retries. |
+| `busy` / `rate_limited` | Limits hit. | Wait; adjust limits only if real traffic needs it. |
+| `identity_failed` (web) | Token OK but `core_user_get_users_by_field` gave no email, or Moodle down. | Check the capability report / Moodle status. |
+| `relay_unavailable` (web) | Relay down or secret mismatch (401 in relay log). | `systemctl --user status rosgrader-relay`; compare secrets. |
+| Every attempt `internal` right after `starting` | Browser launch or in-page script failure (e.g. a loader injecting helpers into serialized functions). | Run `npm test` (includes a full login under tsx); check `google-chrome --version`. |
