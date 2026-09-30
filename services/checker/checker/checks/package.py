@@ -24,16 +24,24 @@ def _line_of(text: str, needle: str) -> int | None:
 
 @register("package.name")
 def package_name(sub: Submission, params: dict[str, Any]) -> Outcome:
-    """Package name must be ias0220_<6 digits>; known misspellings are tolerated as a warning."""
+    """Package name (package.xml <name>, else the folder) must be ias0220_<6 digits>; known misspellings warn.
+
+    The archive file name is never graded: it only identifies the student (a mismatch is a warning).
+    """
     up = sub.unpacked
     root = sub.package_root
     evidence = [ev(f"{root}/package.xml" if root not in (None, ".") else "package.xml",
                    excerpt=f"package name: {up.package_name}")] if root is not None else []
-    details = {"package_name": up.package_name, "student_code": up.student_code, "code_status": up.code_status}
+    details = {"package_name": up.package_name, "folder": up.folder_name, "code_status": up.code_status,
+               "archive_code": up.archive_code}
     dir_name = PurePosixPath(root).name if root not in (None, ".") else None
     if up.code_status == "ok":
         if dir_name and up.package_name and dir_name != up.package_name:
             return Outcome("warn", f"Package name {up.package_name} differs from folder {dir_name}.",
+                           evidence, details)
+        package_code = up.package_name.rsplit("_", 1)[-1] if up.package_name else None
+        if up.archive_code and package_code != up.archive_code:
+            return Outcome("warn", f"Package {up.package_name} but the archive is named for {up.archive_code}.",
                            evidence, details)
         return Outcome("pass", f"Package name {up.package_name} follows ias0220_<code>.", evidence, details)
     if up.code_status == "variant":

@@ -52,8 +52,10 @@ class Unpacked:
     flags: list[str] = field(default_factory=list)
     package_roots: list[str] = field(default_factory=list)
     package_name: str | None = None
-    student_code: str | None = None
-    code_status: str = "missing"
+    student_code: str | None = None  # identification only: package code, else archive-name code
+    code_status: str = "missing"  # graded: from package.xml <name> (else the package folder) only
+    folder_name: str | None = None
+    archive_code: str | None = None
 
 
 @dataclass
@@ -333,14 +335,15 @@ def _detect_package(result: Unpacked) -> None:
     manifests = sorted(f for f in result.files if PurePosixPath(f).name == "package.xml")
     manifests.sort(key=lambda f: len(PurePosixPath(f).parts))
     result.package_roots = [str(PurePosixPath(f).parent) for f in manifests]
-    candidates: list[str] = []
+    package_code: str | None = None
     if manifests:
         name = _package_xml_name(result.root / manifests[0])
-        root_dir = PurePosixPath(manifests[0]).parent.name
-        result.package_name = name or root_dir or None
-        candidates += [c for c in (name, root_dir) if c]
-    candidates.append(Path(result.archive_name).name.split(".")[0])
-    result.student_code, result.code_status = detect_student_code(candidates)
+        root_dir = PurePosixPath(manifests[0]).parent.name or None
+        result.package_name = name or root_dir
+        result.folder_name = root_dir
+        package_code, result.code_status = detect_student_code([result.package_name] if result.package_name else [])
+    result.archive_code, _ = detect_student_code([Path(result.archive_name).name.split(".")[0]])
+    result.student_code = package_code or result.archive_code
 
 
 def detect_student_code(candidates: list[str]) -> tuple[str | None, str]:
