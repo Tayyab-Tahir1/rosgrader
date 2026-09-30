@@ -1,0 +1,97 @@
+import { Ban, ShieldCheck, UserRound, UserRoundCheck, UserRoundX } from "lucide-react";
+import type { Metadata } from "next";
+import { InviteFlow } from "@/components/admin/InviteFlow";
+import { InvitesTable, Section, UsersTable, type UserRow } from "@/components/admin/UserTables";
+import { PageHeader } from "@/components/shell/AppShell";
+import { Button } from "@/components/ui/button";
+import { listInvites } from "@/lib/auth/invites";
+import { actorOf, requireAdmin } from "@/lib/auth/server";
+import { listUsers } from "@/lib/auth/users";
+import { getDb } from "@/lib/db/db";
+import { formatDateTime } from "@/lib/format";
+import { changeRoleAction, createInviteAction, revokeInviteAction, setActiveAction } from "./actions";
+
+export const metadata: Metadata = { title: "Users & invites" };
+
+function UserActions({ row, selfId, lastAdmin }: { row: UserRow; selfId: number; lastAdmin: boolean }) {
+  const protectedAdmin = lastAdmin && row.role === "admin" && row.active;
+  const nextRole = row.role === "admin" ? "grader" : "admin";
+  return (
+    <div className="inline-flex gap-1">
+      <form action={changeRoleAction}>
+        <input type="hidden" name="userId" value={row.key} />
+        <input type="hidden" name="role" value={nextRole} />
+        <Button size="xs" variant="ghost" disabled={protectedAdmin} title={protectedAdmin ? "The last active admin can't be demoted" : undefined}>
+          {nextRole === "admin" ? <ShieldCheck aria-hidden /> : <UserRound aria-hidden />}
+          Make {nextRole}
+        </Button>
+      </form>
+      <form action={setActiveAction}>
+        <input type="hidden" name="userId" value={row.key} />
+        <input type="hidden" name="active" value={row.active ? "0" : "1"} />
+        <Button
+          size="xs"
+          variant={row.active ? "destructive" : "outline"}
+          disabled={row.active && (protectedAdmin || row.key === selfId)}
+          title={protectedAdmin ? "The last active admin can't be deactivated" : undefined}
+        >
+          {row.active ? <UserRoundX aria-hidden /> : <UserRoundCheck aria-hidden />}
+          {row.active ? "Deactivate" : "Reactivate"}
+        </Button>
+      </form>
+    </div>
+  );
+}
+
+export default async function UsersPage() {
+  const admin = await requireAdmin();
+  const db = getDb();
+  const users = listUsers(db, actorOf(admin));
+  const invites = listInvites(db, actorOf(admin));
+  const activeAdmins = users.filter((u) => u.role === "admin" && u.active).length;
+  const rows: UserRow[] = users.map((u) => ({
+    key: u.id,
+    name: u.fullName,
+    email: u.email,
+    role: u.role,
+    active: u.active,
+    lastLogin: formatDateTime(u.lastLoginAt),
+    code: u.graderCode,
+  }));
+  return (
+    <>
+      <PageHeader
+        title="Users & invites"
+        description="Only invited people can use ROSGrader. Pick the role first, then send the one-time link."
+        actions={<InviteFlow action={createInviteAction} />}
+      />
+      <Section title="Users" description={`${rows.filter((r) => r.active).length} active · ${activeAdmins} admin${activeAdmins === 1 ? "" : "s"}`}>
+        <UsersTable rows={rows} actions={(row) => <UserActions row={row} selfId={admin.id} lastAdmin={activeAdmins <= 1} />} />
+      </Section>
+      <Section title="Invites" description="Links are single-use; only a hash is stored, so a lost link can't be shown again.">
+        <InvitesTable
+          rows={invites.map((i) => ({
+            key: i.id,
+            role: i.role,
+            boundEmail: i.boundEmail,
+            createdBy: i.createdByName,
+            created: formatDateTime(i.createdAt),
+            expires: formatDateTime(i.expiresAt),
+            status: i.status,
+            usedBy: i.usedByName,
+          }))}
+          actions={(row) =>
+            row.status === "pending" ? (
+              <form action={revokeInviteAction}>
+                <input type="hidden" name="inviteId" value={row.key} />
+                <Button size="xs" variant="destructive">
+                  <Ban aria-hidden /> Revoke
+                </Button>
+              </form>
+            ) : null
+          }
+        />
+      </Section>
+    </>
+  );
+}
