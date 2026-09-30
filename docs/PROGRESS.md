@@ -76,3 +76,14 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   `eligibility.ts` for Distribute.
 - **Migrations on main**: 0000–0004. S6 (`0003_admin_governance`) and S8 must rebase and renumber.
 - **Next**: S6 security review → S6 fix round (incl. rebase) → live Uni-ID test; S8 running; then S4.
+
+## 2026-09-30 — S6 Uni-ID relay + governance — ACCEPTED, merged (PR #4)
+- **Evidence (supervisor, fresh clone `b68dc88`)**: relay lint/tsc ✓ · 53 tests ✓; web lint ✓ · typecheck ✓ ·
+  40 files / **366 tests** ✓ · build ✓ · **31 e2e** ✓ (incl. JS-disabled login never puts the password in the URL;
+  un-invited email never reaches the relay; governance bypass scenarios). Migrations 0000→0005 on main.
+- **Review (Opus security)**: 0 CRITICAL; 3 HIGH (password-in-URL pre-hydration, open login oracle, governance
+  bypass via promotion/reactivation) + 3 MEDIUM + 4 LOW — all fixed test-first.
+- **User decision**: any admin may add admins; only admins older than a proposal vote on it; removed admins revert
+  to grader. Emailed invites via dedicated no-reply Gmail → S5.
+- **Open**: live Uni-ID test on the user's Mac (user chose later/tomorrow) — also confirms real Microsoft selectors,
+  WS function availability, `idnumber`, and whether `tool_mobile_get_config` marks the mobile service.
