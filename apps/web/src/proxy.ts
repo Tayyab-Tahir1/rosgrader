@@ -8,7 +8,7 @@ function isPublic(pathname: string): boolean {
 }
 
 /**
- * Optimistic gate only: bounce cookie-less requests to /login and slide the cookie's expiry.
+ * Optimistic gate only: bounce cookie-less requests to /login and slide the cookie's expiry on GETs.
  * Real authorization happens in pages, actions and route handlers (requireUser/requireAdmin).
  */
 export function proxy(request: NextRequest) {
@@ -20,7 +20,8 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(url);
   }
   const response = NextResponse.next();
-  if (token) {
+  // Only on plain navigations: login/logout server actions (POST) set or clear the cookie themselves.
+  if (token && request.method === "GET") {
     const expires = new Date(Date.now() + SESSION_TTL_MS);
     response.cookies.set(SESSION_COOKIE, token, sessionCookieOptions(expires, secureCookies()));
   }
