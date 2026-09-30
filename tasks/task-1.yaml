@@ -16,6 +16,9 @@ checks:
 - id: task1.files.only_desired
   kind: files.only_desired
   title: Only desired files
+  params:
+    build_dirs: almost  # colcon build/install/log folders -> 'Almost' ('no' makes them a fail)
+    fail_at: 3
 items:
 - item: Criterion 1. Screenshot
   kind: choice

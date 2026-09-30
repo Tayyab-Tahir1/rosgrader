@@ -29,6 +29,9 @@ checks:
 - id: task31.files.only_desired
   kind: files.only_desired
   title: Only desired files
+  params:
+    build_dirs: almost  # colcon build/install/log folders -> 'Almost' ('no' makes them a fail)
+    fail_at: 3
 - id: task31.mj.xml_stats
   kind: mujoco.xml_stats
   title: XML facts for cleanliness

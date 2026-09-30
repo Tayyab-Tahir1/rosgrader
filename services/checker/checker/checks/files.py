@@ -132,14 +132,20 @@ def _outside_package(sub: Submission) -> list[str]:
 
 @register("files.only_desired")
 def only_desired(sub: Submission, params: dict[str, Any]) -> Outcome:
-    """Flags build/install/log dirs, OS junk, caches, editor dirs, nested archives, files outside the package."""
+    """Flags build/install/log dirs, OS junk, caches, editor dirs, nested archives, files outside the package.
+
+    `build_dirs: almost|no` (default almost) sets the severity of colcon build/install/log folders, which
+    count together as ONE item; `fail_at` (default 3) items of any kind is always a fail.
+    """
     ignored = sub.unpacked.ignored
     junk = sorted(set(ignored) | set(_junk_in_files(sub.files)) | set(_outside_package(sub)))
     heavy = [j for j in ignored if j.endswith(HEAVY_DIRS)]
     evidence = [ev(j, excerpt="unexpected in submission") for j in junk[:20]]
     if not junk:
         return Outcome("pass", "Only package files were submitted.", details={"unexpected": []})
-    status = "fail" if heavy or len(junk) >= int(params.get("fail_at", 3)) else "warn"
+    items = len(junk) - len(heavy) + (1 if heavy else 0)
+    heavy_fails = bool(heavy) and params.get("build_dirs", "almost") == "no"
+    status = "fail" if heavy_fails or items >= int(params.get("fail_at", 3)) else "warn"
     summary = f"{len(junk)} unexpected item(s): {', '.join(junk[:5])}{' …' if len(junk) > 5 else ''}."
     return Outcome(status, summary, evidence, {"unexpected": junk, "build_artifacts": heavy})
 
