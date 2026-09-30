@@ -35,10 +35,14 @@ class SandboxConfig:
     timeout_s: float = 120.0
     cpu_s: int = 300
     address_space: int = 4 * GIB
-    nproc: int = 512
+    nproc: int = 64
     file_size: int = 512 * 1024 * 1024
     tmpfs_bytes: int = 1024 * 1024 * 1024
     log_lines: int = 200
+    systemd_run: str | None = shutil.which("systemd-run")
+    memory_max: str = "2G"
+    tasks_max: int = 128
+    cpu_quota: str = "200%"
 
     @property
     def ros_setup(self) -> Path:
@@ -75,14 +79,20 @@ def _root_binds() -> list[str]:
     return args
 
 
-def build_command(cfg: SandboxConfig, package_dir: Path, package_name: str) -> list[str]:
-    """bwrap argv: read-only system + ROS, package copied into a tmpfs workspace, no network."""
+def scope_prefix(cfg: SandboxConfig) -> list[str]:
+    """Transient cgroup scope bounding memory / tasks / CPU of the whole sandbox (tmpfs pages included)."""
+    return [str(cfg.systemd_run), "--user", "--scope", "--quiet", "-p", f"MemoryMax={cfg.memory_max}",
+            "-p", f"TasksMax={cfg.tasks_max}", "-p", f"CPUQuota={cfg.cpu_quota}", "--"]
+
+
+def build_command(cfg: SandboxConfig, package_dir: Path, package_name: str, cgroup: bool = False) -> list[str]:
+    """bwrap argv (optionally inside a cgroup scope): read-only system + ROS, tmpfs workspace, no network."""
     script = (
         "set -o pipefail; mkdir -p /ws/src && cp -r /submission /ws/src/{pkg} && cd /ws && "
         "source {setup} && colcon build --event-handlers console_direct+ 2>&1"
     ).format(pkg=shlex.quote(package_name), setup=shlex.quote(str(cfg.ros_setup)))
-    return [
-        str(cfg.bwrap), "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+    return (scope_prefix(cfg) if cgroup else []) + [
+        str(cfg.bwrap), "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
         *_root_binds(),
         "--ro-bind", str(cfg.ros_dir), str(cfg.ros_dir),
         "--ro-bind", str(package_dir), "/submission",
@@ -159,18 +169,34 @@ def interpret(result: RunResult, duration: float, cfg: SandboxConfig) -> BuildRe
     return BuildResult(status="failed", reason=f"colcon exited with {result.returncode}", **common)
 
 
+def scope_failed(result: RunResult) -> bool:
+    """systemd-run could not create the scope (no user bus / no delegation) before anything ran."""
+    lines = result.output.strip().splitlines()
+    return result.returncode != 0 and bool(lines) and lines[0].startswith("Failed to") \
+        and "Starting >>>" not in result.output
+
+
 def run_build(package_dir: Path | None, package_name: str | None, cfg: SandboxConfig | None = None,
               runner: Runner | None = None) -> BuildResult:
     cfg = cfg or SandboxConfig()
     ok, reason = availability(cfg)
     if not ok:
         return BuildResult(status="skipped", reason=reason)
+    if os.geteuid() == 0:
+        return BuildResult(status="skipped", reason="refusing to run the build sandbox as root")
     if package_dir is None or not package_name:
         return BuildResult(status="skipped", reason="no ROS package (package.xml) in the submission")
-    argv = build_command(cfg, package_dir, package_name)
+    run = runner or subprocess_runner
+    cgroup = bool(cfg.systemd_run)
+    note = "" if cgroup else "systemd-run not available; rlimits only"
     start = time.monotonic()
     try:
-        result = (runner or subprocess_runner)(argv, cfg.timeout_s, rlimits(cfg))
+        result = run(build_command(cfg, package_dir, package_name, cgroup), cfg.timeout_s, rlimits(cfg))
+        if cgroup and scope_failed(result):
+            cgroup, note = False, f"cgroup scope unavailable ({result.output.strip().splitlines()[0][:120]})"
+            result = run(build_command(cfg, package_dir, package_name, False), cfg.timeout_s, rlimits(cfg))
     except OSError as exc:
         return BuildResult(status="skipped", reason=f"could not start sandbox: {exc}")
-    return interpret(result, time.monotonic() - start, cfg)
+    out = interpret(result, time.monotonic() - start, cfg)
+    out.details = {"cgroup": cgroup, **({"cgroup_note": note} if note else {})}
+    return out
