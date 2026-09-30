@@ -27,6 +27,7 @@ export const REFUSAL_REASONS = [
   "invite_revoked",
   "email_mismatch",
   "deactivated",
+  "identity_mismatch",
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 

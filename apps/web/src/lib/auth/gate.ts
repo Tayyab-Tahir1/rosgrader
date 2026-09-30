@@ -9,14 +9,25 @@ import type { AdmitResult, RefusalReason, VerifiedIdentity } from "./types";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-function profileFields(identity: VerifiedIdentity, now: Date) {
+/** Refreshed on every login. */
+function loginFields(identity: VerifiedIdentity, now: Date) {
   return {
-    username: identity.username,
     fullName: identity.fullName,
-    moodleUserId: identity.moodleUserId,
     lastLoginAt: now,
     ...(identity.moodleToken ? { encMoodleToken: encrypt(identity.moodleToken) } : {}),
   };
+}
+
+/** The Moodle account binding is written on first login and never overwritten afterwards. */
+function bindFields(user: User | undefined, identity: VerifiedIdentity) {
+  return user?.moodleUserId == null ? { moodleUserId: identity.moodleUserId, username: identity.username } : {};
+}
+
+/** True when the identity's Moodle account differs from the bound one, or is bound to another user. */
+function identityConflict(tx: Tx, user: User | undefined, identity: VerifiedIdentity): boolean {
+  if (user?.moodleUserId != null && user.moodleUserId !== identity.moodleUserId) return true;
+  const owner = tx.select({ id: users.id }).from(users).where(eq(users.moodleUserId, identity.moodleUserId)).get();
+  return owner !== undefined && owner.id !== user?.id;
 }
 
 function findByEmail(tx: Tx, email: string): User | undefined {
@@ -37,16 +48,18 @@ function refuse(tx: Tx, email: string, reason: RefusalReason, now: Date, inviteI
 function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Role, now: Date, invitedBy?: number) {
   const [user] = tx
     .insert(users)
-    .values({ role, active: true, email, invitedBy: invitedBy ?? null, createdAt: now, ...profileFields(identity, now) })
+    .values({ role, active: true, email, invitedBy: invitedBy ?? null, createdAt: now, ...loginFields(identity, now), moodleUserId: identity.moodleUserId, username: identity.username })
     .returning()
     .all();
   return user;
 }
 
 function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
+  if (identityConflict(tx, existing, identity)) return refuse(tx, email, "identity_mismatch", now);
   let userId: number;
   if (existing) {
-    tx.update(users).set({ role: "admin", active: true, ...profileFields(identity, now) }).where(eq(users.id, existing.id)).run();
+    const fields = { role: "admin" as const, active: true, ...loginFields(identity, now), ...bindFields(existing, identity) };
+    tx.update(users).set(fields).where(eq(users.id, existing.id)).run();
     userId = existing.id;
   } else {
     userId = insertUser(tx, identity, email, "admin", now).id;
@@ -57,7 +70,8 @@ function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentit
 
 function admitExisting(tx: Tx, user: User, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
   if (!user.active) return refuse(tx, email, "deactivated", now);
-  tx.update(users).set(profileFields(identity, now)).where(eq(users.id, user.id)).run();
+  if (identityConflict(tx, user, identity)) return refuse(tx, email, "identity_mismatch", now);
+  tx.update(users).set({ ...loginFields(identity, now), ...bindFields(user, identity) }).where(eq(users.id, user.id)).run();
   audit(tx, { actorId: user.id, action: "auth.login", target: `user:${user.id}` }, now);
   return { ok: true, userId: user.id, via: "existing" };
 }
@@ -77,6 +91,7 @@ function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: 
   if (invite.boundEmail && normalizeEmail(invite.boundEmail) !== email) {
     return refuse(tx, email, "email_mismatch", now, invite.id);
   }
+  if (identityConflict(tx, undefined, identity)) return refuse(tx, email, "identity_mismatch", now, invite.id);
   const user = insertUser(tx, identity, email, invite.role, now, invite.createdBy);
   const claimed = tx
     .update(invites)

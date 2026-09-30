@@ -190,3 +190,45 @@ describe("invites and their creator's rights", () => {
     expect(admitIdentity(db, identity(), tokenOf(link))).toEqual({ ok: false, reason: "invite_revoked" });
   });
 });
+
+describe("binding accounts to the Moodle identity", () => {
+  let db: Db;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+  });
+
+  const userByEmail = (email: string) => db.select().from(users).where(eq(users.email, email)).get();
+
+  it("binds moodleUserId and username on first login and keeps them", () => {
+    insertUser(db, "grader", { email: "g@example.test", username: "placeholder", moodleUserId: null });
+    admitIdentity(db, identity({ email: "g@example.test", moodleUserId: 7001, username: "gfirst", fullName: "G First" }));
+    expect(userByEmail("g@example.test")).toMatchObject({ moodleUserId: 7001, username: "gfirst", fullName: "G First" });
+    admitIdentity(db, identity({ email: "g@example.test", moodleUserId: 7001, username: "renamed", fullName: "G Renamed" }));
+    expect(userByEmail("g@example.test")).toMatchObject({ moodleUserId: 7001, username: "gfirst", fullName: "G Renamed" });
+  });
+
+  it("refuses a matching email with a different Moodle account, audited", () => {
+    insertUser(db, "grader", { email: "g@example.test", moodleUserId: 7001, username: "gfirst" });
+    const result = admitIdentity(db, identity({ email: "g@example.test", moodleUserId: 9999 }));
+    expect(result).toEqual({ ok: false, reason: "identity_mismatch" });
+    expect(userByEmail("g@example.test")?.moodleUserId).toBe(7001);
+    const refusal = db.select().from(auditLog).where(eq(auditLog.action, "auth.refused")).get();
+    expect(refusal?.meta).toMatchObject({ reason: "identity_mismatch" });
+  });
+
+  it("binds the bootstrap admin on first login and refuses a different account later", () => {
+    admitIdentity(db, identity({ email: BOOTSTRAP_EMAIL, moodleUserId: 42 }));
+    expect(userByEmail(BOOTSTRAP_EMAIL)?.moodleUserId).toBe(42);
+    expect(admitIdentity(db, identity({ email: BOOTSTRAP_EMAIL, moodleUserId: 43 }))).toEqual({ ok: false, reason: "identity_mismatch" });
+  });
+
+  it("refuses an invite for a Moodle account already bound to another user", () => {
+    const admin = insertUser(db, "admin");
+    insertUser(db, "grader", { email: "first@example.test", moodleUserId: 5555 });
+    const { link } = createInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
+    const result = admitIdentity(db, identity({ email: "second@example.test", moodleUserId: 5555 }), tokenOf(link));
+    expect(result).toEqual({ ok: false, reason: "identity_mismatch" });
+    expect(userByEmail("second@example.test")).toBeUndefined();
+  });
+});

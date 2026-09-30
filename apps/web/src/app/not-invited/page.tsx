@@ -19,6 +19,10 @@ const COPY: Record<RefusalReason, { title: string; body: string }> = {
     body: "The link was issued for another TalTech email. Sign in with that account, or ask an admin for a link for yours.",
   },
   deactivated: { title: "Your access has been turned off", body: "An admin deactivated your account. Contact an admin if this is unexpected." },
+  identity_mismatch: {
+    title: "This sign-in doesn't match your ROSGrader account",
+    body: "Your ROSGrader account is linked to a different Moodle account than the one you just signed in with. Ask an admin to check your account.",
+  },
 };
 
 export default async function NotInvitedPage({ searchParams }: PageProps<"/not-invited">) {

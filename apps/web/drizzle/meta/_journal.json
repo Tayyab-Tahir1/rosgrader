@@ -15,6 +15,13 @@
       "when": 1790765979681,
       "tag": "0001_grader_code_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1790766068665,
+      "tag": "0002_moodle_user_unique",
+      "breakpoints": true
     }
   ]
 }
