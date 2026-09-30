@@ -56,6 +56,13 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
    - Queue row: an amber **"You graded in Task 2, 3.1"** chip (all earlier tasks of this course where this
      grader graded the student) with tooltip; a summary above the table ("3 of your 10 students were graded by
      you before"); a filter/toggle "Hide / show students I graded before"; sort puts them last by default.
+   - **Visual treatment**: the whole row is highlighted — amber left accent bar (3–4 px) + subtle amber-tinted
+     row background (semantic token `--status-rotation-*`, AA contrast in light and dark), plus the chip with a
+     history icon. Highlight survives hover/selected states (combine, don't replace).
+   - **Hover card** (Radix HoverCard / Tooltip; also opens on keyboard focus and on tap for touch) showing, per
+     earlier task: task name, date you graded, points you gave, your comment-to-student first line, and a link
+     "Open that grade" (read-only); plus "Other graders of this student: Task 1 · Grader Beta". Same card on the
+     admin allocation board cells.
    - Row actions right in the queue (no need to open the student): **"Ask admin to reassign"** (creates a swap
      request visible on the admin allocation board, audited) and **"Release to pool"** (only if not started).
    - Opening such a student asks for confirmation **before** the review workspace loads and **before** any
