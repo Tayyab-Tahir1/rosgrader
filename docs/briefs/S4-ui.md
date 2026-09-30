@@ -11,17 +11,36 @@
 the checker report and rubric, admin overview/allocation/graders/students/users & invites/tasks config/import-
 export/audit screens — all backed by the DB and the S2/S3 modules, tested end-to-end on synthetic fixtures.
 
-**Starts after S1 and S2 are merged** (S3 merged or its `report.schema.json` stable). Read first:
-`docs/PROGRESS.md` (S1–S3 entries, incl. user feedback on the mockup) → `docs/PLAN.md` §3, §4, §6 →
-`design-system/rosgrader/MASTER.md` + `apps/web/src/app/globals.css` tokens → `docs/mockups/*.png` →
-`apps/web/src/mock/` + `/mockup/*` routes (the approved look) → `src/lib/{auth,db,moodle,google,excel}` →
-`services/checker/README.md` (report contract).
+**Starts after S8 is merged** — `main` then has S1 (foundation, auth, invites), S2 (Moodle sync, multi-course,
+Forms/Sheets, Excel, `eligibility.ts`, `task-slug.ts`), S3 (checker service + report contract), S6 (Uni-ID relay
+login, governance + banner, `app/(app)/admin/users/**`), S8 (Rubric v2, media, rubric builder at
+`app/(app)/admin/rubrics/**`, shared `GradingSheet`, re-score). Read first: `docs/PROGRESS.md` (all entries) →
+`docs/PLAN.md` §3 (every row — many user decisions landed after the mockup), §4, §6 → `design-system/rosgrader/
+MASTER.md` + `TOKENS.md` + `globals.css` → `docs/mockups/*.png` → `/mockup/*` routes + `src/mock/` →
+`src/components/rubric/**` (GradingSheet API) → `src/lib/{auth,db,moodle,google,excel,rubrics,media}` →
+`services/checker/README.md` (report contract, match on `row_key_norm`).
+
+**Integration duties (the glue nobody else built):**
+- Grade save = one transaction: server-side `validateAnswers` (S8) on the posted answers → score with the task's
+  **assigned** rubric version (verify it is the one assigned) → `markVersionGraded(tx, …)` → grade row
+  (auto answers + final answers + analysis run id + rubricVersionId) → audit; then (outside the transaction) the
+  optional Google responses-sheet append (S2 `buildResponseRow`/`appendRow`, per-task toggle) with retry state.
+- Checker answers → GradingSheet `autoAnswers` by `row_key_norm` ↔ rubric `keyNorm`; only `basis: auto` rows are
+  pre-selected; needs_human rows show the hint, never pre-selected when confidence < 0.5.
+- Identity codes (grader code, student code) are app-filled and passed as `lockedKeys`.
+- Every mutation on task-level data calls S2's `assertCourseWritable/assertTaskWritable`; `fetchSubmissionFiles`
+  with the actor (admin or allocated grader).
+- Moodle token for sync/downloads = the acting user's stored encrypted token (S6); on `invalidtoken` → re-login.
+- Distribution uses S2 `eligibleForDistribution`; course switcher + Courses admin page use S2 `courses.ts`.
 
 ## Rules
 - Cloud session, branch **`s4-ui`**, draft PR `S4: UI`; no merge/push to main; conventional commits.
 - Allowed paths: `apps/web/src/app/**`, `apps/web/src/components/**`, `apps/web/src/lib/checker-client/**`,
-  `apps/web/src/lib/allocation/**`, `apps/web/src/lib/grades/**`, `apps/web/e2e/**`, `docs/screens/**`.
-  Changes to `src/lib/{auth,db,moodle,google,excel}` only if a bug blocks you — describe it in the PR.
+  `apps/web/src/lib/allocation/**`, `apps/web/src/lib/grades/**`, `apps/web/src/lib/db/**` (additive migration only,
+  next number after main's latest), `apps/web/e2e/**`, `docs/screens/**`. Changes to
+  `src/lib/{auth,moodle,google,excel,rubrics,media}` only if a bug blocks you — describe each in the PR.
+- This is the largest session: commit and push in slices (queue → review/grade save → allocation → admin pages →
+  adjustments), keeping DoD green at each push, so partial progress is never lost.
 - Use the vendored skills (`.claude/skills/`): `frontend-design` quality bar + `ui-ux-pro-max` checklist before
   delivery (contrast, focus, keyboard, reduced motion, 1440/1024/768 layouts, no emoji icons). Reuse the S1 tokens
   and components — do not invent a second visual language. Keep `/mockup/*` until the supervisor removes it.
