@@ -43,8 +43,16 @@ function UserActions({ row, selfId, lastAdmin }: { row: UserRow; selfId: number;
   );
 }
 
-export default async function UsersPage() {
+const ERRORS: Record<string, string> = {
+  last_admin: "The last active admin can't be demoted or deactivated. Promote someone else first.",
+  invite_used: "That invite was already used, so it can't be revoked.",
+  not_found: "That user or invite no longer exists.",
+};
+
+export default async function UsersPage({ searchParams }: PageProps<"/admin/users">) {
   const admin = await requireAdmin();
+  const { error } = await searchParams;
+  const errorText = typeof error === "string" ? (ERRORS[error] ?? "That change couldn't be made.") : null;
   const db = getDb();
   const users = listUsers(db, actorOf(admin));
   const invites = listInvites(db, actorOf(admin));
@@ -65,6 +73,11 @@ export default async function UsersPage() {
         description="Only invited people can use ROSGrader. Pick the role first, then send the one-time link."
         actions={<InviteFlow action={createInviteAction} />}
       />
+      {errorText && (
+        <p role="alert" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
+          {errorText}
+        </p>
+      )}
       <Section title="Users" description={`${rows.filter((r) => r.active).length} active · ${activeAdmins} admin${activeAdmins === 1 ? "" : "s"}`}>
         <UsersTable rows={rows} actions={(row) => <UserActions row={row} selfId={admin.id} lastAdmin={activeAdmins <= 1} />} />
       </Section>

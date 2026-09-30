@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import type { InviteFormState } from "@/components/admin/InviteFlow";
 import { createInvite, revokeInvite } from "@/lib/auth/invites";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
@@ -27,7 +28,7 @@ export async function createInviteAction(_prev: InviteFormState, formData: FormD
     const { link } = createInvite(getDb(), actorOf(admin), {
       role,
       boundEmail: String(formData.get("boundEmail") ?? "") || null,
-      expiresInDays: Number(formData.get("expiresInDays") ?? 7),
+      expiresInDays: Number(formData.get("expiresInDays") || 7),
     });
     revalidatePath("/admin/users");
     return { link, role };
@@ -37,22 +38,30 @@ export async function createInviteAction(_prev: InviteFormState, formData: FormD
   }
 }
 
-export async function revokeInviteAction(formData: FormData): Promise<void> {
+/** Run an admin mutation; business-rule refusals come back to the page as ?error=<code>. */
+async function adminMutation(run: (actor: ReturnType<typeof actorOf>) => void): Promise<void> {
   const admin = await requireAdmin();
-  revokeInvite(getDb(), actorOf(admin), parseId(formData.get("inviteId")));
+  try {
+    run(actorOf(admin));
+  } catch (error) {
+    if (error instanceof DomainError) redirect(`/admin/users?error=${encodeURIComponent(error.code)}`);
+    throw error;
+  }
   revalidatePath("/admin/users");
+}
+
+export async function revokeInviteAction(formData: FormData): Promise<void> {
+  await adminMutation((actor) => revokeInvite(getDb(), actor, parseId(formData.get("inviteId"))));
 }
 
 export async function changeRoleAction(formData: FormData): Promise<void> {
-  const admin = await requireAdmin();
   const role = parseRole(formData.get("role"));
-  if (!role) throw new DomainError("invalid_role", "Unknown role");
-  changeRole(getDb(), actorOf(admin), parseId(formData.get("userId")), role);
-  revalidatePath("/admin/users");
+  await adminMutation((actor) => {
+    if (!role) throw new DomainError("invalid_role", "Unknown role");
+    changeRole(getDb(), actor, parseId(formData.get("userId")), role);
+  });
 }
 
 export async function setActiveAction(formData: FormData): Promise<void> {
-  const admin = await requireAdmin();
-  setActive(getDb(), actorOf(admin), parseId(formData.get("userId")), formData.get("active") === "1");
-  revalidatePath("/admin/users");
+  await adminMutation((actor) => setActive(getDb(), actor, parseId(formData.get("userId")), formData.get("active") === "1"));
 }
