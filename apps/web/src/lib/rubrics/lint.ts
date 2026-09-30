@@ -75,7 +75,8 @@ export function lintRubric(rubric: Pick<Rubric, "sections">): LintIssue[] {
       if (new Set(labels).size !== labels.length) {
         issues.push({ level: "error", code: "duplicate_option", message: `“${name}” has two options with the same label.`, ...at });
       }
-      for (const m of item.media ?? []) {
+      const optionMedia = item.type === "single_choice" || item.type === "multi_choice" || item.type === "dropdown" ? item.options.flatMap((o) => o.media ?? []) : [];
+      for (const m of [...(item.media ?? []), ...optionMedia]) {
         if (!m.mediaId) issues.push({ level: "warning", code: "missing_media", message: `An image in “${name}” is missing (import it again or upload it).`, ...at });
       }
     }

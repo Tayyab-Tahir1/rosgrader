@@ -16,7 +16,7 @@ export interface Score {
   lines: ScoreLine[];
 }
 
-const round = (n: number) => Math.round(n * 1000) / 1000;
+const round = (n: number) => Math.round(n * 1000) / 1000 || 0;
 
 function selected(answer: AnswerValue | undefined): string[] {
   if (answer === undefined) return [];

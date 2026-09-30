@@ -19,9 +19,12 @@ export type RubricSource = (typeof RUBRIC_SOURCES)[number];
 export const MEDIA_KINDS = ["image", "video"] as const;
 export type MediaKind = (typeof MEDIA_KINDS)[number];
 
-/** Roles a text item can play; the review workspace fills identity fields itself. */
-export const TEXT_ROLES = ["student_comment", "teacher_comment", "grader_code", "student_code"] as const;
-export type TextRole = (typeof TEXT_ROLES)[number];
+/**
+ * Roles a question can play: identity fields (filled by the review workspace itself — a short text in most
+ * forms, a dropdown in Task 3.2) and the two comment fields.
+ */
+export const FIELD_ROLES = ["student_comment", "teacher_comment", "grader_code", "student_code"] as const;
+export type FieldRole = (typeof FIELD_ROLES)[number];
 
 const id = z.string().min(1).max(64);
 const title = z.string().max(2000);
@@ -42,7 +45,13 @@ export const mediaSchema = z.object({
 });
 export type Media = z.infer<typeof mediaSchema>;
 
-export const optionSchema = z.object({ id, label: z.string().max(500), points });
+export const optionSchema = z.object({
+  id,
+  label: z.string().max(500),
+  points,
+  /** A reference picture shown with the option (Google Forms allows one per option). */
+  media: z.array(mediaSchema).max(1).optional(),
+});
 export type Option = z.infer<typeof optionSchema>;
 
 const keyed = {
@@ -83,13 +92,14 @@ export const choiceItemSchema = z.object({
   ...keyed,
   type: choiceType,
   options: z.array(optionSchema).max(200),
+  role: z.enum(FIELD_ROLES).optional(),
 });
 
 export const textItemSchema = z.object({
   ...itemBase,
   ...keyed,
   type: z.enum(["short_text", "long_text"]),
-  role: z.enum(TEXT_ROLES).optional(),
+  role: z.enum(FIELD_ROLES).optional(),
 });
 
 export const textBlockSchema = z.object({ ...itemBase, type: z.literal("text_block") });
@@ -168,8 +178,8 @@ export interface Unit {
   sectionId: string;
   itemId: string;
   /** Option labels with points; empty for text units. */
-  options: { label: string; points: number }[];
-  role?: TextRole;
+  options: { label: string; points: number; media?: Media[] }[];
+  role?: FieldRole;
 }
 
 export function isAnswerable(item: Item): boolean {
@@ -205,7 +215,8 @@ export function unitsOf(rubric: Pick<Rubric, "sections">): Unit[] {
           row: null,
           sectionId: section.id,
           itemId: item.id,
-          options: item.options.map((o) => ({ label: o.label, points: o.points })),
+          options: item.options.map((o) => ({ label: o.label, points: o.points, ...(o.media ? { media: o.media } : {}) })),
+          role: item.role,
         });
       } else if (item.type === "short_text" || item.type === "long_text") {
         out.push({
@@ -249,9 +260,14 @@ export function withDerivedKeys<R extends Pick<Rubric, "sections">>(rubric: R): 
   };
 }
 
-/** All media references (section, item and media-block media) in sheet order. */
+function optionMedia(item: Item): Media[] {
+  if (item.type !== "single_choice" && item.type !== "multi_choice" && item.type !== "dropdown") return [];
+  return item.options.flatMap((o) => o.media ?? []);
+}
+
+/** All media references (section, item, media-block and option media) in sheet order. */
 export function mediaOf(rubric: Pick<Rubric, "sections">): Media[] {
-  return rubric.sections.flatMap((s) => [...(s.media ?? []), ...s.items.flatMap((i) => i.media ?? [])]);
+  return rubric.sections.flatMap((s) => [...(s.media ?? []), ...s.items.flatMap((i) => [...(i.media ?? []), ...optionMedia(i)])]);
 }
 
 export function parseRubric(data: unknown): Rubric {
