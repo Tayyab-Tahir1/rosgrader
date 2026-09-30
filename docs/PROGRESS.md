@@ -87,3 +87,14 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   to grader. Emailed invites via dedicated no-reply Gmail → S5.
 - **Open**: live Uni-ID test on the user's Mac (user chose later/tomorrow) — also confirms real Microsoft selectors,
   WS function availability, `idnumber`, and whether `tool_mobile_get_config` marks the mobile service.
+
+## 2026-09-30 — S8 Native grading sheets — ACCEPTED, merged (PR #5)
+- **Evidence (supervisor, fresh clone `13acc80`)**: lint ✓ · typecheck ✓ · 52 files / **537 tests** ✓ · build ✓ ·
+  **37 e2e** ✓ (needs `npm ci` in `services/relay` too — e2e starts the synthetic relay). Migrations 0000→0006.
+- **Built**: Rubric v2 (sections, grid/choice/text/media items, points per option, required, versions draft →
+  published → frozen), media store (magic-byte sniffing, limits, range/ETag, sandboxed serving), Google Form import
+  (structure + Numeric weights + Forms-API pictures), shared `GradingSheet` (Needs you / Auto / Edited / All, submit
+  gating, view mode, zoom, video), admin builder with live preview, re-score existing grades after points change.
+- **Review (Opus)**: 0 CRITICAL; HIGH duplicate-option score inflation, sheets on archived tasks — fixed; imported
+  score now equals S2 `scoreFromWeights` (blank = 0, unrounded option points).
+- **Next**: S4 (running, slices 1–4 pushed) merges main and builds slice 5 (review + grading sheet + grade save).
