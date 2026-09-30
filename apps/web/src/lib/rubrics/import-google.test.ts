@@ -11,7 +11,7 @@ import { saveMedia } from "@/lib/media/store";
 import { png } from "@/lib/media/test-files";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { downloadImage, editFormId, type FetchLike, FormsApiError, isGoogleContentUrl } from "./forms-api";
-import { importGoogleForm, optionPoints, rubricFromGoogleForm } from "./import-google";
+import { fetchImages, importGoogleForm, optionPoints, rubricFromGoogleForm } from "./import-google";
 import { mediaOf, normKey, unitsOf } from "./model";
 import { getVersion, saveImportedRubric } from "./repo";
 import { scoreRubric } from "./scoring";
@@ -237,6 +237,16 @@ describe("images via the Forms API", () => {
     );
     expect(failing.weightsApplied).toBe(false);
     expect(failing.warnings.join(" ")).toMatch(/Weights could not be read: HTTP 403/);
+  });
+
+  it("fix 5 — refuses an import whose form id is empty (store and picture check)", async () => {
+    const r = rubricFromGoogleForm(parsed("task-3.1")).rubric;
+    expect(() => saveImportedRubric(db, admin, r, { sourceRef: "  " })).toThrow(/form's id could not be read/);
+    const calls: string[] = [];
+    const out = await fetchImages(r, "", "SYNTHETIC-EDIT-ID-TASK-3-1", { formsAuth: auth, fetchImpl: fakeGoogle(apiFixture("task-3.1"), calls), storeImage });
+    expect(out.missingImages).toHaveLength(2);
+    expect(out.warnings.join(" ")).toMatch(/form id is unknown/);
+    expect(calls).toEqual([]);
   });
 
   it("re-importing the same form is a no-op", async () => {

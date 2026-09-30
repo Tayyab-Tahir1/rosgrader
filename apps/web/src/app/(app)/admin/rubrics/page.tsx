@@ -14,8 +14,9 @@ import { NewRubricDialog } from "./NewRubricDialog";
 
 export const metadata: Metadata = { title: "Grading sheets" };
 
-export default async function RubricsPage() {
+export default async function RubricsPage({ searchParams }: PageProps<"/admin/rubrics">) {
   const admin = await requireAdmin();
+  const { error } = await searchParams;
   const db = getDb();
   const actor = actorOf(admin);
   const rubrics = listRubrics(db, actor);
@@ -28,6 +29,11 @@ export default async function RubricsPage() {
         description="Native rubrics per task: sections, criteria, points, pictures and short videos. Publishing freezes a version; grades keep the version they were given with."
         actions={<NewRubricDialog tasks={tasks} versions={versions} actions={{ create: createRubricAction, importForm: importGoogleAction, duplicate: duplicateAction }} />}
       />
+      {typeof error === "string" && (
+        <p role="alert" className="mx-5 mt-4 rounded-[var(--panel-radius)] bg-fail-bg px-3 py-2 text-xs text-fail">
+          {error}
+        </p>
+      )}
       {rubrics.length === 0 ? (
         <EmptyState icon={ClipboardList} title="No grading sheets yet">
           Start a blank sheet, import a task&apos;s Google Form (structure, Numeric-tab points and pictures), or duplicate one from another course.

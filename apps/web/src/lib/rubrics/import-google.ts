@@ -317,9 +317,12 @@ export async function fetchImages(
   if (!editFormId) {
     return { rubric, missingImages: missing, warnings: [`${missing.length} image(s) not imported: add the form's edit link to fetch them.`], attached: 0 };
   }
+  if (!publishedFormId.trim()) {
+    return { rubric, missingImages: missing, warnings: ["The published form id is unknown, so the edit link can't be checked against it — images not imported."], attached: 0 };
+  }
   try {
     const apiForm = await getForm(editFormId, deps.formsAuth, deps.fetchImpl);
-    if (publishedFormId && apiForm.responderUri && !apiForm.responderUri.includes(publishedFormId)) {
+    if (!apiForm.responderUri || !apiForm.responderUri.includes(publishedFormId)) {
       return { rubric, missingImages: missing, warnings: ["The edit link belongs to a different form than the published link — images not imported."], attached: 0 };
     }
     return await attachFormImages(rubric, apiForm, deps);

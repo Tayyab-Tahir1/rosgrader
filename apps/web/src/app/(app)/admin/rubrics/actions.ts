@@ -48,12 +48,22 @@ const refresh = (rubricId?: number) => {
   if (rubricId) revalidatePath(`/admin/rubrics/${rubricId}/edit`);
 };
 
+/** Run a creating mutation; refusals (archived course, removed task, …) come back to the list as ?error=. */
+function createOrRefuse(run: () => { rubricId: number }): number {
+  try {
+    return run().rubricId;
+  } catch (error) {
+    const message = refusal(error);
+    if (message) redirect(`/admin/rubrics?error=${encodeURIComponent(message)}`);
+    throw error;
+  }
+}
+
 export async function createRubricAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const { rubricId } = createRubric(getDb(), actorOf(admin), {
-    title: String(formData.get("title") ?? ""),
-    taskId: optionalId(formData.get("taskId")),
-  });
+  const rubricId = createOrRefuse(() =>
+    createRubric(getDb(), actorOf(admin), { title: String(formData.get("title") ?? ""), taskId: optionalId(formData.get("taskId")) }),
+  );
   refresh();
   redirect(`/admin/rubrics/${rubricId}/edit`);
 }
@@ -112,10 +122,12 @@ export async function assignAction(formData: FormData): Promise<void> {
 
 export async function duplicateAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const { rubricId } = duplicateRubric(getDb(), actorOf(admin), toId(formData.get("versionId")), {
-    taskId: optionalId(formData.get("taskId")),
-    title: String(formData.get("title") ?? ""),
-  });
+  const rubricId = createOrRefuse(() =>
+    duplicateRubric(getDb(), actorOf(admin), toId(formData.get("versionId")), {
+      taskId: optionalId(formData.get("taskId")),
+      title: String(formData.get("title") ?? ""),
+    }),
+  );
   refresh();
   redirect(`/admin/rubrics/${rubricId}/edit`);
 }

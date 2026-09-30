@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
+import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { auditLog, courses, grades, media, rubrics, rubricVersions, type RubricVersionRow, taskRubric, tasks, users } from "@/lib/db/schema";
@@ -58,6 +59,16 @@ function isGraded(db: Pick<Db, "select">, versionId: number): boolean {
   return (db.select({ n: count() }).from(grades).where(eq(grades.rubricVersionId, versionId)).get()?.n ?? 0) > 0;
 }
 
+/**
+ * A sheet may only be linked to a task that can still be graded: its course is not archived (S2's
+ * `assertTaskWritable`) and the Moodle assignment was not removed.
+ */
+function assertTaskUsable(db: Pick<Db, "select">, taskId: number): void {
+  assertTaskWritable(db, taskId);
+  const task = db.select({ removedAt: tasks.removedAt, title: tasks.title }).from(tasks).where(eq(tasks.id, taskId)).get();
+  if (task?.removedAt) throw new DomainError("task_removed", `“${task.title}” was removed from Moodle and can't take a grading sheet`);
+}
+
 function prepare(content: Rubric): Rubric {
   return withDerivedKeys(rubricSchema.parse(content));
 }
@@ -74,6 +85,7 @@ export function createRubric(db: Db, actor: Actor, input: CreateRubricInput, now
   assertAdmin(db, actor);
   const title = input.title.trim() || "Untitled grading sheet";
   return db.transaction((tx) => {
+    if (input.taskId) assertTaskUsable(tx, input.taskId);
     const rubric = tx
       .insert(rubrics)
       .values({ title, taskId: input.taskId ?? null, source: input.source ?? "native", sourceRef: input.sourceRef ?? null, createdBy: actor.id, createdAt: now, updatedAt: now })
@@ -290,8 +302,7 @@ export function assignToTask(db: Db, actor: Actor, versionId: number, taskId: nu
   db.transaction((tx) => {
     const row = versionRow(tx, versionId);
     if (row.status === "draft") throw new DomainError("not_published", "Publish the sheet before assigning it to a task");
-    const task = tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).get();
-    if (!task) throw new DomainError("not_found", "Task not found");
+    assertTaskUsable(tx, taskId);
     const previous = getTaskRubricVersionId(tx, taskId);
     tx.insert(taskRubric)
       .values({ taskId, rubricVersionId: versionId, assignedBy: actor.id, assignedAt: now })
@@ -339,6 +350,9 @@ export function saveImportedRubric(
   now: Date = new Date(),
 ): { rubricId: number; versionId: number; outcome: ImportOutcome } {
   assertAdmin(db, actor);
+  // Re-import matches on the form id; without one, two different forms would collide.
+  if (!opts.sourceRef.trim()) throw new DomainError("no_form_id", "The form's id could not be read — import refused");
+  if (opts.taskId) assertTaskUsable(db, opts.taskId);
   const existing = db
     .select()
     .from(rubrics)
@@ -432,14 +446,14 @@ export interface TaskBrief {
   courseName: string | null;
 }
 
-/** Tasks of every course (removed assignments excluded), for "assign to task" and "duplicate into". */
+/** Tasks that can take a sheet (active courses, assignments still in Moodle), for "assign" and "duplicate into". */
 export function listTaskBriefs(db: Db, actor: Actor): TaskBrief[] {
   assertAdmin(db, actor);
   return db
     .select({ id: tasks.id, slug: tasks.slug, title: tasks.title, courseName: courses.name })
     .from(tasks)
-    .leftJoin(courses, eq(courses.id, tasks.courseId))
-    .where(isNull(tasks.removedAt))
+    .innerJoin(courses, eq(courses.id, tasks.courseId))
+    .where(and(isNull(tasks.removedAt), eq(courses.status, "active")))
     .orderBy(asc(courses.name), asc(tasks.sortOrder), asc(tasks.id))
     .all();
 }

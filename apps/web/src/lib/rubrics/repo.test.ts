@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, courses, grades, rubricVersions, students, tasks } from "@/lib/db/schema";
+import { auditLog, courses, grades, rubricVersions, students, taskRubric, tasks } from "@/lib/db/schema";
 import { saveMedia } from "@/lib/media/store";
 import { png } from "@/lib/media/test-files";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
@@ -24,6 +24,7 @@ import {
   getVersionForGrading,
   listPublishedVersions,
   listRubrics,
+  listTaskBriefs,
   markVersionGraded,
   publishVersion,
   saveDraft,
@@ -246,6 +247,46 @@ describe("rubric repository", () => {
       const { versionId } = createRubric(db, admin, { title: "S", content: content() });
       publishVersion(db, admin, versionId);
       expect(() => attachMediaIds(db, admin, versionId, {})).toThrow(RubricLockedError);
+    });
+  });
+
+  describe("fix 2 — archived courses and removed tasks", () => {
+    const archivedTask = () => {
+      const c = db.insert(courses).values({ moodleCourseId: 11111, name: "IAS0220 2025 (archived)", status: "archived", createdAt: new Date() }).returning().get();
+      return db.insert(tasks).values({ courseId: c.id, slug: "task-old", title: "Old task", createdAt: new Date() }).returning().get().id;
+    };
+    const removedTask = () => {
+      const c = db.select().from(courses).get()!;
+      return db.insert(tasks).values({ courseId: c.id, slug: "task-gone", title: "Removed task", removedAt: new Date(), createdAt: new Date() }).returning().get().id;
+    };
+    const published = () => {
+      const { versionId } = createRubric(db, admin, { title: "S", content: content() });
+      publishVersion(db, admin, versionId);
+      return versionId;
+    };
+
+    it("refuses to assign a sheet to a task of an archived course or a removed task", () => {
+      const v = published();
+      expect(() => assignToTask(db, admin, v, archivedTask())).toThrow(/archived/);
+      expect(() => assignToTask(db, admin, v, removedTask())).toThrow(/removed/);
+      expect(db.select().from(taskRubric).all()).toEqual([]);
+    });
+
+    it("refuses to link a new, duplicated or imported sheet to such tasks", () => {
+      const v = published();
+      const archived = archivedTask();
+      const removed = removedTask();
+      expect(() => createRubric(db, admin, { title: "x", taskId: archived })).toThrow(/archived/);
+      expect(() => createRubric(db, admin, { title: "x", taskId: removed })).toThrow(/removed/);
+      expect(() => duplicateRubric(db, admin, v, { taskId: archived })).toThrow(/archived/);
+      expect(() => saveImportedRubric(db, admin, { ...content(), source: "google_form" }, { sourceRef: "form-x", taskId: removed })).toThrow(/removed/);
+      expect(listRubrics(db, admin).map((r) => r.title)).toEqual(["S"]);
+    });
+
+    it("the task picker lists only writable, current tasks", () => {
+      archivedTask();
+      removedTask();
+      expect(listTaskBriefs(db, admin).map((t) => t.title)).toEqual(["Task 3.1"]);
     });
   });
 });
