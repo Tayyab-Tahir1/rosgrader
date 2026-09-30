@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 const VERSION = "v1";
 const ALGORITHM = "aes-256-gcm";
 const IV_BYTES = 12;
+const TAG_BYTES = 16;
 
 function secretKey(): Buffer {
   const raw = process.env.ROSGRADER_SECRET_KEY;
@@ -32,7 +33,10 @@ export function decrypt(envelope: string): string {
     throw new Error("Unsupported or malformed envelope");
   }
   const [, iv, tag, ct] = parts.map((p) => Buffer.from(p, "base64url"));
-  const decipher = createDecipheriv(ALGORITHM, secretKey(), iv);
+  if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) {
+    throw new Error("Unsupported or malformed envelope");
+  }
+  const decipher = createDecipheriv(ALGORITHM, secretKey(), iv, { authTagLength: TAG_BYTES });
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
 }

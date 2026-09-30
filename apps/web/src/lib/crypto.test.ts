@@ -43,6 +43,14 @@ describe("crypto", () => {
     expect(() => decrypt([v, iv, badTag.toString("base64url"), ct].join("."))).toThrow();
   });
 
+  it("rejects a truncated auth tag or a wrong-length IV", () => {
+    const [v, iv, tag, ct] = encrypt("secret value").split(".");
+    const shortTag = Buffer.from(tag, "base64url").subarray(0, 8).toString("base64url");
+    expect(() => decrypt([v, iv, shortTag, ct].join("."))).toThrow();
+    const shortIv = Buffer.from(iv, "base64url").subarray(0, 8).toString("base64url");
+    expect(() => decrypt([v, shortIv, tag, ct].join("."))).toThrow();
+  });
+
   it("fails to decrypt with the wrong key", () => {
     const sealed = encrypt("secret value");
     process.env.ROSGRADER_SECRET_KEY = KEY_B;
