@@ -66,3 +66,31 @@ def test_unconfigured_root(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CHECKER_DATA_ROOT", raising=False)
     resp = TestClient(app).post("/analyse", json={"task_id": "task-2", "submission_path": "x.zip"})
     assert resp.status_code == 500
+
+
+@pytest.mark.parametrize("path", ["", ".", "./", "task-2/.."])
+def test_7_data_root_itself_is_rejected(client: TestClient, path: str) -> None:
+    resp = client.post("/analyse", json={"task_id": "task-2", "submission_path": path})
+    assert resp.status_code == 400 and "outside data root" in resp.json()["detail"]
+
+
+def test_7_nul_byte_is_a_400(client: TestClient) -> None:
+    resp = client.post("/analyse", json={"task_id": "task-2", "submission_path": "task-2/s1.zip\u0000x"})
+    assert resp.status_code == 400 and "invalid path" in resp.json()["detail"]
+
+
+def test_q3_timeout_returns_a_valid_error_report(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHECKER_ANALYSE_TIMEOUT_S", "0.01")
+    resp = client.post("/analyse", json={"task_id": "task-2", "submission_path": "task-2/s1.zip"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert (body["status"], body["reason"]) == ("error", "timeout")
+    assert body["checks"][0]["id"] == "analysis.timeout" and body["schema_version"] == "1"
+    assert all(r["answer"] is None and r["basis"] == "needs_human" for r in body["rubric"])
+
+
+def test_q3_child_crash_becomes_error_report(tmp_path: Path) -> None:
+    from checker.app import analyse_isolated
+
+    report = analyse_isolated("task-2", tmp_path / "does-not-exist.zip", [], False, timeout=60)
+    assert report.status == "error" and report.checks[0].id in ("submission.unpack", "analysis.crash")

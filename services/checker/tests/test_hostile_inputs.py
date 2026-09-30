@@ -44,7 +44,7 @@ def test_constant_chains_do_not_hang_or_crash() -> None:
 def test_self_referencing_list_name(make_pkg) -> None:
     body = "import random\nV = V\nx = random.choice(V)\n"
     sub = make_pkg({"ias0220_912345/ias0220_912345/random_walker.py": body})
-    assert REGISTRY["ros.random_values"](sub, {"file": "random_walker.py"}).status == "fail"
+    assert REGISTRY["ros.random_values"](sub, {"file": "random_walker.py"}).status == "warn"  # unresolved
 
 
 def test_unterminated_comments_are_linear() -> None:

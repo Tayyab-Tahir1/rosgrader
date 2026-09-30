@@ -45,7 +45,7 @@ def test_nodes_location_variants(load_sub, make_pkg) -> None:
 def test_only_desired(load_sub, make_pkg) -> None:
     assert run(load_sub("task-2", "good"), "files.only_desired").status == "pass"
     junk = run(load_sub("task-2", "extra-build-dir"), "files.only_desired")
-    assert junk.status == "fail" and "build/" in junk.details["build_artifacts"]
+    assert junk.status == "warn" and "build/" in junk.details["build_artifacts"]  # build_dirs: almost (default)
     cache = make_pkg({f"{PKG}/package.xml": "<package/>", f"{PKG}/{PKG}/__pycache__/a.cpython-312.pyc": "x"})
     assert run(cache, "files.only_desired").status == "warn"
 

@@ -4,13 +4,21 @@ from pathlib import Path
 
 import pytest
 
+from checker import sandbox
 from checker.sandbox import RunResult, SandboxConfig, availability, build_command, interpret, run_build
+
+
+@pytest.fixture(autouse=True)
+def not_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sandbox refuses to run as root; this cloud container runs tests as root."""
+    monkeypatch.setattr(sandbox.os, "geteuid", lambda: 1000)
 
 
 def fake_cfg(tmp_path: Path, **kw) -> SandboxConfig:
     ros = tmp_path / "ros"
     ros.mkdir(exist_ok=True)
     (ros / "setup.bash").write_text("# fake\n")
+    kw.setdefault("systemd_run", None)
     return SandboxConfig(ros_dir=ros, bwrap="/usr/bin/bwrap", **kw)
 
 
@@ -76,3 +84,50 @@ def test_runner_oserror_is_skipped(tmp_path: Path) -> None:
         raise OSError("exec format error")
 
     assert run_build(tmp_path, "p", fake_cfg(tmp_path), runner).status == "skipped"
+
+
+def test_cgroup_scope_wraps_bwrap_with_caps_dropped(tmp_path: Path) -> None:
+    cfg = fake_cfg(tmp_path, systemd_run="/usr/bin/systemd-run")
+    argv = build_command(cfg, tmp_path / "pkg", "ias0220_912345", cgroup=True)
+    assert argv[:10] == ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax=2G",
+                         "-p", "TasksMax=128", "-p", "CPUQuota=200%"]
+    bwrap_at = argv.index("/usr/bin/bwrap")
+    assert argv[bwrap_at - 1] == "--"
+    assert argv[argv.index("--cap-drop") + 1] == "ALL"
+    assert cfg.nproc == 64 and SandboxConfig().nproc == 64
+
+
+def test_scope_used_and_reported(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv, timeout, preexec):
+        calls.append(argv)
+        return RunResult(0, "Starting >>> p\nSummary: 1 package finished")
+
+    out = run_build(tmp_path, "p", fake_cfg(tmp_path, systemd_run="/usr/bin/systemd-run"), runner)
+    assert out.status == "ok" and out.details == {"cgroup": True} and calls[0][0] == "/usr/bin/systemd-run"
+
+
+def test_scope_failure_falls_back_to_rlimits(tmp_path: Path) -> None:
+    outputs = iter([RunResult(1, "Failed to connect to bus: No medium found"), RunResult(0, "Summary: ok")])
+    calls: list[list[str]] = []
+
+    def runner(argv, timeout, preexec):
+        calls.append(argv)
+        return next(outputs)
+
+    out = run_build(tmp_path, "p", fake_cfg(tmp_path, systemd_run="/usr/bin/systemd-run"), runner)
+    assert out.status == "ok" and out.details["cgroup"] is False and "bus" in out.details["cgroup_note"]
+    assert calls[1][0] == "/usr/bin/bwrap"
+
+
+def test_no_systemd_run_notes_rlimits_only(tmp_path: Path) -> None:
+    out = run_build(tmp_path, "p", fake_cfg(tmp_path), lambda *a: RunResult(0, "Summary: ok"))
+    assert out.details == {"cgroup": False, "cgroup_note": "systemd-run not available; rlimits only"}
+
+
+def test_refuses_to_run_as_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox.os, "geteuid", lambda: 0)
+    called: list[bool] = []
+    out = run_build(tmp_path, "p", fake_cfg(tmp_path), lambda *a: called.append(True) or RunResult(0, ""))
+    assert out.status == "skipped" and "root" in out.reason and not called

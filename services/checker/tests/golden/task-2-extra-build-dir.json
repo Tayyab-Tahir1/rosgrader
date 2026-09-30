@@ -15,7 +15,7 @@
     "confidence": 0.95
   },
   "Criterion 1. General respect of the structure [There are only desired files]": {
-    "answer": "No",
+    "answer": "Almost, with slight error",
     "basis": "auto",
     "confidence": 0.7
   },

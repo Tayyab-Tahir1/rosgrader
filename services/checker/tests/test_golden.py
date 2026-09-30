@@ -48,7 +48,16 @@ FLIPS: dict[tuple[str, str], dict[str, tuple[str | None, str]]] = {
         "Displays the position on the terminal": ("No", "auto"),
         "The Odometer node subscribes to both topics published by wlker node.": ("No", "auto"),
     },
-    ("task-2", "extra-build-dir"): {"There are only desired files": ("No", "auto")},
+    ("task-2", "extra-build-dir"): {"There are only desired files": (YAN, "auto")},  # build dirs: almost (Q2)
+    ("task-2", "param-topic"): {
+        'Publishes to the topic "/velocity"': (None, "needs_human"),
+        'Messages on "/velocity" are published at a frequency of 2 Hz': ("Yes", "needs_human"),
+        'Messages on the "/velocity" topic are of type "geometry_msgs/Vector3"': (None, "needs_human"),
+        'Messages of the topic "/velocity" are displayed on the terminal': ("Yes", "needs_human"),
+        "The Odometer node subscribes to both topics published by wlker node.": (None, "needs_human"),
+    },
+    ("task-2", "sleep-loop"): {},
+    ("task-2", "star-import"): {},
     ("task-2", "bad-package-name"): {
         "Nodes are in the ias02220_xxxxxx/ias0220_xxxxxx or ias02220_xxxxxx/src folder": (YAN, "auto")},
     ("task-2", "bonus"): {
@@ -59,6 +68,11 @@ FLIPS: dict[tuple[str, str], dict[str, tuple[str | None, str]]] = {
     },
     ("task-3.1", "wrong-spacing"): {"Wheel spacing is 0.35m": ("No", "auto")},
     ("task-3.1", "wrong-joint-names"): {"base_to_left_wheel": ("No", "auto"), "base_to_right_wheel": ("No", "auto")},
+    ("task-3.1", "frame-include"): {},
+    ("task-3.1", "wheel-axis-on-joint"): {
+        "Left and right wheels are continuous around z (around the blue axis of the wheel, see the relevant lines "
+        "below).": ("No", "auto"),
+        "The z axis of the left and right wheels is coaxial with the y axis of the base_body": ("No", "auto")},
     ("task-3.1", "missing-visuals"): {"All links have a visual property": (VIS_ERR, "auto")},
     ("task-3.1", "missing-screenshot"): {
         "There is a screenshot called robot_mujoco_view_task3.png (or robot_mujoco_task3.png, also allow jpeg or "
