@@ -38,9 +38,59 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
    **rotation dialog** when the grader graded this student before (confirm → `overrideConfirmed`); Save → DB
    grade + S2 `appendRow` to the responses sheet (idempotent: re-save updates DB and appends a correction row
    only after confirmation — describe behaviour in PR) → next student.
-3. **Allocation** `src/lib/allocation/` (pure, tested) + `/admin/tasks/[task]/allocation`: auto-assign
-   (balance + minimise repeat pairs using prior grades/allocations), manual reassign with rotation warning,
-   "unassigned" pool.
+2b. **Similarity (possible copying) made prominent** (user request 2026-09-30):
+   - Queue: a "Similar to …" warning chip on any analysed student whose top similarity ≥ 0.5 (red ≥ 0.8).
+   - Review: a Similarity panel listing matched students (name + code + score + shared files) with a
+     **side-by-side diff** of each shared file (theirs vs this student's), highlights on matching regions.
+   - Admin: `/admin/similarity` per task — all pairs ≥ threshold, sortable, with who graded each side; threshold
+     configurable per task (default 0.5 flag / 0.8 strong).
+   - Wording is neutral ("high similarity — review"), never "plagiarism"; the checker never changes a grade for it.
+2c. **Editing auto answers before saving** (user request 2026-09-30): every auto answer is only a suggestion —
+   any option can be changed with one click (keyboard too); a changed row shows **"edited · auto said X"** with an
+   undo-to-auto control; an "Accept all auto" button exists but still requires Save; Save shows a summary
+   ("27 auto kept · 3 edited · 2 answered manually"). Store both the auto answer and the final answer per row in
+   the grade record (analysis run id + overrides), so admins can later measure checker accuracy
+   (`/admin/overview` → per-task "auto agreement %").
+2d. **Rotation warning up front, on the list** (user request 2026-09-30): the grader must see it *before*
+   opening a student.
+   - Queue row: an amber **"You graded in Task 2, 3.1"** chip (all earlier tasks of this course where this
+     grader graded the student) with tooltip; a summary above the table ("3 of your 10 students were graded by
+     you before"); a filter/toggle "Hide / show students I graded before"; sort puts them last by default.
+   - **Visual treatment**: the whole row is highlighted — amber left accent bar (3–4 px) + subtle amber-tinted
+     row background (semantic token `--status-rotation-*`, AA contrast in light and dark), plus the chip with a
+     history icon. Highlight survives hover/selected states (combine, don't replace).
+   - **Hover card** (Radix HoverCard / Tooltip; also opens on keyboard focus and on tap for touch) showing, per
+     earlier task: task name, date you graded, points you gave, your comment-to-student first line, and a link
+     "Open that grade" (read-only); plus "Other graders of this student: Task 1 · Grader Beta". Same card on the
+     admin allocation board cells.
+   - Row action right in the queue (no need to open the student): **"Drop"** (optional reason, e.g. "graded
+     before"; allowed until grading has started) → the student leaves the grader's list and appears in the
+     admin's **Unassigned** pool with the reason; audited. Graders never take or swap others' students.
+   - Opening such a student asks for confirmation **before** the review workspace loads and **before** any
+     analysis runs (no wasted checker run if the grader backs out); confirming records `overrideConfirmed`.
+   - Admin allocation board shows the same chip on every student×grader cell and the Unassigned pool (dropped,
+     with reasons, + newly eligible) with one-click reassign to any grader **or to themselves**.
+3. **Allocation** `src/lib/allocation/` (pure, tested) + `/admin/tasks/[task]/allocation` — PLAN §3 "Allocation
+   (updated)": **"Distribute"** button (admin) assigns only **eligible** students (Moodle status submitted; not
+   graded; not under an extension whose extended deadline is still in the future → shown as "Waiting —
+   extension until …"; no-submission and draft excluded; late included + flagged) evenly across active graders
+   **including admins** (per-task toggle "include me"), minimising repeat grader–student pairs; preview before
+   apply; **"Distribute new"** for later arrivals; manual reassign (drag or menu) with rotation warning;
+   Unassigned pool (dropped + newly eligible). Tests: eligibility matrix (submitted/draft/new/extension
+   future/extension past/late/graded), balance ±1, repeat-pair minimisation, admin-as-grader, idempotent
+   "Distribute new".
+3b. **Balancing, drops, under-loaded graders** (user request 2026-09-30, PLAN §3 "Allocation (updated)"):
+   - Pool = active graders + admins with the **"I grade students"** profile switch on (default on for admins;
+     per-task "include me" override on the Distribute preview).
+   - Uneven split: ⌊n/g⌋ each + remainder as +1 to r people, **rotating across tasks** (who got +1 last task goes
+     last; tie-break fewer total students this course); preview shows each person's count (e.g. "9 · 9 · 8 · 8 · 8").
+   - Dropped student: badge **"Dropped by <name> · <relative time> · <reason> — needs reassignment"** (warn colour)
+     in the Unassigned pool, admin overview matrix cell and student timeline; stays until reassigned; audited.
+   - Reassign dialog suggests graders **below fair share** first ("Grader Beta · 6 of fair 8 · can take 2"),
+     with rotation warnings; allocation board highlights under-loaded graders and shows over/under per person;
+     one-click "Rebalance dropped" assigns all dropped students to the under-loaded graders (preview → apply).
+   - Tests: 25 students / 4 graders → 7·6·6·6 then next task the +1 rotates; admin with switch off excluded;
+     drop → pool badge; rebalance picks under-loaded graders and avoids repeat pairs when possible.
 4. **Admin**: `/admin/overview` (students × tasks matrix), `/admin/graders` (assigned/done/remaining/avg time),
    `/admin/students/[id]` (timeline), `/admin/users` (users + invites, role-first invite flow, copy link once),
    `/admin/tasks` (Moodle assignment ↔ form URL ↔ responses sheet ↔ spec, "parse form" preview, weights preview),
