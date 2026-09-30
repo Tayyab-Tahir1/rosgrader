@@ -11,9 +11,11 @@ import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
 import { allocations, grades, students } from "@/lib/db/schema";
+import { ScoreBreakdown } from "@/components/grades/ScoreBreakdown";
+import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
 import { notFoundOn, taskIdParam } from "../../../_lib/context";
-import { shortDate } from "../../../_lib/view";
+import { scoreView, shortDate } from "../../../_lib/view";
 import { confirmRotationAction } from "../../../queue/[task]/actions";
 
 export const metadata: Metadata = { title: "Review" };
@@ -46,6 +48,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   if (!student) notFoundOn(new Error("student"));
   const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
   const graded = db.select({ id: grades.id }).from(grades).where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true))).get();
+  const score = loadScores(db, [taskId]).get(scoreKey(taskId, studentId)) ?? null;
   const mine = (priorGradings(db, taskId, [studentId]).get(studentId) ?? []).filter((g) => g.graderId === user.id);
 
   // Rotation: ask before the workspace loads and before any analysis runs (PLAN §3).
@@ -101,6 +104,14 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           </Button>
         }
       />
+      {score && (score.adjustments.length > 0 || score.override || score.rubricScore !== null) && (
+        <section aria-labelledby="points-title" className="mx-5 mt-4 max-w-lg rounded-[var(--panel-radius)] border border-rule bg-surface p-4">
+          <h2 id="points-title" className="mb-2 text-sm font-semibold">
+            Points
+          </h2>
+          <ScoreBreakdown score={scoreView(score)} />
+        </section>
+      )}
       <EmptyState icon={History} title="Review workspace">
         The grading workspace (code viewer, checker report and the shared grading sheet) opens here.
       </EmptyState>

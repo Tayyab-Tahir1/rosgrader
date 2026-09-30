@@ -1,5 +1,7 @@
 import "server-only";
 import type { RotationEntryView } from "@/components/allocation/RotationCard";
+import type { ScoreView } from "@/components/grades/ScoreBreakdown";
+import type { ScoreRecord } from "@/lib/grades/repo";
 import type { PriorGrading } from "@/lib/allocation/rotation";
 import { formatPoints } from "@/lib/grades/score";
 
@@ -60,4 +62,15 @@ export function rotationEntries(list: PriorGrading[], studentId: number, canOpen
     comment: p.commentFirstLine,
     href: canOpen(p) ? `/review/${p.taskId}/${studentId}?view=1` : null,
   }));
+}
+
+/** Read-only score parts for the grader / admin views. */
+export function scoreView(r: ScoreRecord): ScoreView {
+  return {
+    rubricScore: r.rubricScore,
+    adjustments: r.adjustments.map((a) => ({ id: a.id, points: a.points, reason: a.reason, system: a.kind === "late_penalty" })),
+    override: r.override ? { value: r.override.value, reason: r.override.reason } : null,
+    computed: r.computed,
+    final: r.final,
+  };
 }

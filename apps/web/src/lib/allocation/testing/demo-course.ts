@@ -51,7 +51,7 @@ export function seedDemoCourse(db: Db, opts: { moodleCourseId: number; base: num
 
   // Task 1: everyone submitted, graded round-robin.
   students.forEach((s, i) => {
-    makeSubmission(db, t1.id, s.id, { at: due(-21), late: i === 2, version: `t1-${s.id}` });
+    makeSubmission(db, t1.id, s.id, { at: i === 2 ? new Date(due(-20).getTime() + 26 * HOUR) : due(-21), late: i === 2, version: `t1-${s.id}` });
     const g = team[i % team.length];
     makeAllocation(db, t1.id, s.id, g.id, due(-19), admin.id);
     makeGrade(db, t1.id, s.id, g.id, 6 + ((i * 7) % 9) / 2, {

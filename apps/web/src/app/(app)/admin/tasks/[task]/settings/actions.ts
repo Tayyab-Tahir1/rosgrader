@@ -9,6 +9,7 @@ import { tasks } from "@/lib/db/schema";
 import { fetchForm } from "@/lib/google/form-parser";
 import { readWeights, sheetsClientFromEnv } from "@/lib/google/sheets";
 import { weightFor } from "@/lib/google/weights";
+import { recomputeLatePenalties } from "@/lib/grades/adjustments";
 import { updateTaskMapping, updateTaskSettings } from "@/lib/grades/settings";
 
 export type SettingsState = { ok?: string; error?: string };
@@ -73,8 +74,10 @@ export async function saveSettingsAction(_prev: SettingsState, formData: FormDat
         graceMinutes: num(formData.get("penaltyGrace"), 0),
       },
     });
+    // A changed late-penalty rule applies to the grades already saved (visible system adjustments).
+    const { changed } = recomputeLatePenalties(getDb(), actorOf(admin), taskId);
     revalidatePath(`/admin/tasks/${taskId}/settings`);
-    return { ok: "Settings saved." };
+    return { ok: changed > 0 ? `Settings saved; late penalty updated on ${changed} grade${changed > 1 ? "s" : ""}.` : "Settings saved." };
   } catch (error) {
     return refusal(error);
   }

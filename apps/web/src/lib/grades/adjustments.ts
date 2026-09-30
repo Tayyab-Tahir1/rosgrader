@@ -1,0 +1,168 @@
+import { and, eq, isNull } from "drizzle-orm";
+import { audit } from "@/lib/audit";
+import { assertAdmin } from "@/lib/auth/authorize";
+import { type Actor, DomainError } from "@/lib/auth/types";
+import type { Db } from "@/lib/db/db";
+import { gradeAdjustments, grades, type LatePenaltyConfig, scoreOverrides, submissions, tasks } from "@/lib/db/schema";
+import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { round2 } from "./score";
+import { taskSettingsOf } from "./settings";
+
+type Tx = Pick<Db, "select" | "insert" | "update">;
+
+export const REASON_MAX = 200;
+const DAY_MS = 86_400_000;
+
+function reasonOf(text: string): string {
+  const r = text.trim().replace(/\s+/g, " ").slice(0, REASON_MAX);
+  if (!r) throw new DomainError("reason_required", "A reason is required");
+  return r;
+}
+
+function pointsOf(value: number, what: string): number {
+  if (!Number.isFinite(value) || Math.abs(value) > 1000) throw new DomainError("invalid_points", `${what} must be a number between −1000 and 1000`);
+  return round2(value);
+}
+
+/**
+ * Automatic late penalty in points (≥ 0) for one submission: whole started days after the effective deadline
+ * (the later of due date and extension) and the grace period, times points per day, capped. 0 when off.
+ */
+export function latePenaltyPoints(
+  config: LatePenaltyConfig,
+  input: { submittedAt: Date | null; dueAt: Date | null; extensionUntil: Date | null },
+): { points: number; daysLate: number } {
+  if (!config.enabled || !input.submittedAt || !input.dueAt) return { points: 0, daysLate: 0 };
+  const deadline = Math.max(input.dueAt.getTime(), input.extensionUntil?.getTime() ?? 0);
+  const lateMs = input.submittedAt.getTime() - deadline - config.graceMinutes * 60_000;
+  if (lateMs <= 0) return { points: 0, daysLate: 0 };
+  const daysLate = Math.ceil(lateMs / DAY_MS);
+  const raw = daysLate * config.pointsPerDay;
+  return { points: round2(config.cap === null ? raw : Math.min(raw, config.cap)), daysLate };
+}
+
+function assertCanAdjust(tx: Tx, actor: Actor, taskId: number): void {
+  assertAdmin(tx, actor);
+  assertTaskWritable(tx, taskId);
+}
+
+/** Admin: ± points with a required reason (e.g. "bonus: extra feature"). */
+export function addAdjustment(db: Db, actor: Actor, taskId: number, studentId: number, points: number, reason: string, now = new Date()) {
+  const p = pointsOf(points, "Points");
+  if (p === 0) throw new DomainError("invalid_points", "An adjustment of 0 points changes nothing");
+  const r = reasonOf(reason);
+  return db.transaction((tx) => {
+    assertCanAdjust(tx, actor, taskId);
+    const row = tx.insert(gradeAdjustments).values({ taskId, studentId, kind: "manual", points: p, reason: r, createdBy: actor.id, createdAt: now }).returning().get();
+    audit(tx, { actorId: actor.id, action: "grade.adjustment_add", target: `task:${taskId}/student:${studentId}`, meta: { id: row.id, points: p, reason: r } }, now);
+    return row;
+  });
+}
+
+/** Admin: remove an adjustment (kept for history with removedAt). System late penalties are recomputed, not removed. */
+export function removeAdjustment(db: Db, actor: Actor, adjustmentId: number, now = new Date()): void {
+  db.transaction((tx) => {
+    const row = tx.select().from(gradeAdjustments).where(eq(gradeAdjustments.id, adjustmentId)).get();
+    if (!row || row.removedAt) throw new DomainError("adjustment_not_found", "Adjustment not found");
+    assertCanAdjust(tx, actor, row.taskId);
+    if (row.kind === "late_penalty") throw new DomainError("system_adjustment", "Late penalties follow the task's late-penalty settings");
+    tx.update(gradeAdjustments).set({ removedAt: now, removedBy: actor.id }).where(eq(gradeAdjustments.id, adjustmentId)).run();
+    audit(
+      tx,
+      { actorId: actor.id, action: "grade.adjustment_remove", target: `task:${row.taskId}/student:${row.studentId}`, meta: { id: row.id, points: row.points, reason: row.reason } },
+      now,
+    );
+  });
+}
+
+/** Admin, exceptional: the final score becomes `value` (replacing rubric score + adjustments), with a reason. */
+export function setOverride(db: Db, actor: Actor, taskId: number, studentId: number, value: number, reason: string, now = new Date()) {
+  const v = pointsOf(value, "The final score");
+  const r = reasonOf(reason);
+  return db.transaction((tx) => {
+    assertCanAdjust(tx, actor, taskId);
+    const prev = tx
+      .select()
+      .from(scoreOverrides)
+      .where(and(eq(scoreOverrides.taskId, taskId), eq(scoreOverrides.studentId, studentId), isNull(scoreOverrides.clearedAt)))
+      .get();
+    if (prev) tx.update(scoreOverrides).set({ clearedAt: now, clearedBy: actor.id }).where(eq(scoreOverrides.id, prev.id)).run();
+    const row = tx.insert(scoreOverrides).values({ taskId, studentId, value: v, reason: r, createdBy: actor.id, createdAt: now }).returning().get();
+    audit(
+      tx,
+      { actorId: actor.id, action: "grade.override_set", target: `task:${taskId}/student:${studentId}`, meta: { value: v, reason: r, previous: prev?.value ?? null } },
+      now,
+    );
+    return row;
+  });
+}
+
+export function clearOverride(db: Db, actor: Actor, taskId: number, studentId: number, now = new Date()): void {
+  db.transaction((tx) => {
+    assertCanAdjust(tx, actor, taskId);
+    const prev = tx
+      .select()
+      .from(scoreOverrides)
+      .where(and(eq(scoreOverrides.taskId, taskId), eq(scoreOverrides.studentId, studentId), isNull(scoreOverrides.clearedAt)))
+      .get();
+    if (!prev) throw new DomainError("override_not_found", "There is no override to clear");
+    tx.update(scoreOverrides).set({ clearedAt: now, clearedBy: actor.id }).where(eq(scoreOverrides.id, prev.id)).run();
+    audit(tx, { actorId: actor.id, action: "grade.override_clear", target: `task:${taskId}/student:${studentId}`, meta: { value: prev.value } }, now);
+  });
+}
+
+/**
+ * Bring the system late-penalty adjustment of one task × student in line with the task's settings (inside the
+ * caller's transaction — grade save and "Recompute" use it). Returns the penalty now in force (≥ 0).
+ */
+export function syncLatePenalty(tx: Tx, taskId: number, studentId: number, now = new Date()): number {
+  const task = tx.select().from(tasks).where(eq(tasks.id, taskId)).get();
+  const sub = tx.select().from(submissions).where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId))).get();
+  const config = taskSettingsOf(tx, taskId).latePenalty;
+  const { points, daysLate } = latePenaltyPoints(config, {
+    submittedAt: sub?.timemodified ?? null,
+    dueAt: task?.dueAt ?? null,
+    extensionUntil: sub?.extensionUntil ?? null,
+  });
+  const current = tx
+    .select()
+    .from(gradeAdjustments)
+    .where(and(eq(gradeAdjustments.taskId, taskId), eq(gradeAdjustments.studentId, studentId), eq(gradeAdjustments.kind, "late_penalty"), isNull(gradeAdjustments.removedAt)))
+    .all();
+  if (current.length === 1 && current[0].points === -points && points > 0) return points;
+  for (const c of current) tx.update(gradeAdjustments).set({ removedAt: now }).where(eq(gradeAdjustments.id, c.id)).run();
+  if (points > 0) {
+    const reason = `late penalty: ${daysLate} day${daysLate > 1 ? "s" : ""} late × ${config.pointsPerDay}${config.cap !== null && points === config.cap ? ` (cap ${config.cap})` : ""}`;
+    tx.insert(gradeAdjustments).values({ taskId, studentId, kind: "late_penalty", points: -points, reason, createdBy: null, createdAt: now }).run();
+  }
+  if (current.length > 0 || points > 0) {
+    audit(tx, { actorId: null, action: "grade.late_penalty", target: `task:${taskId}/student:${studentId}`, meta: { points: -points, daysLate } }, now);
+  }
+  return points;
+}
+
+/** Admin: re-apply the late-penalty rule to every graded student of a task (after changing the settings). */
+export function recomputeLatePenalties(db: Db, actor: Actor, taskId: number, now = new Date()): { changed: number; penalised: number } {
+  return db.transaction((tx) => {
+    assertCanAdjust(tx, actor, taskId);
+    const graded = tx
+      .select({ studentId: grades.studentId })
+      .from(grades)
+      .where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true)))
+      .all();
+    let changed = 0;
+    let penalised = 0;
+    for (const g of graded) {
+      const before = tx
+        .select({ p: gradeAdjustments.points })
+        .from(gradeAdjustments)
+        .where(and(eq(gradeAdjustments.taskId, taskId), eq(gradeAdjustments.studentId, g.studentId), eq(gradeAdjustments.kind, "late_penalty"), isNull(gradeAdjustments.removedAt)))
+        .get()?.p ?? 0;
+      const now_ = syncLatePenalty(tx, taskId, g.studentId, now);
+      if (-now_ !== before) changed += 1;
+      if (now_ > 0) penalised += 1;
+    }
+    audit(tx, { actorId: actor.id, action: "grade.late_penalty_recompute", target: `task:${taskId}`, meta: { changed, penalised } }, now);
+    return { changed, penalised };
+  });
+}
