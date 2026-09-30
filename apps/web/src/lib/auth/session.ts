@@ -1,0 +1,66 @@
+import { eq } from "drizzle-orm";
+import { randomToken, sha256 } from "@/lib/crypto";
+import type { Db } from "@/lib/db/db";
+import { sessions, type User, users } from "@/lib/db/schema";
+
+export const SESSION_COOKIE = "rg_session";
+export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+/** Skip the sliding-expiry write when the session was refreshed less than a minute ago. */
+const SLIDE_THRESHOLD_MS = 60 * 1000;
+
+export interface CreateSessionOptions {
+  userAgent?: string | null;
+  now?: Date;
+}
+
+export function createSession(db: Db, userId: number, opts: CreateSessionOptions = {}) {
+  const now = opts.now ?? new Date();
+  const token = randomToken(32);
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+  db.insert(sessions)
+    .values({ id: sha256(token), userId, expiresAt, createdAt: now, userAgent: opts.userAgent?.slice(0, 256) ?? null })
+    .run();
+  return { token, expiresAt };
+}
+
+export interface ActiveSession {
+  user: User;
+  expiresAt: Date;
+}
+
+/** Resolve a cookie token to its active user, sliding the 12 h expiry; null when invalid or expired. */
+export function lookupSession(db: Db, token: string, now: Date = new Date()): ActiveSession | null {
+  if (!token) return null;
+  const id = sha256(token);
+  const row = db
+    .select({ session: sessions, user: users })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.userId))
+    .where(eq(sessions.id, id))
+    .get();
+  if (!row) return null;
+  if (row.session.expiresAt.getTime() <= now.getTime()) {
+    db.delete(sessions).where(eq(sessions.id, id)).run();
+    return null;
+  }
+  if (!row.user.active) return null;
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+  if (expiresAt.getTime() - row.session.expiresAt.getTime() >= SLIDE_THRESHOLD_MS) {
+    db.update(sessions).set({ expiresAt }).where(eq(sessions.id, id)).run();
+    return { user: row.user, expiresAt };
+  }
+  return { user: row.user, expiresAt: row.session.expiresAt };
+}
+
+export function destroySession(db: Db, token: string): void {
+  if (!token) return;
+  db.delete(sessions).where(eq(sessions.id, sha256(token))).run();
+}
+
+export function destroyUserSessions(db: Pick<Db, "delete">, userId: number): void {
+  db.delete(sessions).where(eq(sessions.userId, userId)).run();
+}
+
+export function sessionCookieOptions(expires: Date, secure: boolean) {
+  return { httpOnly: true, secure, sameSite: "lax" as const, path: "/", expires };
+}

@@ -1,0 +1,88 @@
+import { and, asc, eq, ne } from "drizzle-orm";
+import { audit } from "@/lib/audit";
+import type { Db } from "@/lib/db/db";
+import { type Role, ROLES, users } from "@/lib/db/schema";
+import { assertAdmin } from "./authorize";
+import { destroyUserSessions } from "./session";
+import { type Actor, DomainError } from "./types";
+
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+export interface UserView {
+  id: number;
+  role: Role;
+  active: boolean;
+  email: string;
+  fullName: string;
+  username: string;
+  graderCode: string | null;
+  createdAt: Date;
+  lastLoginAt: Date | null;
+}
+
+function loadTarget(tx: Tx, userId: number) {
+  const target = tx.select().from(users).where(eq(users.id, userId)).get();
+  if (!target) throw new DomainError("not_found", "User not found");
+  return target;
+}
+
+/** Throws unless another active admin remains besides `userId`. */
+function assertNotLastAdmin(tx: Tx, userId: number): void {
+  const other = tx
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.role, "admin"), eq(users.active, true), ne(users.id, userId)))
+    .get();
+  if (!other) {
+    throw new DomainError("last_admin", "The last active admin cannot be demoted or deactivated");
+  }
+}
+
+export function changeRole(db: Db, actor: Actor, userId: number, role: Role, now: Date = new Date()): void {
+  assertAdmin(db, actor);
+  if (!ROLES.includes(role)) throw new DomainError("invalid_role", `Unknown role: ${String(role)}`);
+  db.transaction(
+    (tx) => {
+      const target = loadTarget(tx, userId);
+      if (target.role === role) return;
+      if (target.role === "admin" && target.active) assertNotLastAdmin(tx, userId);
+      tx.update(users).set({ role }).where(eq(users.id, userId)).run();
+      audit(tx, { actorId: actor.id, action: "user.role", target: `user:${userId}`, meta: { from: target.role, to: role } }, now);
+    },
+    { behavior: "immediate" },
+  );
+}
+
+export function setActive(db: Db, actor: Actor, userId: number, active: boolean, now: Date = new Date()): void {
+  assertAdmin(db, actor);
+  db.transaction(
+    (tx) => {
+      const target = loadTarget(tx, userId);
+      if (target.active === active) return;
+      if (!active && target.role === "admin") assertNotLastAdmin(tx, userId);
+      tx.update(users).set({ active }).where(eq(users.id, userId)).run();
+      if (!active) destroyUserSessions(tx, userId);
+      audit(tx, { actorId: actor.id, action: active ? "user.activate" : "user.deactivate", target: `user:${userId}` }, now);
+    },
+    { behavior: "immediate" },
+  );
+}
+
+export function listUsers(db: Db, actor: Actor): UserView[] {
+  assertAdmin(db, actor);
+  return db
+    .select({
+      id: users.id,
+      role: users.role,
+      active: users.active,
+      email: users.email,
+      fullName: users.fullName,
+      username: users.username,
+      graderCode: users.graderCode,
+      createdAt: users.createdAt,
+      lastLoginAt: users.lastLoginAt,
+    })
+    .from(users)
+    .orderBy(asc(users.fullName))
+    .all();
+}

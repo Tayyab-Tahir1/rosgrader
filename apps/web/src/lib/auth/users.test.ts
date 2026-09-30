@@ -1,0 +1,84 @@
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { Db } from "@/lib/db/db";
+import { auditLog, sessions, users } from "@/lib/db/schema";
+import { insertUser, memoryDb, testEnv } from "@/test/helpers";
+import { createSession } from "./session";
+import { AccessDeniedError, type Actor, DomainError } from "./types";
+import { changeRole, listUsers, setActive } from "./users";
+
+describe("user administration", () => {
+  let db: Db;
+  let admin: Actor;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    const u = insertUser(db, "admin");
+    admin = { id: u.id, role: "admin" };
+  });
+
+  const roleOf = (id: number) => db.select().from(users).where(eq(users.id, id)).get()?.role;
+  const activeOf = (id: number) => db.select().from(users).where(eq(users.id, id)).get()?.active;
+
+  it("promotes and demotes users and audits the change", () => {
+    const g = insertUser(db, "grader");
+    changeRole(db, admin, g.id, "admin");
+    expect(roleOf(g.id)).toBe("admin");
+    changeRole(db, admin, g.id, "grader");
+    expect(roleOf(g.id)).toBe("grader");
+    const actions = db.select().from(auditLog).all().map((a) => a.action);
+    expect(actions.filter((a) => a === "user.role")).toHaveLength(2);
+  });
+
+  it("never demotes the last active admin", () => {
+    expect(() => changeRole(db, admin, admin.id, "grader")).toThrow(DomainError);
+    expect(roleOf(admin.id)).toBe("admin");
+  });
+
+  it("never deactivates the last active admin", () => {
+    expect(() => setActive(db, admin, admin.id, false)).toThrow(/last active admin/);
+    expect(activeOf(admin.id)).toBe(true);
+  });
+
+  it("ignores inactive admins when counting admins", () => {
+    insertUser(db, "admin", { active: false });
+    expect(() => changeRole(db, admin, admin.id, "grader")).toThrow(DomainError);
+  });
+
+  it("allows demoting an admin while another active admin remains", () => {
+    const second = insertUser(db, "admin");
+    changeRole(db, admin, second.id, "grader");
+    expect(roleOf(second.id)).toBe("grader");
+  });
+
+  it("deactivates a grader, revoking their sessions, and reactivates them", () => {
+    const g = insertUser(db, "grader");
+    createSession(db, g.id);
+    setActive(db, admin, g.id, false);
+    expect(activeOf(g.id)).toBe(false);
+    expect(db.select().from(sessions).where(eq(sessions.userId, g.id)).all()).toHaveLength(0);
+    setActive(db, admin, g.id, true);
+    expect(activeOf(g.id)).toBe(true);
+  });
+
+  it("rejects unknown users", () => {
+    expect(() => setActive(db, admin, 9999, false)).toThrow(/not found/);
+  });
+
+  it("forbids graders from calling admin functions", () => {
+    const g = insertUser(db, "grader");
+    const other = insertUser(db, "grader");
+    const grader: Actor = { id: g.id, role: "grader" };
+    expect(() => changeRole(db, grader, g.id, "admin")).toThrow(AccessDeniedError);
+    expect(() => setActive(db, grader, other.id, false)).toThrow(AccessDeniedError);
+    expect(() => listUsers(db, grader)).toThrow(AccessDeniedError);
+    expect(roleOf(g.id)).toBe("grader");
+  });
+
+  it("lists users without secrets", () => {
+    insertUser(db, "grader", { encMoodleToken: "v1.secret" });
+    const list = listUsers(db, admin);
+    expect(list).toHaveLength(2);
+    expect(JSON.stringify(list)).not.toContain("v1.secret");
+  });
+});
