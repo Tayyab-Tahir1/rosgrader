@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "4790dab7-e752-4169-b5ac-a76f9b40534a",
+  "id": "07f202c4-a327-4cfb-a2f4-876b38b97822",
   "prevId": "073f79b0-3df4-43f1-a7c8-0b58dded670a",
   "tables": {
     "admin_removal_proposals": {
@@ -268,162 +268,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "allocation_drops": {
-      "name": "allocation_drops",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": true
-        },
-        "task_id": {
-          "name": "task_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "student_id": {
-          "name": "student_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "grader_id": {
-          "name": "grader_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "reason": {
-          "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "dropped_at": {
-          "name": "dropped_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "resolved_at": {
-          "name": "resolved_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "resolved_by": {
-          "name": "resolved_by",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "resolved_to": {
-          "name": "resolved_to",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "allocation_drops_task_idx": {
-          "name": "allocation_drops_task_idx",
-          "columns": [
-            "task_id"
-          ],
-          "isUnique": false
-        },
-        "allocation_drops_open_unique": {
-          "name": "allocation_drops_open_unique",
-          "columns": [
-            "task_id",
-            "student_id"
-          ],
-          "isUnique": true,
-          "where": "\"allocation_drops\".\"resolved_at\" is null"
-        }
-      },
-      "foreignKeys": {
-        "allocation_drops_task_id_tasks_id_fk": {
-          "name": "allocation_drops_task_id_tasks_id_fk",
-          "tableFrom": "allocation_drops",
-          "tableTo": "tasks",
-          "columnsFrom": [
-            "task_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "allocation_drops_student_id_students_id_fk": {
-          "name": "allocation_drops_student_id_students_id_fk",
-          "tableFrom": "allocation_drops",
-          "tableTo": "students",
-          "columnsFrom": [
-            "student_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "allocation_drops_grader_id_users_id_fk": {
-          "name": "allocation_drops_grader_id_users_id_fk",
-          "tableFrom": "allocation_drops",
-          "tableTo": "users",
-          "columnsFrom": [
-            "grader_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "allocation_drops_resolved_by_users_id_fk": {
-          "name": "allocation_drops_resolved_by_users_id_fk",
-          "tableFrom": "allocation_drops",
-          "tableTo": "users",
-          "columnsFrom": [
-            "resolved_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "allocation_drops_resolved_to_users_id_fk": {
-          "name": "allocation_drops_resolved_to_users_id_fk",
-          "tableFrom": "allocation_drops",
-          "tableTo": "users",
-          "columnsFrom": [
-            "resolved_to"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "allocations": {
       "name": "allocations",
       "columns": {
@@ -476,13 +320,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": false
-        },
-        "opened_at": {
-          "name": "opened_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -953,358 +790,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "distribution_runs": {
-      "name": "distribution_runs",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": true
-        },
-        "task_id": {
-          "name": "task_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "counts": {
-          "name": "counts",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "extra_grader_ids": {
-          "name": "extra_grader_ids",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_by": {
-          "name": "created_by",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "distribution_runs_task_idx": {
-          "name": "distribution_runs_task_idx",
-          "columns": [
-            "task_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "distribution_runs_task_id_tasks_id_fk": {
-          "name": "distribution_runs_task_id_tasks_id_fk",
-          "tableFrom": "distribution_runs",
-          "tableTo": "tasks",
-          "columnsFrom": [
-            "task_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "distribution_runs_created_by_users_id_fk": {
-          "name": "distribution_runs_created_by_users_id_fk",
-          "tableFrom": "distribution_runs",
-          "tableTo": "users",
-          "columnsFrom": [
-            "created_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "grade_adjustments": {
-      "name": "grade_adjustments",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": true
-        },
-        "task_id": {
-          "name": "task_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "student_id": {
-          "name": "student_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "points": {
-          "name": "points",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "reason": {
-          "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_by": {
-          "name": "created_by",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "removed_at": {
-          "name": "removed_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "removed_by": {
-          "name": "removed_by",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "grade_adjustments_task_student_idx": {
-          "name": "grade_adjustments_task_student_idx",
-          "columns": [
-            "task_id",
-            "student_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "grade_adjustments_task_id_tasks_id_fk": {
-          "name": "grade_adjustments_task_id_tasks_id_fk",
-          "tableFrom": "grade_adjustments",
-          "tableTo": "tasks",
-          "columnsFrom": [
-            "task_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "grade_adjustments_student_id_students_id_fk": {
-          "name": "grade_adjustments_student_id_students_id_fk",
-          "tableFrom": "grade_adjustments",
-          "tableTo": "students",
-          "columnsFrom": [
-            "student_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "grade_adjustments_created_by_users_id_fk": {
-          "name": "grade_adjustments_created_by_users_id_fk",
-          "tableFrom": "grade_adjustments",
-          "tableTo": "users",
-          "columnsFrom": [
-            "created_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "grade_adjustments_removed_by_users_id_fk": {
-          "name": "grade_adjustments_removed_by_users_id_fk",
-          "tableFrom": "grade_adjustments",
-          "tableTo": "users",
-          "columnsFrom": [
-            "removed_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "grade_drafts": {
-      "name": "grade_drafts",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": true
-        },
-        "task_id": {
-          "name": "task_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "student_id": {
-          "name": "student_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "grader_id": {
-          "name": "grader_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "answers": {
-          "name": "answers",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "comment_student": {
-          "name": "comment_student",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "comment_teachers": {
-          "name": "comment_teachers",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "grade_drafts_unique": {
-          "name": "grade_drafts_unique",
-          "columns": [
-            "task_id",
-            "student_id",
-            "grader_id"
-          ],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {
-        "grade_drafts_task_id_tasks_id_fk": {
-          "name": "grade_drafts_task_id_tasks_id_fk",
-          "tableFrom": "grade_drafts",
-          "tableTo": "tasks",
-          "columnsFrom": [
-            "task_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "grade_drafts_student_id_students_id_fk": {
-          "name": "grade_drafts_student_id_students_id_fk",
-          "tableFrom": "grade_drafts",
-          "tableTo": "students",
-          "columnsFrom": [
-            "student_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "grade_drafts_grader_id_users_id_fk": {
-          "name": "grade_drafts_grader_id_users_id_fk",
-          "tableFrom": "grade_drafts",
-          "tableTo": "users",
-          "columnsFrom": [
-            "grader_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "grades": {
       "name": "grades",
       "columns": {
@@ -1364,42 +849,12 @@
           "notNull": false,
           "autoincrement": false
         },
-        "auto_answers": {
-          "name": "auto_answers",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "analysis_run_id": {
-          "name": "analysis_run_id",
+        "rubric_version_id": {
+          "name": "rubric_version_id",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "sheet_status": {
-          "name": "sheet_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'none'"
-        },
-        "sheet_error": {
-          "name": "sheet_error",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sheet_attempts": {
-          "name": "sheet_attempts",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
         },
         "sheet_row": {
           "name": "sheet_row",
@@ -1503,12 +958,12 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "grades_analysis_run_id_analysis_runs_id_fk": {
-          "name": "grades_analysis_run_id_analysis_runs_id_fk",
+        "grades_rubric_version_id_rubric_versions_id_fk": {
+          "name": "grades_rubric_version_id_rubric_versions_id_fk",
           "tableFrom": "grades",
-          "tableTo": "analysis_runs",
+          "tableTo": "rubric_versions",
           "columnsFrom": [
-            "analysis_run_id"
+            "rubric_version_id"
           ],
           "columnsTo": [
             "id"
@@ -1732,8 +1187,110 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "score_overrides": {
-      "name": "score_overrides",
+    "media": {
+      "name": "media",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "mime": {
+          "name": "mime",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "bytes": {
+          "name": "bytes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "width": {
+          "name": "width",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "height": {
+          "name": "height",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "duration_ms": {
+          "name": "duration_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "duration_unknown": {
+          "name": "duration_unknown",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "original_name": {
+          "name": "original_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "uploaded_by": {
+          "name": "uploaded_by",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "media_uploaded_by_users_id_fk": {
+          "name": "media_uploaded_by_users_id_fk",
+          "tableFrom": "media",
+          "tableTo": "users",
+          "columnsFrom": [
+            "uploaded_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "rubric_versions": {
+      "name": "rubric_versions",
       "columns": {
         "id": {
           "name": "id",
@@ -1742,32 +1299,46 @@
           "notNull": true,
           "autoincrement": true
         },
-        "task_id": {
-          "name": "task_id",
+        "rubric_id": {
+          "name": "rubric_id",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
         },
-        "student_id": {
-          "name": "student_id",
+        "version": {
+          "name": "version",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
         },
-        "value": {
-          "name": "value",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "reason": {
-          "name": "reason",
+        "status": {
+          "name": "status",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "content": {
+          "name": "content",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "content_hash": {
+          "name": "content_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "imported_hash": {
+          "name": "imported_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         },
         "created_by": {
@@ -1784,15 +1355,29 @@
           "notNull": true,
           "autoincrement": false
         },
-        "cleared_at": {
-          "name": "cleared_at",
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "published_by": {
+          "name": "published_by",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
         },
-        "cleared_by": {
-          "name": "cleared_by",
+        "published_at": {
+          "name": "published_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "frozen_at": {
+          "name": "frozen_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
@@ -1800,46 +1385,32 @@
         }
       },
       "indexes": {
-        "score_overrides_active_unique": {
-          "name": "score_overrides_active_unique",
+        "rubric_versions_rubric_version_unique": {
+          "name": "rubric_versions_rubric_version_unique",
           "columns": [
-            "task_id",
-            "student_id"
+            "rubric_id",
+            "version"
           ],
-          "isUnique": true,
-          "where": "\"score_overrides\".\"cleared_at\" is null"
+          "isUnique": true
         }
       },
       "foreignKeys": {
-        "score_overrides_task_id_tasks_id_fk": {
-          "name": "score_overrides_task_id_tasks_id_fk",
-          "tableFrom": "score_overrides",
-          "tableTo": "tasks",
+        "rubric_versions_rubric_id_rubrics_id_fk": {
+          "name": "rubric_versions_rubric_id_rubrics_id_fk",
+          "tableFrom": "rubric_versions",
+          "tableTo": "rubrics",
           "columnsFrom": [
-            "task_id"
+            "rubric_id"
           ],
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
+          "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "score_overrides_student_id_students_id_fk": {
-          "name": "score_overrides_student_id_students_id_fk",
-          "tableFrom": "score_overrides",
-          "tableTo": "students",
-          "columnsFrom": [
-            "student_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "score_overrides_created_by_users_id_fk": {
-          "name": "score_overrides_created_by_users_id_fk",
-          "tableFrom": "score_overrides",
+        "rubric_versions_created_by_users_id_fk": {
+          "name": "rubric_versions_created_by_users_id_fk",
+          "tableFrom": "rubric_versions",
           "tableTo": "users",
           "columnsFrom": [
             "created_by"
@@ -1850,12 +1421,120 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "score_overrides_cleared_by_users_id_fk": {
-          "name": "score_overrides_cleared_by_users_id_fk",
-          "tableFrom": "score_overrides",
+        "rubric_versions_published_by_users_id_fk": {
+          "name": "rubric_versions_published_by_users_id_fk",
+          "tableFrom": "rubric_versions",
           "tableTo": "users",
           "columnsFrom": [
-            "cleared_by"
+            "published_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "rubrics": {
+      "name": "rubrics",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "task_id": {
+          "name": "task_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "source_ref": {
+          "name": "source_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "rubrics_task_idx": {
+          "name": "rubrics_task_idx",
+          "columns": [
+            "task_id"
+          ],
+          "isUnique": false
+        },
+        "rubrics_source_ref_idx": {
+          "name": "rubrics_source_ref_idx",
+          "columns": [
+            "source_ref"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "rubrics_task_id_tasks_id_fk": {
+          "name": "rubrics_task_id_tasks_id_fk",
+          "tableFrom": "rubrics",
+          "tableTo": "tasks",
+          "columnsFrom": [
+            "task_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "rubrics_created_by_users_id_fk": {
+          "name": "rubrics_created_by_users_id_fk",
+          "tableFrom": "rubrics",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
           ],
           "columnsTo": [
             "id"
@@ -2162,8 +1841,8 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "task_settings": {
-      "name": "task_settings",
+    "task_rubric": {
+      "name": "task_rubric",
       "columns": {
         "task_id": {
           "name": "task_id",
@@ -2172,54 +1851,22 @@
           "notNull": true,
           "autoincrement": false
         },
-        "late_penalty": {
-          "name": "late_penalty",
-          "type": "text",
+        "rubric_version_id": {
+          "name": "rubric_version_id",
+          "type": "integer",
           "primaryKey": false,
-          "notNull": false,
+          "notNull": true,
           "autoincrement": false
         },
-        "allow_negative": {
-          "name": "allow_negative",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        },
-        "similarity_flag": {
-          "name": "similarity_flag",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0.5
-        },
-        "similarity_strong": {
-          "name": "similarity_strong",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0.8
-        },
-        "append_to_sheet": {
-          "name": "append_to_sheet",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        },
-        "updated_by": {
-          "name": "updated_by",
+        "assigned_by": {
+          "name": "assigned_by",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
         },
-        "updated_at": {
-          "name": "updated_at",
+        "assigned_at": {
+          "name": "assigned_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
@@ -2228,9 +1875,9 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "task_settings_task_id_tasks_id_fk": {
-          "name": "task_settings_task_id_tasks_id_fk",
-          "tableFrom": "task_settings",
+        "task_rubric_task_id_tasks_id_fk": {
+          "name": "task_rubric_task_id_tasks_id_fk",
+          "tableFrom": "task_rubric",
           "tableTo": "tasks",
           "columnsFrom": [
             "task_id"
@@ -2241,12 +1888,25 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "task_settings_updated_by_users_id_fk": {
-          "name": "task_settings_updated_by_users_id_fk",
-          "tableFrom": "task_settings",
+        "task_rubric_rubric_version_id_rubric_versions_id_fk": {
+          "name": "task_rubric_rubric_version_id_rubric_versions_id_fk",
+          "tableFrom": "task_rubric",
+          "tableTo": "rubric_versions",
+          "columnsFrom": [
+            "rubric_version_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "task_rubric_assigned_by_users_id_fk": {
+          "name": "task_rubric_assigned_by_users_id_fk",
+          "tableFrom": "task_rubric",
           "tableTo": "users",
           "columnsFrom": [
-            "updated_by"
+            "assigned_by"
           ],
           "columnsTo": [
             "id"

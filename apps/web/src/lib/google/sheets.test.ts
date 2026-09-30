@@ -144,6 +144,19 @@ describe("weights and scoring", () => {
     expect(scoreFromWeights(weights, { "Q [z]": "Yes" }, r).lines).toEqual([]);
   });
 
+  it("scores a blank answer as 0 — no penalty, no credit (decision 2026-09-30)", () => {
+    const r = { units: [{ rowKey: "Q [a]", options: ["Yes", "No"] }] } as unknown as Rubric;
+    const weights = weightsFromRows([["Q [a]"], ["-3"]]);
+    expect(scoreFromWeights(weights, { "Q [a]": "" }, r)).toEqual({ points: 0, lines: [] });
+    expect(scoreFromWeights(weights, { "Q [a]": "No" }, r).points).toBe(-3);
+  });
+
+  it("rounds the total to 2 decimals, half away from zero", () => {
+    const r = { units: [{ rowKey: "Q [a]", options: ["a", "b", "c", "d"] }] } as unknown as Rubric;
+    const weights = weightsFromRows([["Q [a]"], ["-1"]]);
+    expect(scoreFromWeights(weights, { "Q [a]": "b" }, r).points).toBe(-0.33);
+  });
+
   it("scores a full task-2 response from the fixture weights", () => {
     const weights = weightsFromRows(numeric.values);
     const all = scoreFromWeights(weights, input().answers, task2);

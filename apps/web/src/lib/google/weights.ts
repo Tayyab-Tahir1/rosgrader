@@ -1,3 +1,4 @@
+import { roundPoints } from "@/lib/rubrics/points";
 import { normKey } from "./form-parser";
 import type { Rubric } from "./form-types";
 
@@ -49,7 +50,8 @@ export interface ScoreLine {
  * Preview points for a set of answers. Assumed Numeric-tab semantics (to be verified against the real
  * formulas): a positive weight is a reward earned in proportion to how good the answer is
  * (`weight × value`); a negative weight is a penalty applied in proportion to how bad it is
- * (`weight × (1 − value)`). Answers whose key has no weight contribute nothing.
+ * (`weight × (1 − value)`). Answers whose key has no weight contribute nothing, and a blank answer
+ * scores 0. The total is rounded with the shared `roundPoints` (2 decimals), exactly like native scoring.
  */
 export function scoreFromWeights(
   weights: WeightMap,
@@ -59,12 +61,14 @@ export function scoreFromWeights(
   const options = new Map(rubric.units.map((u) => [normKey(u.rowKey), u.options]));
   const lines: ScoreLine[] = [];
   for (const [key, answer] of Object.entries(answers)) {
+    // Decision 2026-09-30 (S8 fix round): a blank row scores 0 — no penalty, no credit.
+    if (typeof answer !== "string" || answer.trim() === "") continue;
     const w = weightFor(weights, key);
     if (w === undefined || w === 0) continue;
     const value = answerValue(answer, options.get(normKey(key)) ?? []);
     const contribution = w > 0 ? w * value : w * (1 - value);
     lines.push({ key, weight: w, value, contribution });
   }
-  const points = Math.round(lines.reduce((s, l) => s + l.contribution, 0) * 1000) / 1000;
+  const points = roundPoints(lines.reduce((s, l) => s + l.contribution, 0));
   return { points, lines };
 }

@@ -23,7 +23,7 @@ function folderUpTo(lastIdx: number): string {
 }
 
 describe("migrations", () => {
-  it("journal is 0000…0006 in order, one SQL file and snapshot per entry", () => {
+  it("journal is 0000…0007 in order, one SQL file and snapshot per entry", () => {
     expect(journal.entries.map((e) => e.tag)).toEqual([
       "0000_init",
       "0001_grader_code_unique",
@@ -31,7 +31,8 @@ describe("migrations", () => {
       "0003_multi_course",
       "0004_task_removed_stale",
       "0005_admin_governance",
-      "0006_s4_grading",
+      "0006_rubrics_media",
+      "0007_s4_grading",
     ]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
@@ -39,10 +40,10 @@ describe("migrations", () => {
     }
   });
 
-  it("a fresh database migrates 0000 → 0006 and gets the governance tables and columns", () => {
+  it("a fresh database migrates 0000 → 0007 and gets the governance tables and columns", () => {
     const sqlite = new Database(":memory:");
     migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
-    expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(7);
+    expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(8);
     const tables = (sqlite.prepare("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map((r) => r.name);
     expect(tables).toEqual(expect.arrayContaining(["admin_removal_proposals", "admin_removal_votes", "app_settings", "courses"]));
     const columns = (sqlite.prepare("pragma table_info(users)").all() as { name: string }[]).map((c) => c.name);
@@ -63,9 +64,33 @@ describe("migrations", () => {
     ]);
   });
 
-  it("0006 on an existing 0005 database adds the S4 tables and keeps allocations and grades", () => {
+  it("a fresh database gets the rubric and media tables from 0006", () => {
+    const sqlite = new Database(":memory:");
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    const tables = (sqlite.prepare("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map((r) => r.name);
+    expect(tables).toEqual(expect.arrayContaining(["media", "rubrics", "rubric_versions", "task_rubric"]));
+    const columns = (sqlite.prepare("pragma table_info(grades)").all() as { name: string }[]).map((c) => c.name);
+    expect(columns).toContain("rubric_version_id");
+  });
+
+  it("0006 applies on top of an existing 0005 database and keeps its data", () => {
     const sqlite = new Database(":memory:");
     migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(5) });
+    expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(6);
+    sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1)").run();
+    sqlite.prepare("insert into courses (moodle_course_id, name, created_at) values (37892, 'IAS0220 (synthetic)', 1)").run();
+    sqlite.prepare("insert into tasks (course_id, slug, title, created_at) values (1, 'task-2', 'Task 2', 1)").run();
+    sqlite.prepare("insert into students (full_name, created_at) values ('Synthetic Student', 1)").run();
+    sqlite.prepare("insert into grades (task_id, student_id, grader_id, answers, created_at, updated_at) values (1, 1, 1, '{}', 1, 1)").run();
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(6) });
+    expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(7);
+    expect(sqlite.prepare("select task_id, rubric_version_id from grades").all()).toEqual([{ task_id: 1, rubric_version_id: null }]);
+    expect(sqlite.prepare("select count(*) n from rubric_versions").get()).toEqual({ n: 0 });
+  });
+
+  it("0007 on an existing 0006 database adds the S4 tables and keeps allocations and grades", () => {
+    const sqlite = new Database(":memory:");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(6) });
     sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('grader', 1, 'g', 'g@example.test', 'G', 1)").run();
     sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at) values (1, 'C', 'active', 1)").run();
     sqlite.prepare("insert into tasks (course_id, slug, title, sort_order, created_at) values (1, 'task-1', 'Task 1', 0, 1)").run();
@@ -73,15 +98,17 @@ describe("migrations", () => {
     sqlite.prepare("insert into allocations (task_id, student_id, grader_id, assigned_at) values (1, 1, 1, 1)").run();
     sqlite.prepare("insert into grades (task_id, student_id, grader_id, answers, created_at, updated_at) values (1, 1, 1, '{}', 1, 1)").run();
     migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(8);
     const tables = (sqlite.prepare("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map((r) => r.name);
     expect(tables).toEqual(
-      expect.arrayContaining(["allocation_drops", "distribution_runs", "grade_adjustments", "score_overrides", "task_settings", "grade_drafts"]),
+      expect.arrayContaining(["allocation_drops", "distribution_runs", "grade_adjustments", "score_overrides", "task_settings", "grade_drafts", "rubrics"]),
     );
     expect(sqlite.prepare("select opened_at from allocations").get()).toEqual({ opened_at: null });
-    expect(sqlite.prepare("select sheet_status, sheet_attempts, auto_answers from grades").get()).toEqual({
+    expect(sqlite.prepare("select sheet_status, sheet_attempts, auto_answers, rubric_version_id from grades").get()).toEqual({
       sheet_status: "none",
       sheet_attempts: 0,
       auto_answers: null,
+      rubric_version_id: null,
     });
   });
 });
