@@ -53,6 +53,12 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
      responses sheet". After submit: read-only "Submitted by <grader> · <time> · sheet row N" with "Edit & resubmit"
      (admin or same grader; appends a correction row after confirmation, per item 2).
    - Draft autosave (server-side, per grader+student) so nothing is lost when switching students.
+   - **Media & modes (user request 2026-09-30):** the sheet has a **View** mode (read-only, for a submitted or
+     someone else's grade — admin) and an **Edit / Complete** mode; render `RubricItem` images (and videos if
+     present, `<video controls preload="metadata">`) inline at their form position with click-to-zoom; Submit is
+     unavailable until every required item is answered (show which ones are missing). S4 renders whatever media
+     the Rubric model carries; importing images (Forms API) and the builder come in S8 — design the components
+     so S8 only has to supply data.
 2b. **Similarity (possible copying) made prominent** (user request 2026-09-30):
    - Queue: a "Similar to …" warning chip on any analysed student whose top similarity ≥ 0.5 (red ≥ 0.8).
    - Review: a Similarity panel listing matched students (name + code + score + shared files) with a
