@@ -1,0 +1,454 @@
+{
+ "_note": "SYNTHETIC Google Forms API v1 forms.get response shaped like the real API for the public structure in fixtures/forms/task-3.1.json. itemId = the public item id in lowercase hex; image contentUris are fake short-lived URLs. Only the fields documented in apps/web/src/lib/rubrics/forms-api.ts are relied on.",
+ "formId": "SYNTHETIC-EDIT-ID-TASK-3-1",
+ "info": {
+  "title": "3.1. assignment grading form",
+  "documentTitle": "task-3.1 grading (synthetic)"
+ },
+ "revisionId": "00000001",
+ "responderUri": "https://docs.google.com/forms/d/e/1FAIpQLSeJwLCetTqlYUFNcqfKUlx9H6pXVzeMGUpWY9iBSVKgm07bhw/viewform",
+ "items": [
+  {
+   "itemId": "2b41c4d8",
+   "title": "Code of the student grading (only the six numbers)",
+   "questionItem": {
+    "question": {
+     "questionId": "69aeccd9",
+     "required": true,
+     "textQuestion": {}
+    }
+   }
+  },
+  {
+   "itemId": "693731f2",
+   "title": "Code of the student to grade (only six numbers)",
+   "questionItem": {
+    "question": {
+     "questionId": "22034b5e",
+     "required": true,
+     "textQuestion": {}
+    }
+   }
+  },
+  {
+   "itemId": "40bd4892",
+   "title": "Assignment 2 grading",
+   "description": "- You need to extract the ias0220_<uni_number> to your ros2_ws/src so that you have the folder there (not the zip file)\n- Do colcon build\n- Do source ~/ros2_ws/install/setup.bash just in case",
+   "pageBreakItem": {}
+  },
+  {
+   "itemId": "5deb2b8c",
+   "title": "Criterion 1. Everything is named correctly. Do not mark down if the Class code is also used or ias_0220.  \n",
+   "questionGroupItem": {
+    "questions": [
+     {
+      "questionId": "0d3f7125",
+      "required": true,
+      "rowQuestion": {
+       "title": "The package name is ias0220_<uni_number>"
+      }
+     },
+     {
+      "questionId": "7996beb8",
+      "required": true,
+      "rowQuestion": {
+       "title": "The xml file is located in a xml directory (accept also mujoco)"
+      }
+     },
+     {
+      "questionId": "06eb16f1",
+      "required": true,
+      "rowQuestion": {
+       "title": "There is a screenshot called robot_mujoco_view_task3.png (or robot_mujoco_task3.png, also allow jpeg or other standard formats)"
+      }
+     }
+    ],
+    "grid": {
+     "columns": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Correct"
+       },
+       {
+        "value": "Incorrect"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "itemId": "3ecc4432",
+   "title": "Criterion 2. Clean submission",
+   "questionGroupItem": {
+    "questions": [
+     {
+      "questionId": "258673c8",
+      "required": true,
+      "rowQuestion": {
+       "title": "The code is clean in the xml file (a bit subjective, you are the judge)"
+      }
+     }
+    ],
+    "grid": {
+     "columns": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Clean"
+       },
+       {
+        "value": "Not clean"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "itemId": "135af6cb",
+   "title": "Criterion 4. Dimensions (wheels spacing + diameter)",
+   "description": "Check like said in hint 1 that:\n\nTo check whether your robot has the correct wheel positioning in MuJoCo, you can add a thin box geom to your base_body in the XML file.\n\nFor MuJoCo, the size values of a box are half-sizes, so the checking box should be written accordingly. For example:\n\n<geom type=\"box\" size=\"0.00005 0.175 0.036\" rgba=\"0 1 0 0.3\" contype=\"0\" conaffinity=\"0\"/>\n\nIt has to look like the picture provided below \n\n",
+   "textItem": {}
+  },
+  {
+   "itemId": "3cb0ce4b",
+   "title": "Criterion 4. Dimensions (wheels spacing + diameter)",
+   "imageItem": {
+    "image": {
+     "contentUri": "https://lh7-rt.googleusercontent.com/formsz/SYNTHETIC-task-3.1-1?key=synthetic-short-lived",
+     "altText": "",
+     "properties": {
+      "alignment": "LEFT",
+      "width": 740
+     }
+    }
+   }
+  },
+  {
+   "itemId": "14749051",
+   "title": "Criterion 4. Dimensions",
+   "questionGroupItem": {
+    "questions": [
+     {
+      "questionId": "55fa595e",
+      "required": true,
+      "rowQuestion": {
+       "title": "Wheel spacing is 0.35m"
+      }
+     },
+     {
+      "questionId": "76cc7362",
+      "required": true,
+      "rowQuestion": {
+       "title": "Wheel diameter is 0.072m"
+      }
+     },
+     {
+      "questionId": "014473f5",
+      "required": true,
+      "rowQuestion": {
+       "title": "Passive wheel is of reasonable dimension (isn't so wide as to touch the wheels)"
+      }
+     },
+     {
+      "questionId": "67543b96",
+      "required": true,
+      "rowQuestion": {
+       "title": "The head dimensions are all between 20mm and 40mm"
+      }
+     }
+    ],
+    "grid": {
+     "columns": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Yes"
+       },
+       {
+        "value": "No"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "itemId": "6564cb9e",
+   "title": "Criterion 5. Visual properties of every link are defined in the xml file.",
+   "questionGroupItem": {
+    "questions": [
+     {
+      "questionId": "0626756a",
+      "required": true,
+      "rowQuestion": {
+       "title": "All links have a visual property"
+      }
+     }
+    ],
+    "grid": {
+     "columns": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Yes"
+       },
+       {
+        "value": "Yes but with error (syntax, missing for 1 or 2 links)"
+       },
+       {
+        "value": "No"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "itemId": "564a759b",
+   "title": "Criterion 6. Support height",
+   "description": "Support height.\nLike in criteria 4 adding the following box would help to do a visual examination of the support height. \n\n<geom type=\"box\" size=\"0.175 0.00005 0.036\" rgba=\"0 0 1 0.3\" contype=\"0\" conaffinity=\"0\"/>\n\nIt should look like the picture below.",
+   "textItem": {}
+  },
+  {
+   "itemId": "20b55c34",
+   "title": "Criterion 6. Support height",
+   "questionItem": {
+    "question": {
+     "questionId": "6f494aa9",
+     "required": true,
+     "choiceQuestion": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Correct"
+       },
+       {
+        "value": "Incorrect"
+       }
+      ]
+     }
+    },
+    "image": {
+     "contentUri": "https://lh7-rt.googleusercontent.com/formsz/SYNTHETIC-task-3.1-2?key=synthetic-short-lived",
+     "altText": "",
+     "properties": {
+      "alignment": "LEFT",
+      "width": 740
+     }
+    }
+   }
+  },
+  {
+   "itemId": "677a9d3d",
+   "title": "Criterion 7. Joints correct: left and right wheels are continuous around z, all other joints are fixed, passive wheel is defined relative to the passive wheel holder, all other links' position are defined relative to the base link. \n\n",
+   "questionGroupItem": {
+    "questions": [
+     {
+      "questionId": "5aca6765",
+      "required": true,
+      "rowQuestion": {
+       "title": "Left and right wheels are continuous around z (around the blue axis of the wheel, see the relevant lines below)."
+      }
+     },
+     {
+      "questionId": "24d056c2",
+      "required": true,
+      "rowQuestion": {
+       "title": "The z axis of the left and right wheels is coaxial with the y axis of the base_body"
+      }
+     },
+     {
+      "questionId": "430882ee",
+      "required": true,
+      "rowQuestion": {
+       "title": "caster_yaw and caster_roll are unlimited hinge joints, and my_robot is a free joint."
+      }
+     },
+     {
+      "questionId": "4446aa1a",
+      "required": true,
+      "rowQuestion": {
+       "title": "Passive_wheel is defined relative to passive_wheel_holder (NOT directly defined relative to base_body)."
+      }
+     },
+     {
+      "questionId": "2fd88d20",
+      "required": true,
+      "rowQuestion": {
+       "title": "All other links are defined relative to base_body"
+      }
+     },
+     {
+      "questionId": "2a6ecbf9",
+      "required": true,
+      "rowQuestion": {
+       "title": "Base footprint in leveled with the bottom of the wheels (you can verify with the visual rectangles in criteria 5 or 7) click any, not giving points."
+      }
+     }
+    ],
+    "grid": {
+     "columns": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Yes"
+       },
+       {
+        "value": "No"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "itemId": "3253ee92",
+   "title": "Criterion 8. Links are named correctly",
+   "description": "For any mistake tick \"No\"",
+   "questionGroupItem": {
+    "questions": [
+     {
+      "questionId": "4b86e844",
+      "required": true,
+      "rowQuestion": {
+       "title": "base_body"
+      }
+     },
+     {
+      "questionId": "1ae65c16",
+      "required": true,
+      "rowQuestion": {
+       "title": "left_wheel"
+      }
+     },
+     {
+      "questionId": "76d45b7b",
+      "required": true,
+      "rowQuestion": {
+       "title": "right_wheel"
+      }
+     },
+     {
+      "questionId": "57764e63",
+      "required": true,
+      "rowQuestion": {
+       "title": "caster_swivel"
+      }
+     },
+     {
+      "questionId": "76de528a",
+      "required": true,
+      "rowQuestion": {
+       "title": "caster_wheel"
+      }
+     },
+     {
+      "questionId": "120c37eb",
+      "required": true,
+      "rowQuestion": {
+       "title": "head (allow alternative names, needs to exist)"
+      }
+     }
+    ],
+    "grid": {
+     "columns": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Yes"
+       },
+       {
+        "value": "No"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "itemId": "3d521c2a",
+   "title": "Criterion 9. Joints are named correctly: base_to_left_wheel, base_to_right_wheel",
+   "questionGroupItem": {
+    "questions": [
+     {
+      "questionId": "3328537e",
+      "required": true,
+      "rowQuestion": {
+       "title": "base_to_left_wheel"
+      }
+     },
+     {
+      "questionId": "059c04e6",
+      "required": true,
+      "rowQuestion": {
+       "title": "base_to_right_wheel"
+      }
+     }
+    ],
+    "grid": {
+     "columns": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Yes"
+       },
+       {
+        "value": "No"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "itemId": "4e91c264",
+   "title": "Criterion 10. Visual markers on wheels",
+   "questionItem": {
+    "question": {
+     "questionId": "72ab9dbd",
+     "required": false,
+     "choiceQuestion": {
+      "type": "RADIO",
+      "options": [
+       {
+        "value": "Has visuals"
+       },
+       {
+        "value": "No visuals"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "itemId": "5617e682",
+   "title": "Comments to the student: reasons for losing points, congratulations if deserved",
+   "questionItem": {
+    "question": {
+     "questionId": "07035ac4",
+     "required": true,
+     "textQuestion": {
+      "paragraph": true
+     }
+    }
+   }
+  },
+  {
+   "itemId": "7805ad39",
+   "title": "Comments to the teachers: anything related to uncertainties about grading, problems with the student's package, suggestions to improve this grading form",
+   "questionItem": {
+    "question": {
+     "questionId": "23cad4c4",
+     "required": false,
+     "textQuestion": {
+      "paragraph": true
+     }
+    }
+   }
+  }
+ ]
+}
