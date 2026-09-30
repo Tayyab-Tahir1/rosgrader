@@ -6,6 +6,20 @@ describe("DevIdentityProvider", () => {
     vi.unstubAllEnvs();
   });
 
+  it("is refused unless ROSGRADER_BASE_URL points at localhost", () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("ROSGRADER_DEV_LOGIN", "1");
+    for (const url of ["https://newpc.example.test:8443", "http://localhost.evil.example", "http://192.168.1.5:3000", ""]) {
+      vi.stubEnv("ROSGRADER_BASE_URL", url);
+      expect(devLoginEnabled()).toBe(false);
+      expect(() => new DevIdentityProvider()).toThrow(/ROSGRADER_BASE_URL/);
+    }
+    for (const url of ["http://localhost:3000", "http://127.0.0.1:3200", "http://localhost"]) {
+      vi.stubEnv("ROSGRADER_BASE_URL", url);
+      expect(devLoginEnabled()).toBe(true);
+    }
+  });
+
   it("is disabled unless ROSGRADER_DEV_LOGIN=1", () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("ROSGRADER_DEV_LOGIN", "0");
@@ -23,6 +37,7 @@ describe("DevIdentityProvider", () => {
   it("returns a synthetic identity for a listed or typed email", async () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("ROSGRADER_DEV_LOGIN", "1");
+    vi.stubEnv("ROSGRADER_BASE_URL", "http://localhost:3000");
     const provider = new DevIdentityProvider();
     const listed = await provider.authenticate({ email: DEV_IDENTITIES[1].email });
     expect(listed).toEqual(DEV_IDENTITIES[1]);
@@ -36,6 +51,7 @@ describe("DevIdentityProvider", () => {
   it("rejects malformed emails", async () => {
     vi.stubEnv("NODE_ENV", "test");
     vi.stubEnv("ROSGRADER_DEV_LOGIN", "1");
+    vi.stubEnv("ROSGRADER_BASE_URL", "http://127.0.0.1:3000");
     await expect(new DevIdentityProvider().authenticate({ email: "nope" })).rejects.toThrow(/email/);
   });
 

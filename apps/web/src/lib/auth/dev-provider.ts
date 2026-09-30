@@ -10,17 +10,30 @@ export const DEV_IDENTITIES: readonly VerifiedIdentity[] = [
   { moodleUserId: 900004, username: "student.01", email: "student.01@example.test", fullName: "Student 01" },
 ];
 
+/** Third, independent kill switch: the app must be served from this machine only. */
+function servedFromLocalhost(): boolean {
+  try {
+    const url = new URL(process.env.ROSGRADER_BASE_URL ?? "");
+    return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+  } catch {
+    return false;
+  }
+}
+
+function devLoginRefusal(): string | null {
+  if (process.env.NODE_ENV === "production") return "Dev login is impossible in production";
+  if (process.env.ROSGRADER_DEV_LOGIN !== "1") return "Dev login is disabled (set ROSGRADER_DEV_LOGIN=1)";
+  if (!servedFromLocalhost()) return "Dev login needs ROSGRADER_BASE_URL on http://localhost or http://127.0.0.1";
+  return null;
+}
+
 export function devLoginEnabled(): boolean {
-  return process.env.NODE_ENV !== "production" && process.env.ROSGRADER_DEV_LOGIN === "1";
+  return devLoginRefusal() === null;
 }
 
 function assertDevLoginAllowed(): void {
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("Dev login is impossible in production");
-  }
-  if (process.env.ROSGRADER_DEV_LOGIN !== "1") {
-    throw new Error("Dev login is disabled (set ROSGRADER_DEV_LOGIN=1)");
-  }
+  const refusal = devLoginRefusal();
+  if (refusal) throw new Error(refusal);
 }
 
 function syntheticIdentity(email: string): VerifiedIdentity {
