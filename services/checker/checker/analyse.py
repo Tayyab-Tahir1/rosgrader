@@ -13,7 +13,7 @@ from .report import summary_markdown
 from .rubric import answer_rubric
 from .sandbox import Runner, SandboxConfig, run_build
 from .similarity import Fingerprinted, compare, fingerprint_tree
-from .spec import TaskSpec, load_spec, row_key
+from .spec import TaskSpec, exact_texts, load_spec, row_key
 from .submission import Submission
 from .unpack import Limits, Unpacked, UnpackError, sha256_of, unpack
 
@@ -31,19 +31,26 @@ def _submission_info(up: Unpacked) -> SubmissionInfo:
                           flags=up.flags + [f"ignored: {i}" for i in up.ignored])
 
 
-def _failed_report(spec: TaskSpec, source: Path, reason: str, unpack_s: float) -> Report:
-    sha = sha256_of(source) if source.is_file() else ""
+def error_report(task_id: str, source: Path, reason: str, check_id: str = "submission.unpack",
+                 what: str = "Submission rejected", unpack_s: float = 0.0) -> Report:
+    """A schema-valid report for a submission that could not be analysed (every row needs a human)."""
+    spec = load_spec(task_id)
+    try:
+        sha = sha256_of(source) if source.is_file() else ""
+    except OSError:
+        sha = ""
     info = SubmissionInfo(sha256=sha, archive_name=source.name, files_count=0, total_bytes=0, package_name=None,
-                          detected_student_code=None, tree=[], flags=[f"rejected: {reason}"])
-    check = CheckResult(id="submission.unpack", title="Submission unpacks safely", status="error",
-                        summary=f"Submission rejected: {reason}")
-    rubric = [RubricAnswer(item_title=i.item, row=r.row, row_key=row_key(i.item, r.row), answer=None,
-                           confidence=0.0, basis="needs_human", check_ids=["submission.unpack"],
-                           explanation=f"Submission could not be unpacked safely: {reason}")
+                          detected_student_code=None, tree=[], flags=[f"{what.lower()}: {reason}"])
+    check = CheckResult(id=check_id, title=what, status="error", summary=f"{what}: {reason}")
+    texts = exact_texts(task_id)
+    rubric = [RubricAnswer(item_title=texts.title(i.item), row=texts.row(i.item, r.row),
+                           row_key=row_key(texts.title(i.item), texts.row(i.item, r.row)), answer=None,
+                           confidence=0.0, basis="needs_human", check_ids=[check_id],
+                           explanation=f"{what}: {reason}")
               for i in spec.items if i.kind != "ignore" for r in i.rows]
-    build = BuildResult(status="skipped", reason="submission rejected")
-    return Report(checker_version=__version__, task_id=spec.task_id, submission=info, checks=[check],
-                  rubric=rubric, build=build, similarity=[],
+    build = BuildResult(status="skipped", reason=what.lower())
+    return Report(status="error", reason=reason, checker_version=__version__, task_id=task_id, submission=info,
+                  checks=[check], rubric=rubric, build=build, similarity=[],
                   summary_markdown=summary_markdown(_heading(spec), info, [check], rubric, build, []),
                   durations=Durations(unpack_s=round(unpack_s, 3)))
 
@@ -73,7 +80,7 @@ def analyse(task_id: str, submission: Path, peer_paths: list[Path] | None = None
         try:
             up = unpack(Path(submission), work / "submission", limits)
         except UnpackError as exc:
-            return _failed_report(spec, Path(submission), str(exc), time.monotonic() - t0)
+            return error_report(task_id, Path(submission), str(exc), unpack_s=time.monotonic() - t0)
         t1 = time.monotonic()
         sub = Submission(up)
         checks = [run_check(c.id, c.title, c.kind, sub, c.params, c.optional) for c in spec.checks]

@@ -1,7 +1,6 @@
 {
   "$defs": {
     "BuildResult": {
-      "additionalProperties": false,
       "properties": {
         "status": {
           "enum": [
@@ -28,6 +27,11 @@
           "default": "",
           "title": "Log Tail",
           "type": "string"
+        },
+        "details": {
+          "description": "e.g. {cgroup: bool, cgroup_note}",
+          "title": "Details",
+          "type": "object"
         }
       },
       "required": [
@@ -37,7 +41,6 @@
       "type": "object"
     },
     "CheckResult": {
-      "additionalProperties": false,
       "properties": {
         "id": {
           "title": "Id",
@@ -71,7 +74,6 @@
           "type": "array"
         },
         "details": {
-          "additionalProperties": true,
           "title": "Details",
           "type": "object"
         }
@@ -86,7 +88,6 @@
       "type": "object"
     },
     "Durations": {
-      "additionalProperties": false,
       "properties": {
         "unpack_s": {
           "default": 0.0,
@@ -113,7 +114,6 @@
       "type": "object"
     },
     "Evidence": {
-      "additionalProperties": false,
       "properties": {
         "path": {
           "description": "Path relative to the submission root",
@@ -147,7 +147,6 @@
       "type": "object"
     },
     "RubricAnswer": {
-      "additionalProperties": false,
       "properties": {
         "item_title": {
           "description": "Form item title, original whitespace kept",
@@ -167,8 +166,14 @@
           "title": "Row"
         },
         "row_key": {
-          "description": "'<item title> [<row>]' as Google Sheets names the column",
+          "description": "'<item title> [<row>]' as Google Sheets names the column (exact)",
           "title": "Row Key",
+          "type": "string"
+        },
+        "row_key_norm": {
+          "default": "",
+          "description": "row_key with whitespace collapsed + stripped; match on this",
+          "title": "Row Key Norm",
           "type": "string"
         },
         "answer": {
@@ -222,7 +227,6 @@
       "type": "object"
     },
     "SimilarityMatch": {
-      "additionalProperties": false,
       "properties": {
         "peer_id": {
           "title": "Peer Id",
@@ -250,7 +254,6 @@
       "type": "object"
     },
     "SubmissionInfo": {
-      "additionalProperties": false,
       "properties": {
         "sha256": {
           "title": "Sha256",
@@ -319,8 +322,29 @@
       "type": "object"
     }
   },
-  "additionalProperties": false,
   "properties": {
+    "schema_version": {
+      "default": "1",
+      "description": "Additive changes keep it; breaking ones bump it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "status": {
+      "default": "ok",
+      "description": "error = rejected / timed out / crashed",
+      "enum": [
+        "ok",
+        "error"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "reason": {
+      "default": "",
+      "description": "Why status is error, e.g. 'timeout'",
+      "title": "Reason",
+      "type": "string"
+    },
     "checker_version": {
       "title": "Checker Version",
       "type": "string"

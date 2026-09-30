@@ -30,15 +30,25 @@ class CheckResult(_Model):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+def norm_ws(text: str) -> str:
+    """Collapse runs of whitespace and strip (form titles carry trailing '  \\n' etc.)."""
+    return " ".join(text.split())
+
+
 class RubricAnswer(_Model):
     item_title: str = Field(description="Form item title, original whitespace kept")
     row: str | None = Field(description="Grid row text; null for non-grid choice items")
-    row_key: str = Field(description="'<item title> [<row>]' as Google Sheets names the column")
+    row_key: str = Field(description="'<item title> [<row>]' as Google Sheets names the column (exact)")
+    row_key_norm: str = Field(default="", description="row_key with whitespace collapsed + stripped; match on this")
     answer: str | None = Field(description="One of the item's option strings exactly, or null")
     confidence: float = Field(ge=0.0, le=1.0)
     basis: Basis
     check_ids: list[str] = Field(default_factory=list)
     explanation: str = ""
+
+    def model_post_init(self, _context: Any) -> None:
+        if not self.row_key_norm:
+            self.row_key_norm = norm_ws(self.row_key)
 
 
 class SubmissionInfo(_Model):
@@ -57,6 +67,7 @@ class BuildResult(_Model):
     reason: str = ""
     duration_s: float = 0.0
     log_tail: str = ""
+    details: dict[str, Any] = Field(default_factory=dict, description="e.g. {cgroup: bool, cgroup_note}")
 
 
 class SimilarityMatch(_Model):
@@ -72,7 +83,13 @@ class Durations(_Model):
     similarity_s: float = 0.0
 
 
+SCHEMA_VERSION = "1"
+
+
 class Report(_Model):
+    schema_version: str = Field(default=SCHEMA_VERSION, description="Additive changes keep it; breaking ones bump it")
+    status: Literal["ok", "error"] = Field(default="ok", description="error = rejected / timed out / crashed")
+    reason: str = Field(default="", description="Why status is error, e.g. 'timeout'")
     checker_version: str
     task_id: str
     submission: SubmissionInfo

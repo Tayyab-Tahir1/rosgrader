@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .checks import worst
 from .models import BuildResult, CheckResult, CheckStatus, RubricAnswer
-from .spec import ItemSpec, RowSpec, TaskSpec, row_key
+from .spec import ExactTexts, ItemSpec, RowSpec, TaskSpec, exact_texts, row_key
 
 BUILD_STATUS: dict[str, CheckStatus] = {"ok": "pass", "failed": "fail", "timeout": "fail",
                                         "skipped": "skip", "error": "error"}
@@ -35,7 +35,8 @@ def _from_bands(row: RowSpec, by_id: dict[str, CheckResult]) -> tuple[str | None
     return None, 0.0, "needs_human"
 
 
-def answer_row(item: ItemSpec, row: RowSpec, by_id: dict[str, CheckResult]) -> RubricAnswer:
+def answer_row(item: ItemSpec, row: RowSpec, by_id: dict[str, CheckResult],
+               texts: ExactTexts | None = None) -> RubricAnswer:
     ids = list(dict.fromkeys(row.checks + ([row.bands.check] if row.bands else [])))
     results = [by_id[c] for c in ids if c in by_id]
     if row.bands is not None:
@@ -47,7 +48,9 @@ def answer_row(item: ItemSpec, row: RowSpec, by_id: dict[str, CheckResult]) -> R
         answer, confidence, basis = (rule.answer, rule.confidence, rule.basis) if rule else (None, 0.0, "needs_human")
     if answer is None:
         basis, confidence = "needs_human", 0.0
-    return RubricAnswer(item_title=item.item, row=row.row, row_key=row_key(item.item, row.row), answer=answer,
+    texts = texts or ExactTexts({}, {})
+    title, row_text = texts.title(item.item), texts.row(item.item, row.row)
+    return RubricAnswer(item_title=title, row=row_text, row_key=row_key(title, row_text), answer=answer,
                         confidence=round(confidence, 2), basis=basis, check_ids=ids,
                         explanation=_explain(results, row.note))
 
@@ -55,4 +58,5 @@ def answer_row(item: ItemSpec, row: RowSpec, by_id: dict[str, CheckResult]) -> R
 def answer_rubric(spec: TaskSpec, checks: list[CheckResult], build: BuildResult) -> list[RubricAnswer]:
     by_id = {c.id: c for c in checks}
     by_id["build"] = build_as_check(build)
-    return [answer_row(item, row, by_id) for item in spec.items if item.kind != "ignore" for row in item.rows]
+    texts = exact_texts(spec.task_id)
+    return [answer_row(item, row, by_id, texts) for item in spec.items if item.kind != "ignore" for row in item.rows]

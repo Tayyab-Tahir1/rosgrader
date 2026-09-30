@@ -12,7 +12,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .models import Basis, CheckStatus
+from .models import Basis, CheckStatus, norm_ws
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GRID, CHOICE, DROPDOWN = 7, 2, 3
@@ -155,6 +155,32 @@ def load_form(task_id: str) -> list[FormItem]:
                 rows.append(part[3][0])
         items.append(FormItem(title, typ, options, rows))
     return items
+
+
+@dataclass
+class ExactTexts:
+    """Exact (whitespace-preserving) form texts, looked up by normalised spec text."""
+    titles: dict[str, str]
+    rows: dict[tuple[str, str], str]
+
+    def title(self, spec_title: str) -> str:
+        return self.titles.get(norm_ws(spec_title), spec_title)
+
+    def row(self, spec_title: str, spec_row: str | None) -> str | None:
+        if spec_row is None:
+            return None
+        return self.rows.get((norm_ws(spec_title), norm_ws(spec_row)), spec_row)
+
+
+def exact_texts(task_id: str) -> ExactTexts:
+    """Form texts for row_key (they mirror the Sheets headers); spec texts are matched whitespace-insensitively."""
+    try:
+        items = load_form(task_id)
+    except (FileNotFoundError, ValueError, KeyError, IndexError, TypeError):
+        return ExactTexts({}, {})
+    titles = {norm_ws(i.title): i.title for i in items}
+    rows = {(norm_ws(i.title), norm_ws(r)): r for i in items for r in i.rows}
+    return ExactTexts(titles, rows)
 
 
 def row_key(item_title: str, row: str | None) -> str:
