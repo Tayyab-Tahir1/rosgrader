@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign in to your account</title></head>
+<body>
+<form id="loginForm" method="post" action="/login">
+  <input type="hidden" name="state" value="{{state}}">
+  <div id="emailView">
+    <div role="heading" aria-level="1">Sign in</div>
+    <div id="usernameError" role="alert" style="display:none">This username may be incorrect. Make sure you typed it correctly.</div>
+    <input type="email" name="loginfmt" id="i0116" value="{{email}}" aria-label="Email, phone, or Skype">
+  </div>
+  <div id="passwordView" style="display:none">
+    <div id="displayName">{{email}}</div>
+    <div role="heading" aria-level="1">Enter password</div>
+    <div id="passwordError" role="alert" style="display:{{passwordErrorDisplay}}">Your account or password is incorrect. If you don't remember your password, reset it now.</div>
+    <input type="password" name="passwd" id="i0118" aria-label="Password">
+  </div>
+  <input type="submit" id="idSIButton9" value="Next">
+</form>
+<script>
+  const view = "{{view}}";
+  const byId = (id) => document.getElementById(id);
+  let current = "email";
+  function show(next) {
+    current = next;
+    byId("emailView").style.display = next === "email" ? "block" : "none";
+    byId("passwordView").style.display = next === "password" ? "block" : "none";
+    byId("idSIButton9").value = next === "email" ? "Next" : "Sign in";
+  }
+  show(view);
+  byId("loginForm").addEventListener("submit", async (event) => {
+    if (current === "password") return;
+    event.preventDefault();
+    const response = await fetch("/GetCredentialType", { method: "POST", body: JSON.stringify({ username: byId("i0116").value }) });
+    const body = await response.json();
+    if (!body.exists) { byId("usernameError").style.display = "block"; return; }
+    byId("displayName").textContent = byId("i0116").value;
+    setTimeout(() => show("password"), 150);
+  });
+</script>
+</body></html>

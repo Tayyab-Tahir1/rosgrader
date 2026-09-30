@@ -1,54 +1,138 @@
 import { KeyRound, Loader2, ShieldCheck, Smartphone } from "lucide-react";
-import type { ReactNode } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-export type LoginState = "credentials" | "mfa-number" | "push-wait" | "totp";
+export type LoginState = "credentials" | "working" | "mfa-number" | "push-wait" | "totp";
 
-/**
- * Uni-ID relay sign-in, one component per relay state. S6 wires these to the relay stream;
- * until then /login renders "credentials" disabled and the mockup renders every state.
- */
-export function LoginPanel({ state, number = 47, disabled = false, notice }: { state: LoginState; number?: number; disabled?: boolean; notice?: ReactNode }) {
+/** Optional wiring; without handlers the panel is purely presentational (the mockup renders it that way). */
+export interface LoginPanelHandlers {
+  onSubmitCredentials?: (email: string, password: string, form: HTMLFormElement) => void;
+  onSubmitCode?: (code: string, form: HTMLFormElement) => void;
+  onCancel?: () => void;
+  onUseCode?: () => void;
+}
+
+export interface LoginPanelProps extends LoginPanelHandlers {
+  state: LoginState;
+  number?: number | string;
+  disabled?: boolean;
+  notice?: ReactNode;
+  /** Shown above the current step (role="alert"). */
+  error?: ReactNode;
+  /** A request is in flight: buttons are disabled. */
+  busy?: boolean;
+  defaultEmail?: string;
+  /** Remaining time of the attempt, e.g. "2:31". */
+  timeLeft?: string;
+  /** False until the page is hydrated: the credentials submit button stays disabled so nothing is submitted natively. */
+  ready?: boolean;
+  /** The last verification code was wrong. */
+  codeRetry?: boolean;
+}
+
+/** Uni-ID relay sign-in, one view per relay state. /login wires the handlers to the relay; the mockup shows every state. */
+export function LoginPanel(props: LoginPanelProps) {
+  const { state, number = 47, notice, error } = props;
   return (
     <div className="rounded-[var(--panel-radius)] border border-rule bg-surface p-6">
       <div className="mb-5 flex items-center gap-2 text-[0.8125rem] text-ink-2">
         <ShieldCheck className="size-4 text-accent" aria-hidden />
         TalTech Uni-ID
       </div>
-      {state === "credentials" && <Credentials disabled={disabled} />}
-      {state === "mfa-number" && <NumberMatch number={number} />}
-      {state === "push-wait" && <PushWait />}
-      {state === "totp" && <Totp />}
+      {error && (
+        <p role="alert" className="mb-4 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
+          {error}
+        </p>
+      )}
+      {state === "credentials" && <Credentials {...props} />}
+      {state === "working" && <Working {...props} />}
+      {state === "mfa-number" && <NumberMatch {...props} number={number} />}
+      {state === "push-wait" && <PushWait {...props} />}
+      {state === "totp" && <Totp {...props} />}
       {notice && <div className="mt-4 border-t border-rule pt-4 text-[0.8125rem] text-ink-2">{notice}</div>}
     </div>
   );
 }
 
-function Credentials({ disabled }: { disabled: boolean }) {
+/** Native (pre-hydration) submits POST here and are discarded unread — never a GET with the password in the URL. */
+export const NO_JS_ACTION = "/login/nojs";
+
+function Credentials({ disabled = false, busy = false, ready = true, defaultEmail, onSubmitCredentials }: LoginPanelProps) {
+  const onSubmit = onSubmitCredentials
+    ? (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        onSubmitCredentials(String(data.get("email") ?? ""), String(data.get("password") ?? ""), form);
+      }
+    : undefined;
   return (
-    <form className="grid gap-4" aria-label="Sign in with Uni-ID">
+    <form className="grid gap-4" aria-label="Sign in with Uni-ID" method="post" action={NO_JS_ACTION} onSubmit={onSubmit}>
       <div>
         <h1 className="text-xl font-semibold tracking-[-0.01em]">Sign in</h1>
         <p className="mt-1 text-[0.8125rem] text-ink-2">Use your TalTech Uni-ID. Your password is used once to sign in and never stored.</p>
       </div>
       <div className="grid gap-1.5">
         <Label htmlFor="uniid-email">Uni-ID email</Label>
-        <Input id="uniid-email" name="email" type="email" autoComplete="username" placeholder="name@taltech.ee" disabled={disabled} />
+        <Input
+          id="uniid-email"
+          name="email"
+          type="email"
+          autoComplete="username"
+          placeholder="name@taltech.ee"
+          defaultValue={defaultEmail}
+          required={Boolean(onSubmitCredentials)}
+          disabled={disabled}
+        />
       </div>
       <div className="grid gap-1.5">
         <Label htmlFor="uniid-password">Password</Label>
-        <Input id="uniid-password" name="password" type="password" autoComplete="current-password" disabled={disabled} />
+        <Input id="uniid-password" name="password" type="password" autoComplete="current-password" required={Boolean(onSubmitCredentials)} disabled={disabled} />
       </div>
-      <Button type="submit" disabled={disabled} className="w-full">
-        <KeyRound aria-hidden /> Sign in with Uni-ID
+      <Button type="submit" disabled={disabled || busy || !ready} className="w-full">
+        {busy ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden /> : <KeyRound aria-hidden />} Sign in with Uni-ID
       </Button>
     </form>
   );
 }
 
-function NumberMatch({ number }: { number: number }) {
+function CancelButton({ onCancel, busy, className = "" }: { onCancel?: () => void; busy?: boolean; className?: string }) {
+  return (
+    <Button type="button" variant="ghost" size="sm" className={`justify-self-start ${className}`} onClick={onCancel} disabled={busy}>
+      Cancel sign-in
+    </Button>
+  );
+}
+
+function TimeLeft({ timeLeft }: { timeLeft?: string }) {
+  if (!timeLeft) return null;
+  return (
+    <p className="text-xs text-ink-3 tabular-nums" aria-live="off">
+      Time left: <span data-testid="time-left">{timeLeft}</span>
+    </p>
+  );
+}
+
+function Working({ onCancel, busy, timeLeft }: LoginPanelProps) {
+  return (
+    <div className="grid gap-4" role="status" aria-live="polite">
+      <div>
+        <h1 className="text-xl font-semibold tracking-[-0.01em]">Signing in…</h1>
+        <p className="mt-1 text-[0.8125rem] text-ink-2">Talking to Uni-ID and Moodle. This usually takes a few seconds.</p>
+      </div>
+      <div className="flex items-center gap-3 rounded-[var(--panel-radius)] border border-dashed border-rule-strong p-4">
+        <Loader2 className="size-5 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+        <span className="text-sm">Please wait…</span>
+      </div>
+      <TimeLeft timeLeft={timeLeft} />
+      {onCancel && <CancelButton onCancel={onCancel} busy={busy} />}
+    </div>
+  );
+}
+
+function NumberMatch({ number, onCancel, onUseCode, busy, timeLeft }: LoginPanelProps) {
   return (
     <div className="grid gap-4" role="status" aria-live="polite">
       <div>
@@ -59,19 +143,29 @@ function NumberMatch({ number }: { number: number }) {
         <Smartphone className="size-8 shrink-0 text-ink-3" aria-hidden />
         <div>
           <p className="text-xs text-ink-3">Enter in Authenticator</p>
-          <p className="font-mono text-5xl leading-none font-medium tracking-tight tabular-nums">{number}</p>
+          <p className="font-mono text-5xl leading-none font-medium tracking-tight tabular-nums" data-testid="mfa-number">
+            {number}
+          </p>
         </div>
       </div>
       <p className="flex items-center gap-2 text-[0.8125rem] text-ink-2">
         <Loader2 className="size-4 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
         Waiting for your approval. This page updates by itself.
       </p>
-      <Button variant="ghost" size="sm" className="justify-self-start">Cancel sign-in</Button>
+      <TimeLeft timeLeft={timeLeft} />
+      <div className="flex flex-wrap items-center gap-2">
+        <CancelButton onCancel={onCancel} busy={busy} />
+        {onUseCode && (
+          <Button type="button" variant="link" size="sm" className="px-0" onClick={onUseCode} disabled={busy}>
+            Use a verification code instead
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
 
-function PushWait() {
+function PushWait({ onCancel, onUseCode, busy, timeLeft }: LoginPanelProps) {
   return (
     <div className="grid gap-4" role="status" aria-live="polite">
       <div>
@@ -80,25 +174,56 @@ function PushWait() {
       </div>
       <div className="flex items-center gap-3 rounded-[var(--panel-radius)] border border-dashed border-rule-strong p-4">
         <Loader2 className="size-5 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
-        <span className="text-sm">Waiting for approval…</span>
+        <span className="text-sm">Approve in Authenticator…</span>
       </div>
-      <Button variant="link" size="sm" className="justify-self-start px-0">Use a verification code instead</Button>
+      <TimeLeft timeLeft={timeLeft} />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="link" size="sm" className="justify-self-start px-0" onClick={onUseCode} disabled={busy}>
+          Use a verification code instead
+        </Button>
+        {onCancel && <CancelButton onCancel={onCancel} busy={busy} className="ml-auto" />}
+      </div>
     </div>
   );
 }
 
-function Totp() {
+function Totp({ onSubmitCode, onCancel, busy, codeRetry, timeLeft }: LoginPanelProps) {
+  const onSubmit = onSubmitCode
+    ? (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        onSubmitCode(String(new FormData(form).get("code") ?? "").trim(), form);
+      }
+    : undefined;
   return (
-    <form className="grid gap-4" aria-label="Enter verification code">
+    <form className="grid gap-4" aria-label="Enter verification code" method="post" action={NO_JS_ACTION} onSubmit={onSubmit}>
       <div>
         <h1 className="text-xl font-semibold tracking-[-0.01em]">Enter the code</h1>
         <p className="mt-1 text-[0.8125rem] text-ink-2">Type the 6-digit code shown in your authenticator app.</p>
       </div>
+      {codeRetry && (
+        <p role="alert" className="text-[0.8125rem] text-fail">
+          That code didn&apos;t work. Check the newest code in your app and try again.
+        </p>
+      )}
       <div className="grid gap-1.5">
         <Label htmlFor="totp">Verification code</Label>
-        <Input id="totp" name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="font-mono text-lg tracking-[0.3em]" />
+        <Input
+          id="totp"
+          name="code"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={8}
+          pattern={onSubmitCode ? "[0-9]{6,8}" : undefined}
+          required={Boolean(onSubmitCode)}
+          className="font-mono text-lg tracking-[0.3em]"
+        />
       </div>
-      <Button type="submit" className="w-full">Verify</Button>
+      <TimeLeft timeLeft={timeLeft} />
+      <Button type="submit" className="w-full" disabled={busy}>
+        Verify
+      </Button>
+      {onCancel && <CancelButton onCancel={onCancel} busy={busy} />}
     </form>
   );
 }

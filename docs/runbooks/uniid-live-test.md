@@ -1,0 +1,99 @@
+# Uni-ID live test (supervisor, on the Mac, with the user)
+
+Goal: prove the relay signs a **real** TalTech account in to Moodle, capture what Microsoft actually shows, and
+answer the open Moodle questions (web-service functions for a TA, `idnumber` availability). Everything stays on
+the Mac; the database used is throwaway. The worker never saw real credentials — only the user types them.
+
+## 0. Prerequisites
+
+- Google Chrome installed (`/Applications/Google Chrome.app`), Node ≥ 20.9, a clone of branch `s6-relay`.
+- The user present to type their Uni-ID password and approve MFA on their phone.
+
+## 1. Start the relay (terminal A)
+
+```bash
+cd services/relay
+npm ci
+export RELAY_SHARED_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+echo "$RELAY_SHARED_SECRET" > /tmp/rosgrader-relay-secret && chmod 600 /tmp/rosgrader-relay-secret
+RELAY_BROWSER_CHANNEL=chrome RELAY_HEADLESS=1 npm start
+# → {"event":"relay.listening","host":"127.0.0.1","port":7790,...}
+```
+
+Use `RELAY_HEADLESS=0` for a second run if something gets stuck, to watch the pages (the password field is masked).
+Never set `DEBUG=pw:*` (the relay refuses to start with it).
+
+## 2. Start the web app (terminal B)
+
+```bash
+cd apps/web
+npm ci
+cat > .env.local <<ENV
+DATA_DIR=./.data-live
+ROSGRADER_SECRET_KEY=$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")
+ROSGRADER_BOOTSTRAP_ADMIN_EMAIL=<the user's Moodle profile email, lower-case>
+ROSGRADER_BASE_URL=http://localhost:3000
+ROSGRADER_DEV_LOGIN=0
+ROSGRADER_LOGIN_MODE=relay
+ROSGRADER_RELAY_URL=http://127.0.0.1:7790
+RELAY_SHARED_SECRET=$(cat /tmp/rosgrader-relay-secret)
+MOODLE_URL=https://moodle.taltech.ee
+ENV
+npm run dev
+```
+
+## 3. Sign in
+
+1. Open <http://localhost:3000/login>. The user types their Uni-ID email + password and presses **Sign in with Uni-ID**.
+   The email must be the bootstrap email (first run) — anyone else needs an invite first (the relay is only
+   contacted for admissible emails) — and it must equal the Moodle **profile** email.
+2. Expected: "Signing in…" → one of **number match** (big number), **Check your phone** (push) or **Enter the code**
+   → approve on the phone → redirect to `/admin/overview` (bootstrap admin).
+3. Record, from terminal A, the sequence of `driver.page` kinds (e.g. `email → password → number_match → kmsi`)
+   and any `attempt.error` `code`/`detail`. Nothing sensitive is in these lines.
+4. Also try once: **Use a verification code instead** on the number/push screen (switch to TOTP), and **Cancel**.
+
+If it fails: note `code`/`detail`, rerun with `RELAY_HEADLESS=0`, open DevTools on the stuck page, and compare the
+ids/texts with `services/relay/src/selectors.ts` (entries marked `?` are unverified). Patch the table there.
+
+## 4. Probe what the token can do
+
+The token is stored AES-GCM encrypted in the throwaway DB. Load it into the environment **without printing it**:
+
+```bash
+cd apps/web
+export MOODLE_TOKEN=$(node -e '
+const Database = require("better-sqlite3"); const crypto = require("crypto"); const fs = require("fs");
+const env = Object.fromEntries(fs.readFileSync(".env.local","utf8").split("\n").filter(Boolean).map(l => [l.slice(0,l.indexOf("=")), l.slice(l.indexOf("=")+1)]));
+const row = new Database(env.DATA_DIR + "/rosgrader.sqlite", { readonly: true }).prepare("select enc_moodle_token t from users where role = ? and enc_moodle_token is not null").get("admin");
+const [, iv, tag, ct] = row.t.split(".").map(p => Buffer.from(p, "base64url"));
+const d = crypto.createDecipheriv("aes-256-gcm", Buffer.from(env.ROSGRADER_SECRET_KEY, "base64"), iv); d.setAuthTag(tag);
+process.stdout.write(Buffer.concat([d.update(ct), d.final()]).toString("utf8"));')
+cd ../../services/relay && COURSE_ID=37892 npm run probe
+```
+
+The probe prints only: which needed WS functions exist, course 37892 participant count, how many students have a
+non-empty `idnumber` (a count), and assignment names + due dates. Paste that output into the PR / PROGRESS.
+Also open **Admin → Users & invites → Moodle access**: it shows the same capability report as stored at login.
+
+## 5. Manual fallback
+
+Admin → Users & invites → Sign-in options → **Turn on**. Sign out, open `/login` → "Sign in with a Moodle token
+link instead", follow the page (open link → cancel the app prompt → DevTools Console / Network `Location` →
+paste). Expected: signed in as the same account. Turn it off again.
+
+## 6. Clean up
+
+```bash
+unset MOODLE_TOKEN; rm -rf apps/web/.data-live apps/web/.env.local /tmp/rosgrader-relay-secret
+```
+
+The Moodle token stays valid for weeks. To revoke it: Moodle → user menu → Preferences → **Security keys** →
+reset the "Moodle mobile web service" key.
+
+## What to report back
+
+- Page sequence per MFA method tried, and any selector that had to change (with the new id/text).
+- Probe output (counts only).
+- Whether `mod_assign_save_grade` / `mod_assign_get_submissions` are available to a TA token (PLAN §11, risk 2).
+- Whether any redirect left `login.microsoftonline.com` (federation) — if so, its origin for `RELAY_IDP_ORIGINS`.

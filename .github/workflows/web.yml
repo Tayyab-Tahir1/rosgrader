@@ -2,10 +2,10 @@ name: web
 
 on:
   pull_request:
-    paths: ["apps/web/**", ".github/workflows/web.yml"]
+    paths: ["apps/web/**", "services/relay/**", ".github/workflows/web.yml"]
   push:
     branches: [main]
-    paths: ["apps/web/**", ".github/workflows/web.yml"]
+    paths: ["apps/web/**", "services/relay/**", ".github/workflows/web.yml"]
 
 defaults:
   run:
@@ -20,11 +20,15 @@ jobs:
         with:
           node-version: "20.20"
           cache: npm
-          cache-dependency-path: apps/web/package-lock.json
+          cache-dependency-path: |
+            apps/web/package-lock.json
+            services/relay/package-lock.json
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps chromium
+      # e2e starts the synthetic Uni-ID stack from services/relay (relay + fake Moodle + fake Microsoft pages).
+      - run: npm ci --prefix ../../services/relay
       - run: npm run test:e2e

@@ -1,0 +1,31 @@
+{
+  "name": "rosgrader-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TalTech Uni-ID login relay: drives the Microsoft SSO into Moodle in headless Chrome and hands back the Moodle mobile token.",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "probe": "tsx scripts/probe.ts",
+    "e2e-stack": "tsx scripts/e2e-stack.ts"
+  },
+  "dependencies": {
+    "playwright-core": "1.56.1",
+    "tsx": "4.20.6"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "20.19.43",
+    "eslint": "9.39.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.71.0",
+    "vite": "8.3.1",
+    "vitest": "4.1.11"
+  },
+  "engines": {
+    "node": ">=20.9"
+  }
+}

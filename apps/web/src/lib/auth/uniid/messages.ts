@@ -1,0 +1,51 @@
+/** User-facing copy for every way a Uni-ID sign-in can end. Safe for client components (no server imports). */
+
+export type LoginErrorCode =
+  | "bad_credentials"
+  | "mfa_denied"
+  | "mfa_timeout"
+  | "unsupported_mfa"
+  | "interaction_required"
+  | "moodle_error"
+  | "timeout"
+  | "cancelled"
+  | "internal"
+  | "rate_limited"
+  | "busy"
+  | "invalid"
+  | "expired"
+  | "identity_failed"
+  | "relay_unavailable"
+  | "not_invited"
+  | "typed_email_mismatch"
+  | "body_too_large";
+
+export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
+  bad_credentials: "That Uni-ID email or password wasn't accepted. Check them and try again.",
+  mfa_denied: "The sign-in request was denied in Microsoft Authenticator. If that wasn't you, tell an admin.",
+  mfa_timeout: "The Authenticator request wasn't answered in time. Start again and approve it on your phone.",
+  unsupported_mfa:
+    "Your account asks for a verification method this page can't relay (for example a security key). Use the manual sign-in or ask an admin.",
+  interaction_required:
+    "Microsoft asked for an extra step (for example updating your security info). Finish it at moodle.taltech.ee in your own browser, then try again.",
+  moodle_error: "Moodle didn't complete the sign-in. Try again in a minute; if it keeps failing, ask an admin.",
+  timeout: "The sign-in took too long and was stopped. Please try again.",
+  cancelled: "Sign-in cancelled.",
+  internal: "The sign-in service hit an unexpected problem. Please try again.",
+  rate_limited: "Too many sign-in attempts. Wait a few minutes before trying again.",
+  busy: "Other people are signing in right now. Try again in a few seconds.",
+  invalid: "Enter your Uni-ID email and password.",
+  expired: "This sign-in attempt has expired. Please start again.",
+  identity_failed: "Signed in, but your Moodle profile couldn't be read. Try again, or ask an admin.",
+  relay_unavailable: "Uni-ID sign-in is unavailable at the moment. Try again shortly.",
+  not_invited: "This account isn't set up for ROSGrader. If you should have access, ask an admin to send you an invitation.",
+  typed_email_mismatch:
+    "You signed in, but your Moodle profile email is not the email you typed. Sign in with the Uni-ID email your ROSGrader invitation is for, or ask an admin.",
+  body_too_large: "That request was too large.",
+};
+
+export function loginErrorMessage(code: string, retryAfterSec?: number): string {
+  const base = LOGIN_ERRORS[code as LoginErrorCode] ?? LOGIN_ERRORS.internal;
+  if (code === "rate_limited" && retryAfterSec) return `${base.replace(/\.$/, "")} (about ${Math.ceil(retryAfterSec / 60)} min).`;
+  return base;
+}

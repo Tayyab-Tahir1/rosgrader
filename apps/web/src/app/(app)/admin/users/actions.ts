@@ -3,9 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { InviteFormState } from "@/components/admin/InviteFlow";
+import { cancelProposal, proposeAdminRemoval, stepDown, voteOnProposal } from "@/lib/auth/governance";
 import { createInvite, revokeInvite } from "@/lib/auth/invites";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
+import { setManualLogin } from "@/lib/auth/uniid/settings";
 import { changeRole, setActive, setUserGraderCode } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
 import { ROLES, type Role } from "@/lib/db/schema";
@@ -68,4 +70,33 @@ export async function setActiveAction(formData: FormData): Promise<void> {
 
 export async function setGraderCodeAction(formData: FormData): Promise<void> {
   await adminMutation((actor) => setUserGraderCode(getDb(), actor, parseId(formData.get("userId")), String(formData.get("graderCode") ?? "")));
+}
+
+export async function proposeRemovalAction(formData: FormData): Promise<void> {
+  const action = formData.get("action") === "demote" ? "demote" : "remove";
+  await adminMutation((actor) => {
+    proposeAdminRemoval(getDb(), actor, parseId(formData.get("userId")), action);
+  });
+}
+
+export async function voteAction(formData: FormData): Promise<void> {
+  const vote = formData.get("vote") === "yes" ? "yes" : "no";
+  await adminMutation((actor) => {
+    voteOnProposal(getDb(), actor, parseId(formData.get("proposalId")), vote);
+  });
+}
+
+export async function cancelProposalAction(formData: FormData): Promise<void> {
+  await adminMutation((actor) => cancelProposal(getDb(), actor, parseId(formData.get("proposalId"))));
+}
+
+/** Step down: the admin keeps a grader account, or deactivates it. Afterwards they are no longer an admin. */
+export async function stepDownAction(formData: FormData): Promise<void> {
+  const mode = formData.get("mode") === "deactivate" ? "deactivate" : "grader";
+  await adminMutation((actor) => stepDown(getDb(), actor, mode));
+  redirect(mode === "grader" ? "/queue" : "/login");
+}
+
+export async function setManualLoginAction(formData: FormData): Promise<void> {
+  await adminMutation((actor) => setManualLogin(getDb(), actor, formData.get("enabled") === "1"));
 }

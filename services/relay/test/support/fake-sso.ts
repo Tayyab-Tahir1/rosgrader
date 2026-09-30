@@ -1,0 +1,343 @@
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * A local, synthetic stand-in for TalTech Moodle + Microsoft Entra, serving the static pages in test/pages.
+ * Two servers on 127.0.0.1 (two origins): "Moodle" and the "IdP". Nothing here talks to the network.
+ */
+
+export type MfaMode =
+  | "none"
+  | "number"
+  | "push"
+  | "totp"
+  | "choice"
+  | "fido"
+  | "proofup"
+  | "blocked"
+  | "aadsts"
+  | "unexpected";
+
+export interface MoodleProfile {
+  id: number;
+  username: string;
+  fullname: string;
+  email: string;
+}
+
+export interface FakeUser {
+  password: string;
+  mfa: MfaMode;
+  totp?: string;
+  number?: string;
+  moodle: MoodleProfile;
+}
+
+export type LaunchMode = "redirect" | "html" | "bad_siteid" | "no_token";
+
+export interface FakeSsoOptions {
+  users: Record<string, FakeUser>;
+  /** Approve (number/push) this many ms after the MFA page is first shown. Unset = wait for approve(). */
+  autoApproveMs?: number;
+  launch?: LaunchMode;
+  /** Show the account picker before the email page. */
+  picker?: boolean;
+  /** Moodle shows a fatal error on the OIDC callback. */
+  moodleError?: boolean;
+  /** WS functions reported by core_webservice_get_site_info. */
+  functions?: string[];
+}
+
+type MfaStatus = "pending" | "approved" | "denied" | "timeout";
+
+interface Flow {
+  email?: string;
+  mfaStatus: MfaStatus;
+  picked: boolean;
+  timer?: NodeJS.Timeout;
+}
+
+const PAGES = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "pages");
+
+const escape = (value: string) =>
+  value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+
+function page(name: string, vars: Record<string, string> = {}, raw: Record<string, string> = {}): string {
+  let html = readFileSync(path.join(PAGES, `${name}.html`), "utf8");
+  for (const [key, value] of Object.entries(raw)) html = html.split(`{{${key}}}`).join(value);
+  for (const [key, value] of Object.entries(vars)) html = html.split(`{{${key}}}`).join(escape(value));
+  return html;
+}
+
+function html(res: ServerResponse, body: string, status = 200, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { "content-type": "text/html; charset=utf-8", ...headers });
+  res.end(body);
+}
+
+function redirect(res: ServerResponse, location: string, status = 302, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { location, ...headers });
+  res.end();
+}
+
+function json(res: ServerResponse, body: unknown, status = 200): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+async function body(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function listen(server: Server, port = 0): Promise<string> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
+  });
+}
+
+export const DEFAULT_FUNCTIONS = [
+  "core_webservice_get_site_info",
+  "core_user_get_users_by_field",
+  "core_enrol_get_users_courses",
+  "core_enrol_get_enrolled_users",
+  "mod_assign_get_assignments",
+  "mod_assign_get_submissions",
+  "mod_assign_get_grades",
+  "mod_assign_get_user_flags",
+  "tool_mobile_get_config",
+];
+
+export class FakeSso {
+  moodleUrl = "";
+  idpUrl = "";
+  /** Number of times a correct password reached the IdP (proves the driver typed it). */
+  passwordsAccepted = 0;
+  /** Tokens minted by launch.php → the Moodle profile they belong to. */
+  readonly tokens = new Map<string, MoodleProfile>();
+  private readonly flows = new Map<string, Flow>();
+  private readonly moodleSessions = new Map<string, MoodleProfile>();
+  private readonly servers: Server[] = [];
+
+  constructor(readonly options: FakeSsoOptions) {}
+
+  /** Ports default to random free ones; the web e2e stack pins them. */
+  async start(ports: { moodle?: number; idp?: number } = {}): Promise<this> {
+    const moodle = createServer((req, res) => void this.moodle(req, res).catch(() => html(res, "error", 500)));
+    const idp = createServer((req, res) => void this.idp(req, res).catch(() => html(res, "error", 500)));
+    this.servers.push(moodle, idp);
+    [this.moodleUrl, this.idpUrl] = await Promise.all([listen(moodle, ports.moodle), listen(idp, ports.idp)]);
+    return this;
+  }
+
+  async stop(): Promise<void> {
+    for (const flow of this.flows.values()) clearTimeout(flow.timer);
+    await Promise.all(
+      this.servers.map((s) => new Promise<void>((resolve) => { s.closeAllConnections(); s.close(() => resolve()); })),
+    );
+  }
+
+  /** Resolve pending number/push requests (optionally only for one email). */
+  settle(status: Exclude<MfaStatus, "pending">, email?: string): void {
+    for (const flow of this.flows.values()) {
+      if (flow.mfaStatus === "pending" && (!email || flow.email === email)) flow.mfaStatus = status;
+    }
+  }
+
+  approve(email?: string): void {
+    this.settle("approved", email);
+  }
+
+  private user(flow: Flow | undefined): FakeUser | undefined {
+    return flow?.email ? this.options.users[flow.email] : undefined;
+  }
+
+  // ---- Moodle -------------------------------------------------------------------------------------------------
+
+  private async moodle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", this.moodleUrl);
+    const cookie = /MoodleSession=([\w-]+)/.exec(req.headers.cookie ?? "")?.[1];
+    const profile = cookie ? this.moodleSessions.get(cookie) : undefined;
+    switch (url.pathname) {
+      case "/auth/oidc/": {
+        const state = randomBytes(8).toString("hex");
+        this.flows.set(state, { mfaStatus: "pending", picked: false });
+        return redirect(res, `${this.idpUrl}/authorize?state=${state}`);
+      }
+      case "/auth/oidc/callback": {
+        const flow = this.flows.get(url.searchParams.get("code") ?? "");
+        const user = this.user(flow);
+        if (!user || this.options.moodleError) return html(res, page("moodle-error"));
+        const session = randomBytes(12).toString("hex");
+        this.moodleSessions.set(session, user.moodle);
+        return redirect(res, "/my/", 303, { "set-cookie": `MoodleSession=${session}; Path=/; HttpOnly` });
+      }
+      case "/my/":
+        return profile ? html(res, page("moodle-dashboard", { fullname: profile.fullname })) : redirect(res, "/login/index.php", 303);
+      case "/login/index.php":
+        return html(res, page("moodle-login"));
+      case "/admin/tool/mobile/launch.php":
+        if (!profile) return redirect(res, `${this.moodleUrl}/login/index.php`, 303);
+        return this.launch(res, url, profile);
+      case "/webservice/rest/server.php":
+        return this.webservice(req, res, url);
+      default:
+        return html(res, "not found", 404);
+    }
+  }
+
+  private launch(res: ServerResponse, url: URL, profile: MoodleProfile): void {
+    const mode = this.options.launch ?? "redirect";
+    if (mode === "no_token") return redirect(res, `${this.moodleUrl}/my/`, 303);
+    const passport = url.searchParams.get("passport") ?? "";
+    const token = randomBytes(16).toString("hex");
+    const privateToken = randomBytes(24).toString("hex");
+    this.tokens.set(token, profile);
+    const site = mode === "bad_siteid" ? "https://evil.example.test" : this.moodleUrl;
+    const siteId = createHash("md5").update(site + passport).digest("hex");
+    const link = `${url.searchParams.get("urlscheme") ?? "moodlemobile"}://token=${Buffer.from(`${siteId}:::${token}:::${privateToken}`).toString("base64")}`;
+    if (mode === "html") return html(res, page("moodle-launch", { link }));
+    return redirect(res, link, 303);
+  }
+
+  /** Minimal REST web service: enough for identity resolution in end-to-end tests. */
+  private async webservice(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const params = new URLSearchParams(req.method === "POST" ? await body(req) : url.search);
+    const profile = this.tokens.get(params.get("wstoken") ?? "");
+    if (!profile) return json(res, { exception: "moodle_exception", errorcode: "invalidtoken", message: "Invalid token - token not found" });
+    const fn = params.get("wsfunction");
+    if (fn === "core_webservice_get_site_info") {
+      return json(res, {
+        sitename: "Synthetic Moodle",
+        siteurl: this.moodleUrl,
+        userid: profile.id,
+        username: profile.username,
+        fullname: profile.fullname,
+        functions: (this.options.functions ?? DEFAULT_FUNCTIONS).map((name) => ({ name, version: "2024100700" })),
+      });
+    }
+    if (fn === "core_user_get_users_by_field" && params.get("field") === "id" && Number(params.get("values[0]")) === profile.id) {
+      return json(res, [{ id: profile.id, username: profile.username, fullname: profile.fullname, email: profile.email }]);
+    }
+    return json(res, { exception: "webservice_access_exception", errorcode: "accessexception", message: "Access control exception" });
+  }
+
+  // ---- IdP ----------------------------------------------------------------------------------------------------
+
+  private async idp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", this.idpUrl);
+    const form = req.method === "POST" ? await body(req) : "";
+    const params = req.method === "POST" && url.pathname !== "/GetCredentialType" ? new URLSearchParams(form) : url.searchParams;
+    const state = params.get("state") ?? "";
+    const flow = this.flows.get(state);
+    if (url.pathname === "/GetCredentialType") {
+      const username = (JSON.parse(form || "{}") as { username?: string }).username ?? "";
+      return json(res, { exists: username.toLowerCase() in this.options.users });
+    }
+    if (url.pathname === "/_control/settle" && req.method === "POST") {
+      const status = url.searchParams.get("status");
+      if (status !== "approved" && status !== "denied" && status !== "timeout") return json(res, { error: "status" }, 400);
+      this.settle(status, url.searchParams.get("email") ?? undefined);
+      return json(res, { ok: true });
+    }
+    if (url.pathname === "/mfa-poll.js") {
+      res.writeHead(200, { "content-type": "text/javascript" });
+      res.end(`(function poll(){fetch("/mfa/status?state=${encodeURIComponent(state)}").then(r=>r.json()).then(s=>{
+        if(s.status==="approved")location.href="/kmsi?state=${encodeURIComponent(state)}";
+        else if(s.status==="denied")location.href="/mfa/denied?state=${encodeURIComponent(state)}";
+        else if(s.status==="timeout")location.href="/mfa/timeout?state=${encodeURIComponent(state)}";
+        else setTimeout(poll,200);});})();`);
+      return;
+    }
+    if (!flow) return html(res, page("ms-aadsts"), 400);
+    const user = this.user(flow);
+    switch (`${req.method} ${url.pathname}`) {
+      case "GET /authorize":
+        if (url.searchParams.get("picked")) flow.picked = true;
+        if (this.options.picker && !flow.picked) return html(res, page("ms-picker", { state }));
+        return html(res, page("ms-login", { state, email: "", view: "email", passwordErrorDisplay: "none" }));
+      case "POST /login": {
+        const email = (params.get("loginfmt") ?? "").trim().toLowerCase();
+        const candidate = this.options.users[email];
+        if (!candidate || candidate.password !== params.get("passwd")) {
+          return html(res, page("ms-login", { state, email, view: "password", passwordErrorDisplay: "block" }));
+        }
+        flow.email = email;
+        this.passwordsAccepted += 1;
+        return this.afterPassword(res, state, candidate);
+      }
+      case "GET /mfa":
+        return this.mfaPage(res, flow, state, user, url.searchParams.get("method"));
+      case "GET /mfa/status":
+        return json(res, { status: flow.mfaStatus });
+      case "GET /mfa/denied":
+        return html(res, page("ms-denied"));
+      case "GET /mfa/timeout":
+        return html(res, page("ms-timeout"));
+      case "GET /proofs":
+        return html(res, page("ms-proofs", {}, { options: this.proofOptions(state, user) }));
+      case "GET /otc":
+        return html(res, page("ms-totp", { state, errorDisplay: "none" }));
+      case "POST /otc":
+        if (user?.totp && params.get("otc") === user.totp) return redirect(res, `/kmsi?state=${state}`, 302);
+        return html(res, page("ms-totp", { state, errorDisplay: "block" }));
+      case "GET /kmsi":
+        return html(res, page("ms-kmsi", { state }));
+      case "POST /kmsi":
+        return redirect(res, `${this.moodleUrl}/auth/oidc/callback?code=${state}`, 302);
+      default:
+        return html(res, "not found", 404);
+    }
+  }
+
+  private afterPassword(res: ServerResponse, state: string, user: FakeUser): void {
+    switch (user.mfa) {
+      case "none":
+        return redirect(res, `/kmsi?state=${state}`);
+      case "number":
+      case "push":
+        return redirect(res, `/mfa?state=${state}`);
+      case "totp":
+        return redirect(res, `/otc?state=${state}`);
+      case "choice":
+      case "fido":
+        return redirect(res, `/proofs?state=${state}`);
+      case "proofup":
+        return html(res, page("ms-proofup"));
+      case "blocked":
+        return html(res, page("ms-blocked"));
+      case "aadsts":
+        return html(res, page("ms-aadsts"));
+      case "unexpected":
+        return html(res, page("unexpected"));
+    }
+  }
+
+  private mfaPage(res: ServerResponse, flow: Flow, state: string, user: FakeUser | undefined, method: string | null): void {
+    if (!user) return html(res, page("ms-aadsts"), 400);
+    if (this.options.autoApproveMs !== undefined && !flow.timer) {
+      flow.timer = setTimeout(() => {
+        if (flow.mfaStatus === "pending") flow.mfaStatus = "approved";
+      }, this.options.autoApproveMs);
+    }
+    const asNumber = user.mfa === "number" || (user.mfa === "choice" && method !== "push");
+    if (asNumber) return html(res, page("ms-number", { state, number: user.number ?? "47" }));
+    return html(res, page("ms-push", { state }));
+  }
+
+  private proofOptions(state: string, user: FakeUser | undefined): string {
+    if (user?.mfa === "fido") {
+      return `<div class="table" data-value="FidoKey" role="button">Use a security key</div>`;
+    }
+    const s = encodeURIComponent(state);
+    return [
+      `<div class="table" data-value="PhoneAppNotification" role="button" onclick="location.href='/mfa?state=${s}&method=push'">Approve a request on my Microsoft Authenticator app</div>`,
+      `<div class="table" data-value="PhoneAppOTP" role="button" onclick="location.href='/otc?state=${s}'">Use a verification code</div>`,
+    ].join("\n");
+  }
+}

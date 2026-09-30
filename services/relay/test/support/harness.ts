@@ -1,0 +1,105 @@
+import { type Browser, chromium } from "playwright-core";
+import { AttemptManager, type AttemptLimits, type AttemptView, DEFAULT_LIMITS } from "../../src/attempts";
+import { browserRunner } from "../../src/browser";
+import type { DriverTiming } from "../../src/driver";
+import { Logger } from "../../src/logger";
+import { FakeSso, type FakeSsoOptions, type FakeUser } from "./fake-sso";
+
+export const FAST: DriverTiming = { pollMs: 50, stuckMs: 3000, unknownGraceMs: 1500, waitMs: 15_000, humanDelayMs: [0, 5], navTimeoutMs: 10_000 };
+
+/** Synthetic accounts. Passwords are unique marker strings so a leak is easy to grep for. */
+export const PASSWORD = "Synthetic-Pa55word!relay-marker";
+
+export function user(mfa: FakeUser["mfa"], n: number, extra: Partial<FakeUser> = {}): FakeUser {
+  return {
+    password: PASSWORD,
+    mfa,
+    totp: "123456",
+    number: "47",
+    moodle: { id: 7000 + n, username: `synthetic${n}`, fullname: `Synthetic User ${n}`, email: `synthetic${n}@example.test` },
+    ...extra,
+  };
+}
+
+export const USERS: Record<string, FakeUser> = {
+  "number@example.test": user("number", 1),
+  "push@example.test": user("push", 2),
+  "totp@example.test": user("totp", 3),
+  "choice@example.test": user("choice", 4),
+  "fido@example.test": user("fido", 5),
+  "proofup@example.test": user("proofup", 6),
+  "blocked@example.test": user("blocked", 7),
+  "aadsts@example.test": user("aadsts", 8),
+  "unexpected@example.test": user("unexpected", 9),
+  "none@example.test": user("none", 10),
+};
+
+export interface Harness {
+  fake: FakeSso;
+  manager: AttemptManager;
+  logs: string[];
+  browsers: Browser[];
+  stop(): Promise<void>;
+}
+
+export async function harness(
+  options: Partial<FakeSsoOptions> = {},
+  limits: Partial<AttemptLimits> = {},
+  idp: "fake" | "untrusted" = "fake",
+  timing: Partial<DriverTiming> = {},
+): Promise<Harness> {
+  const fake = await new FakeSso({ users: USERS, ...options }).start();
+  const logs: string[] = [];
+  const browsers: Browser[] = [];
+  const log = new Logger((line) => logs.push(line));
+  const runner = browserRunner({
+    channel: process.env.RELAY_BROWSER_CHANNEL ?? "",
+    headless: true,
+    wwwroot: fake.moodleUrl,
+    idpOrigins: idp === "fake" ? [new URL(fake.idpUrl).origin] : ["https://login.microsoftonline.com"],
+    timing: { ...FAST, ...timing },
+    launch: async (o) => {
+      const browser = await chromium.launch({ channel: o.channel || undefined, headless: o.headless });
+      browsers.push(browser);
+      return browser;
+    },
+  });
+  const manager = new AttemptManager(runner, log, { ...DEFAULT_LIMITS, perEmail: 50, global: 100, ...limits });
+  return {
+    fake,
+    manager,
+    logs,
+    browsers,
+    async stop() {
+      manager.close();
+      await Promise.all(browsers.map((b) => b.close().catch(() => undefined)));
+      await fake.stop();
+    },
+  };
+}
+
+/** Poll an attempt until `predicate` holds (or fail after `timeoutMs`). Reading a `done` consumes the token. */
+export async function waitFor(
+  manager: AttemptManager,
+  id: string,
+  predicate: (view: AttemptView) => boolean,
+  timeoutMs = 20_000,
+): Promise<AttemptView> {
+  const end = Date.now() + timeoutMs;
+  let last: AttemptView | undefined;
+  while (Date.now() < end) {
+    last = manager.get(id);
+    if (last && predicate(last)) return last;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw new Error(`timed out; last state ${JSON.stringify(last?.status)}`);
+}
+
+export const isState = (state: string) => (view: AttemptView) => view.status.state === state;
+export const settled = (view: AttemptView) => view.status.state === "done" || view.status.state === "error";
+
+export function start(manager: AttemptManager, email: string, password = PASSWORD): string {
+  const result = manager.create(email, password);
+  if (!result.ok) throw new Error(`create failed: ${result.code}`);
+  return result.attemptId;
+}

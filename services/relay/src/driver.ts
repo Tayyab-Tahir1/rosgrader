@@ -1,0 +1,340 @@
+import type { APIRequestContext, Page } from "playwright-core";
+import type { Command, CommandQueue } from "./commands";
+import { detectPage, type Detection, type PageKind } from "./detect";
+import { RelayError } from "./errors";
+import { MOODLE, MS } from "./selectors";
+import { decodeLaunchLink, launchUrl, type LaunchToken, newPassport, normalizeWwwroot, TokenError, tokenLinkFromHtml } from "./token";
+
+/** Intermediate states the driver reports; `done` / `error` are set by the attempt manager. */
+export type ProgressState =
+  | { state: "starting" }
+  | { state: "credentials_sent" }
+  | { state: "mfa_number"; number: string }
+  | { state: "push_wait" }
+  | { state: "totp_required"; retry: boolean };
+
+export interface DriverTiming {
+  /** Page re-check interval while waiting. */
+  pollMs: number;
+  /** A page we already acted on that does not go away within this time is "stuck". */
+  stuckMs: number;
+  /** An unrecognised page is tolerated this long (redirect chains, slow loads). */
+  unknownGraceMs: number;
+  /**
+   * Longest wait on one MFA page (number match, push, code entry) before the attempt ends as mfa_timeout, so
+   * parked attempts can't hold the concurrency slots for the whole attempt limit.
+   */
+  waitMs: number;
+  /** Small random pause before typing/clicking, [min, max] ms. */
+  humanDelayMs: readonly [number, number];
+  /** Per navigation / request timeout. */
+  navTimeoutMs: number;
+}
+
+export const PRODUCTION_TIMING: DriverTiming = {
+  pollMs: 400,
+  stuckMs: 20_000,
+  unknownGraceMs: 20_000,
+  waitMs: 60_000,
+  humanDelayMs: [350, 1100],
+  navTimeoutMs: 30_000,
+};
+
+export interface Credentials {
+  email: string;
+  /** Returns the password once and forgets it; later calls return "". */
+  takePassword(): string;
+}
+
+export interface DriverDeps {
+  page: Page;
+  /** The browser context's request API: shares the context's cookies (the logged-in Moodle session). */
+  request: APIRequestContext;
+  wwwroot: string;
+  /** Origins where the email and password may be typed (Microsoft Entra, federated IdPs). */
+  idpOrigins: readonly string[];
+  timing: DriverTiming;
+  commands: CommandQueue;
+  signal: AbortSignal;
+  emit(state: ProgressState): void;
+  /** Non-sensitive trace (page kinds, actions). */
+  trace(event: string, fields?: Record<string, unknown>): void;
+  random?: () => number;
+}
+
+const MAX_TOTP_TRIES = 3;
+/** How many times each actionable page may be acted on before it counts as stuck. */
+const ACTION_BUDGET: Partial<Record<PageKind, number>> = {
+  email: 1,
+  password: 1,
+  kmsi: 2,
+  account_picker: 1,
+  proof_choice: 2,
+};
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted || ms <= 0) return resolve();
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * The login state machine: page detection → action or state → next poll. One instance per attempt.
+ * Flow: Moodle /auth/oidc → Microsoft (email, password, MFA, "Stay signed in?") → back on Moodle →
+ * launch.php → `moodlemobile://token=…`.
+ */
+export class LoginDriver {
+  private readonly acted = new Map<PageKind, number>();
+  private current: { kind: PageKind; since: number } = { kind: "unknown", since: Date.now() };
+  private lastEmitted = "";
+  private preferCode = false;
+  private totpPending = false;
+  private totpTries = 0;
+  private readonly moodleOrigin: string;
+
+  constructor(private readonly deps: DriverDeps) {
+    this.moodleOrigin = new URL(normalizeWwwroot(deps.wwwroot)).origin;
+  }
+
+  async run(creds: Credentials): Promise<LaunchToken> {
+    const { page, timing } = this.deps;
+    this.emit({ state: "starting" });
+    page.setDefaultTimeout(timing.navTimeoutMs);
+    try {
+      await page.goto(`${normalizeWwwroot(this.deps.wwwroot)}${MOODLE.oidcStart}`, { waitUntil: "domcontentloaded" });
+    } catch {
+      this.checkAborted();
+      throw new RelayError("moodle_error", "moodle_unreachable");
+    }
+    for (;;) {
+      this.checkAborted();
+      const detection = await detectPage(page, this.moodleOrigin);
+      this.observe(detection);
+      const token = await this.step(detection, creds);
+      if (token) return token;
+      const command = await this.deps.commands.next(timing.pollMs, this.deps.signal);
+      if (command) await this.handleCommand(command, detection);
+    }
+  }
+
+  private checkAborted(): void {
+    const { signal } = this.deps;
+    if (!signal.aborted) return;
+    throw signal.reason instanceof RelayError ? signal.reason : new RelayError("cancelled");
+  }
+
+  private observe(detection: Detection): void {
+    if (detection.kind !== this.current.kind) {
+      this.current = { kind: detection.kind, since: Date.now() };
+      this.deps.trace("page", { kind: detection.kind, origin: detection.origin });
+    }
+  }
+
+  private stuckFor(): number {
+    return Date.now() - this.current.since;
+  }
+
+  private emit(state: ProgressState): void {
+    const key = JSON.stringify(state);
+    if (key === this.lastEmitted) return;
+    this.lastEmitted = key;
+    this.deps.emit(state);
+  }
+
+  /** True (and counts it) while the page's action budget lasts. */
+  private mayAct(kind: PageKind): boolean {
+    const used = this.acted.get(kind) ?? 0;
+    if (used >= (ACTION_BUDGET[kind] ?? 0)) return false;
+    this.acted.set(kind, used + 1);
+    return true;
+  }
+
+  private failIfStuck(kind: PageKind, limit = this.deps.timing.stuckMs): void {
+    if (this.stuckFor() > limit) throw new RelayError("interaction_required", `stuck:${kind}`);
+  }
+
+  private async pause(): Promise<void> {
+    const [min, max] = this.deps.timing.humanDelayMs;
+    const r = (this.deps.random ?? Math.random)();
+    await sleep(Math.round(min + (max - min) * r), this.deps.signal);
+    this.checkAborted();
+  }
+
+  private assertIdp(detection: Detection): void {
+    if (!this.deps.idpOrigins.includes(detection.origin)) {
+      throw new RelayError("interaction_required", "untrusted_origin");
+    }
+  }
+
+  private async first(selectors: readonly string[]) {
+    for (const selector of selectors) {
+      const locator = this.deps.page.locator(selector).filter({ visible: true }).first();
+      if (await locator.isVisible().catch(() => false)) return locator;
+    }
+    return null;
+  }
+
+  private async click(selectors: readonly string[]): Promise<boolean> {
+    const target = await this.first(selectors);
+    if (!target) return false;
+    await this.pause();
+    await target.click();
+    return true;
+  }
+
+  private async type(selectors: readonly string[], value: string): Promise<void> {
+    const target = await this.first(selectors);
+    if (!target) throw new RelayError("interaction_required", "input_missing");
+    await this.pause();
+    await target.fill(value);
+  }
+
+  /** Act on one detected page. Returns the token when the flow is complete. */
+  private async step(detection: Detection, creds: Credentials): Promise<LaunchToken | null> {
+    const kind = detection.kind;
+    switch (kind) {
+      case "bad_username":
+      case "bad_password":
+        throw new RelayError("bad_credentials", kind);
+      case "mfa_denied":
+        throw new RelayError("mfa_denied");
+      case "mfa_timeout":
+        throw new RelayError("mfa_timeout");
+      case "proof_up":
+      case "blocked":
+      case "ms_error":
+        throw new RelayError("interaction_required", kind);
+      case "moodle_error":
+        throw new RelayError("moodle_error", "error_page");
+      case "moodle_login":
+        throw new RelayError("moodle_error", "login_page");
+      case "moodle_home":
+        return this.fetchToken();
+      case "moodle_oidc":
+        this.failIfStuck(kind, this.deps.timing.unknownGraceMs);
+        return null;
+      case "unknown":
+        if (this.stuckFor() > this.deps.timing.unknownGraceMs) throw new RelayError("interaction_required", "unexpected_page");
+        return null;
+      case "email":
+        if (!this.mayAct(kind)) return this.stuck(kind);
+        this.assertIdp(detection);
+        await this.type(MS.emailInput, creds.email);
+        await this.click(MS.submit);
+        return null;
+      case "password":
+        if (!this.mayAct(kind)) return this.stuck(kind);
+        this.assertIdp(detection);
+        await this.type(MS.passwordInput, creds.takePassword());
+        await this.click(MS.submit);
+        this.emit({ state: "credentials_sent" });
+        return null;
+      case "kmsi":
+        if (!this.mayAct(kind)) return this.stuck(kind);
+        if (!(await this.click(MS.kmsiNo)) && !(await this.click(MS.submit))) throw new RelayError("interaction_required", "kmsi");
+        return null;
+      case "account_picker":
+        if (!this.mayAct(kind)) return this.stuck(kind);
+        if (!(await this.click(MS.otherAccountTile))) throw new RelayError("interaction_required", "account_picker");
+        return null;
+      case "proof_choice":
+        if (!this.mayAct(kind)) return this.stuck(kind);
+        await this.chooseProof();
+        return null;
+      case "number_match":
+        this.failIfIdle(kind);
+        this.emit({ state: "mfa_number", number: detection.number ?? "" });
+        return null;
+      case "push":
+        this.failIfIdle(kind);
+        this.emit({ state: "push_wait" });
+        return null;
+      case "totp":
+        return this.onTotpPage(detection);
+    }
+  }
+
+  /** Waiting on the user (MFA pages): bounded by `waitMs` so a parked attempt frees its slot. */
+  private failIfIdle(kind: PageKind): void {
+    if (this.stuckFor() > this.deps.timing.waitMs) throw new RelayError("mfa_timeout", `idle:${kind}`);
+  }
+
+  private stuck(kind: PageKind): null {
+    this.failIfStuck(kind);
+    return null;
+  }
+
+  private async chooseProof(): Promise<void> {
+    const order = this.preferCode ? [MS.proofCode, MS.proofPush] : [MS.proofPush, MS.proofCode];
+    for (const selectors of order) {
+      if (await this.click(selectors)) return;
+    }
+    throw new RelayError("unsupported_mfa");
+  }
+
+  private onTotpPage(detection: Detection): null {
+    if (this.totpPending) {
+      if (!detection.totpError) return this.stuck("totp");
+      this.totpPending = false;
+      this.totpTries += 1;
+      if (this.totpTries >= MAX_TOTP_TRIES) throw new RelayError("mfa_denied", "totp_tries");
+      this.current = { kind: "totp", since: Date.now() };
+    }
+    this.failIfIdle("totp");
+    this.emit({ state: "totp_required", retry: this.totpTries > 0 });
+    return null;
+  }
+
+  private async handleCommand(command: Command, detection: Detection): Promise<void> {
+    if (command.type === "totp") {
+      if (detection.kind !== "totp" || this.totpPending || !/^\d{6,8}$/.test(command.code)) return;
+      await this.type(MS.totpInput, command.code);
+      if (!(await this.click(MS.totpSubmit)) && !(await this.click(MS.submit))) {
+        throw new RelayError("interaction_required", "totp_submit");
+      }
+      this.totpPending = true;
+      this.current = { kind: "totp", since: Date.now() };
+      this.emit({ state: "credentials_sent" });
+      return;
+    }
+    if (detection.kind === "number_match" || detection.kind === "push") {
+      this.preferCode = true;
+      this.acted.delete("proof_choice");
+      if (!(await this.click(MS.otherWay))) this.deps.trace("use_code_unavailable");
+    }
+  }
+
+  /** launch.php with a fresh passport; the reply's Location (or #launchapp link) carries the token. */
+  private async fetchToken(): Promise<LaunchToken> {
+    const passport = newPassport();
+    this.deps.trace("launch");
+    let link: string | null = null;
+    try {
+      const response = await this.deps.request.get(launchUrl(this.deps.wwwroot, passport), {
+        maxRedirects: 0,
+        failOnStatusCode: false,
+        timeout: this.deps.timing.navTimeoutMs,
+      });
+      const status = response.status();
+      if (status >= 300 && status < 400) link = response.headers()["location"] ?? null;
+      else if (status === 200) link = tokenLinkFromHtml(await response.text());
+      await response.dispose();
+    } catch {
+      this.checkAborted();
+      throw new RelayError("moodle_error", "launch_failed");
+    }
+    if (!link || !link.startsWith(`${MOODLE.urlScheme}://`)) throw new RelayError("moodle_error", "launch_no_token");
+    try {
+      return decodeLaunchLink(link, this.deps.wwwroot, passport);
+    } catch (error) {
+      throw new RelayError("moodle_error", error instanceof TokenError ? `token_${error.reason}` : "token_invalid");
+    }
+  }
+}
