@@ -1,0 +1,49 @@
+"use client";
+
+import { useEffect, useMemo, useRef } from "react";
+import { highlightPython, type TokenKind } from "@/lib/highlight";
+import { cn } from "@/lib/utils";
+
+const TOKEN_CLASS: Record<TokenKind, string> = {
+  plain: "",
+  keyword: "text-[var(--code-keyword)]",
+  string: "text-[var(--code-string)]",
+  comment: "text-[var(--code-comment)] italic",
+  number: "text-[var(--code-number)]",
+  fn: "text-[var(--code-fn)]",
+};
+
+export function CodeViewer({ path, source, highlightLine }: { path: string; source: string; highlightLine?: number }) {
+  const isPython = path.endsWith(".py");
+  const lines = useMemo(() => (isPython ? highlightPython(source) : source.split("\n").map((text) => [{ kind: "plain" as const, text }])), [isPython, source]);
+  const target = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = scroller.current;
+    const row = target.current;
+    if (!box) return;
+    box.scrollTop = row ? Math.max(0, row.offsetTop - box.clientHeight / 2) : 0;
+  }, [highlightLine, path]);
+  return (
+    <div ref={scroller} className="relative h-full overflow-auto bg-surface font-mono text-[0.78rem] leading-5" aria-label={`Source of ${path}`}>
+      <div className="min-w-max py-2">
+        {lines.map((tokens, i) => {
+          const n = i + 1;
+          const hit = n === highlightLine;
+          return (
+            <div key={n} ref={hit ? target : undefined} className={cn("flex", hit && "bg-fail-bg shadow-[inset_2px_0_0_var(--status-fail)]")} data-line={n}>
+              <span className={cn("w-12 shrink-0 pr-4 text-right text-ink-3 select-none", hit && "font-medium text-fail")}>{n}</span>
+              <code className="pr-6 whitespace-pre">
+                {tokens.map((t, j) => (
+                  <span key={j} className={TOKEN_CLASS[t.kind]}>
+                    {t.text}
+                  </span>
+                ))}
+              </code>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

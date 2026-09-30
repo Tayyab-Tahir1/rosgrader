@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `users_grader_code_unique` ON `users` (lower("grader_code"));

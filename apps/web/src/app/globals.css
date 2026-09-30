@@ -1,0 +1,311 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * ROSGrader tokens — three layers (see design-system/rosgrader/TOKENS.md):
+ *   1. primitives  --p-*       raw values, never used by components directly
+ *   2. semantic    --bg, --ink, --status-*   meaning; swapped per theme
+ *   3. component   --chip-*, --row-*, --meter-*  per-component knobs
+ * Tailwind utilities are generated from the semantic layer via @theme inline.
+ */
+
+/* ── 1. Primitives ───────────────────────────────────────────── */
+:root {
+  --p-graphite-950: #0f1215;
+  --p-graphite-900: #161a1e;
+  --p-graphite-850: #1c2126;
+  --p-graphite-800: #2a3036;
+  --p-graphite-700: #3a424a;
+  --p-graphite-600: #4a525b;
+  --p-graphite-500: #5f676f;
+  --p-graphite-400: #8a939c;
+  --p-graphite-300: #a9b1ba;
+  --p-graphite-200: #d5d9de;
+  --p-graphite-150: #e3e6e9;
+  --p-graphite-100: #edeff1;
+  --p-graphite-50: #f4f5f6;
+  --p-graphite-0: #ffffff;
+  --p-graphite-ink: #16191d;
+  --p-graphite-ink-dark: #e7eaed;
+
+  --p-ultramarine-700: #2233b0;
+  --p-ultramarine-600: #2a3fd1;
+  --p-ultramarine-300: #8c9bff;
+  --p-ultramarine-200: #b3bdff;
+  --p-ultramarine-100: #e6e9fb;
+  --p-ultramarine-900: #1d2350;
+
+  --p-green-700: #1e7b45;
+  --p-green-100: #e4f3ea;
+  --p-green-300: #6fd39a;
+  --p-green-900: #12301f;
+  --p-red-700: #b42318;
+  --p-red-100: #fbe8e6;
+  --p-red-300: #ff8a7f;
+  --p-red-900: #3a1714;
+  --p-amber-700: #8a5a00;
+  --p-amber-100: #fbf1dc;
+  --p-amber-300: #f2c15b;
+  --p-amber-900: #33280f;
+  --p-violet-700: #7a2db8;
+  --p-violet-100: #f1e8fa;
+  --p-violet-300: #c9a2f2;
+  --p-violet-900: #2a1a3d;
+  --p-orange-700: #b54708;
+  --p-orange-100: #fdebdd;
+  --p-orange-300: #f7a26b;
+  --p-orange-900: #3a200f;
+  --p-cyan-700: #0b6e8a;
+  --p-cyan-100: #e0f2f7;
+  --p-cyan-300: #6ccbe4;
+  --p-cyan-900: #0e2a33;
+  --p-slate-700: #3d4f6b;
+  --p-slate-100: #e7ecf3;
+  --p-slate-300: #a9b8cf;
+  --p-slate-900: #1e2633;
+  --p-teal-700: #0f6b5c;
+  --p-teal-100: #dff2ee;
+  --p-teal-300: #5ed1bc;
+  --p-teal-900: #0f2b27;
+
+  --p-radius-1: 3px;
+  --p-radius-2: 5px;
+  --p-radius-3: 8px;
+  --p-duration-fast: 120ms;
+  --p-duration-base: 180ms;
+  --p-ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ── 2. Semantic — light (default) ──────────────────────────── */
+:root {
+  color-scheme: light;
+  --bg: var(--p-graphite-50);
+  --surface: var(--p-graphite-0);
+  --sunken: var(--p-graphite-100);
+  --raised: var(--p-graphite-0);
+  --ink: var(--p-graphite-ink);
+  --ink-2: var(--p-graphite-600);
+  --ink-3: var(--p-graphite-500);
+  --rule: var(--p-graphite-200);
+  --rule-strong: #b6bcc3;
+  --accent: var(--p-ultramarine-600);
+  --accent-hover: var(--p-ultramarine-700);
+  --accent-soft: var(--p-ultramarine-100);
+  --on-accent: #ffffff;
+  --focus: var(--p-ultramarine-600);
+  --danger: var(--p-red-700);
+  --overlay: rgb(15 18 21 / 0.45);
+
+  --status-pass: var(--p-green-700);
+  --status-pass-bg: var(--p-green-100);
+  --status-fail: var(--p-red-700);
+  --status-fail-bg: var(--p-red-100);
+  --status-warn: var(--p-amber-700);
+  --status-warn-bg: var(--p-amber-100);
+  --status-needs-human: var(--p-violet-700);
+  --status-needs-human-bg: var(--p-violet-100);
+  --status-late: var(--p-orange-700);
+  --status-late-bg: var(--p-orange-100);
+  --status-extension: var(--p-cyan-700);
+  --status-extension-bg: var(--p-cyan-100);
+  --status-submitted: var(--p-slate-700);
+  --status-submitted-bg: var(--p-slate-100);
+  --status-missing: var(--p-graphite-500);
+  --status-missing-bg: var(--p-graphite-100);
+  --status-graded: var(--p-teal-700);
+  --status-graded-bg: var(--p-teal-100);
+  --status-in-progress: var(--p-ultramarine-600);
+  --status-in-progress-bg: var(--p-ultramarine-100);
+
+  --code-keyword: #7a2db8;
+  --code-string: #1e7b45;
+  --code-comment: #5f676f;
+  --code-number: #b54708;
+  --code-fn: #2a3fd1;
+}
+
+/* ── 2. Semantic — dark ─────────────────────────────────────── */
+.dark {
+  color-scheme: dark;
+  --bg: var(--p-graphite-950);
+  --surface: var(--p-graphite-900);
+  --sunken: var(--p-graphite-850);
+  --raised: var(--p-graphite-850);
+  --ink: var(--p-graphite-ink-dark);
+  --ink-2: var(--p-graphite-300);
+  --ink-3: var(--p-graphite-400);
+  --rule: var(--p-graphite-800);
+  --rule-strong: var(--p-graphite-700);
+  --accent: var(--p-ultramarine-300);
+  --accent-hover: var(--p-ultramarine-200);
+  --accent-soft: var(--p-ultramarine-900);
+  --on-accent: var(--p-graphite-950);
+  --focus: var(--p-ultramarine-300);
+  --danger: var(--p-red-300);
+  --overlay: rgb(0 0 0 / 0.6);
+
+  --status-pass: var(--p-green-300);
+  --status-pass-bg: var(--p-green-900);
+  --status-fail: var(--p-red-300);
+  --status-fail-bg: var(--p-red-900);
+  --status-warn: var(--p-amber-300);
+  --status-warn-bg: var(--p-amber-900);
+  --status-needs-human: var(--p-violet-300);
+  --status-needs-human-bg: var(--p-violet-900);
+  --status-late: var(--p-orange-300);
+  --status-late-bg: var(--p-orange-900);
+  --status-extension: var(--p-cyan-300);
+  --status-extension-bg: var(--p-cyan-900);
+  --status-submitted: var(--p-slate-300);
+  --status-submitted-bg: var(--p-slate-900);
+  --status-missing: var(--p-graphite-400);
+  --status-missing-bg: var(--p-graphite-850);
+  --status-graded: var(--p-teal-300);
+  --status-graded-bg: var(--p-teal-900);
+  --status-in-progress: var(--p-ultramarine-300);
+  --status-in-progress-bg: var(--p-ultramarine-900);
+
+  --code-keyword: #c9a2f2;
+  --code-string: #6fd39a;
+  --code-comment: #8a939c;
+  --code-number: #f7a26b;
+  --code-fn: #8c9bff;
+}
+
+/* ── 3. Component tokens ────────────────────────────────────── */
+:root {
+  --row-h: 2.25rem;
+  --row-h-dense: 2rem;
+  --bar-h: 3rem;
+  --nav-w: 13.5rem;
+  --chip-h: 1.375rem;
+  --chip-radius: var(--p-radius-1);
+  --control-h: 2.25rem;
+  --control-radius: var(--p-radius-2);
+  --panel-radius: var(--p-radius-2);
+  --dialog-radius: var(--p-radius-3);
+  --meter-seg-gap: 2px;
+  --meter-h: 0.5rem;
+}
+
+/* ── Tailwind bridge ────────────────────────────────────────── */
+@theme inline {
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, "SFMono-Regular", monospace;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-raised: var(--raised);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
+  --color-focus: var(--focus);
+  --color-danger: var(--danger);
+  --color-overlay: var(--overlay);
+
+  --color-pass: var(--status-pass);
+  --color-pass-bg: var(--status-pass-bg);
+  --color-fail: var(--status-fail);
+  --color-fail-bg: var(--status-fail-bg);
+  --color-warn: var(--status-warn);
+  --color-warn-bg: var(--status-warn-bg);
+  --color-needs-human: var(--status-needs-human);
+  --color-needs-human-bg: var(--status-needs-human-bg);
+  --color-late: var(--status-late);
+  --color-late-bg: var(--status-late-bg);
+  --color-extension: var(--status-extension);
+  --color-extension-bg: var(--status-extension-bg);
+  --color-submitted: var(--status-submitted);
+  --color-submitted-bg: var(--status-submitted-bg);
+  --color-missing: var(--status-missing);
+  --color-missing-bg: var(--status-missing-bg);
+  --color-graded: var(--status-graded);
+  --color-graded-bg: var(--status-graded-bg);
+  --color-in-progress: var(--status-in-progress);
+  --color-in-progress-bg: var(--status-in-progress-bg);
+
+  /* shadcn/ui semantic names, mapped onto the ROSGrader layer */
+  --color-background: var(--bg);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--raised);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--on-accent);
+  --color-secondary: var(--sunken);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--sunken);
+  --color-muted-foreground: var(--ink-2);
+  --color-destructive: var(--danger);
+  --color-border: var(--rule);
+  --color-input: var(--rule-strong);
+  --color-ring: var(--focus);
+
+  --radius-sm: var(--p-radius-1);
+  --radius-md: var(--p-radius-2);
+  --radius-lg: var(--p-radius-3);
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+}
+
+@layer base {
+  * {
+    border-color: var(--rule);
+  }
+  html {
+    font-size: 16px;
+  }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "ss02";
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+  a,
+  button,
+  [role="button"],
+  summary,
+  label[for],
+  select {
+    cursor: pointer;
+  }
+  :disabled {
+    cursor: not-allowed;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,54 @@
+import {
+  ArrowDownUp,
+  ClipboardList,
+  GraduationCap,
+  KeyRound,
+  LayoutGrid,
+  ListChecks,
+  type LucideIcon,
+  ScrollText,
+  Shuffle,
+  UserRound,
+  UsersRound,
+} from "lucide-react";
+import type { Role } from "@/lib/db/schema";
+
+export interface NavItem {
+  key: string;
+  label: string;
+  href: string | null;
+}
+
+/** Icons are resolved by key on the client: components can't cross the server/client boundary. */
+export const NAV_ICONS: Record<string, LucideIcon> = {
+  queue: ListChecks,
+  profile: UserRound,
+  overview: LayoutGrid,
+  tasks: ClipboardList,
+  allocation: Shuffle,
+  graders: UsersRound,
+  students: GraduationCap,
+  users: KeyRound,
+  "import-export": ArrowDownUp,
+  audit: ScrollText,
+};
+
+export const GRADER_NAV: NavItem[] = [
+  { key: "queue", label: "My queue", href: "/queue" },
+  { key: "profile", label: "Profile", href: "/profile" },
+];
+
+export const ADMIN_NAV: NavItem[] = [
+  { key: "overview", label: "Overview", href: "/admin/overview" },
+  { key: "tasks", label: "Tasks", href: "/admin/tasks" },
+  { key: "allocation", label: "Allocation", href: "/admin/allocation" },
+  { key: "graders", label: "Graders", href: "/admin/graders" },
+  { key: "students", label: "Students", href: "/admin/students" },
+  { key: "users", label: "Users & invites", href: "/admin/users" },
+  { key: "import-export", label: "Import/Export", href: "/admin/import-export" },
+  { key: "audit", label: "Audit log", href: "/admin/audit" },
+];
+
+export function navFor(role: Role): NavItem[] {
+  return role === "admin" ? ADMIN_NAV : GRADER_NAV;
+}
