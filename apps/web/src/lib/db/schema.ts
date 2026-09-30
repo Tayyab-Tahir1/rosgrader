@@ -264,6 +264,8 @@ export const grades = sqliteTable(
     commentStudent: text("comment_student"),
     commentTeachers: text("comment_teachers"),
     points: real("points"),
+    /** Rubric version the grade was given with (native sheets); null for legacy form-only grades. */
+    rubricVersionId: integer("rubric_version_id").references((): AnySQLiteColumn => rubricVersions.id),
     sheetRow: integer("sheet_row"),
     isCurrent: integer("is_current", { mode: "boolean" }).notNull().default(true),
     publishedAt: timestamp("published_at"),
@@ -387,6 +389,81 @@ export const appSettings = sqliteTable("app_settings", {
   updatedAt: timestamp("updated_at").notNull(),
 });
 
+export const MEDIA_KINDS = ["image", "video"] as const;
+
+/** Uploaded or imported rubric media. `id` is the sha256 of the content; the file is DATA_DIR/media/<id>.<ext>. */
+export const media = sqliteTable("media", {
+  id: text("id").primaryKey(),
+  kind: text("kind", { enum: MEDIA_KINDS }).notNull(),
+  mime: text("mime").notNull(),
+  bytes: integer("bytes").notNull(),
+  width: integer("width"),
+  height: integer("height"),
+  durationMs: integer("duration_ms"),
+  /** The container did not state a duration (accepted ≤ 50 MB and flagged). */
+  durationUnknown: integer("duration_unknown", { mode: "boolean" }).notNull().default(false),
+  originalName: text("original_name").notNull(),
+  uploadedBy: integer("uploaded_by").references(() => users.id),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const RUBRIC_SOURCES = ["google_form", "native"] as const;
+export const RUBRIC_STATUSES = ["draft", "published", "frozen"] as const;
+
+export const rubrics = sqliteTable(
+  "rubrics",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    title: text("title").notNull(),
+    taskId: integer("task_id").references(() => tasks.id),
+    source: text("source", { enum: RUBRIC_SOURCES }).notNull(),
+    /** Google form id for imports (re-import finds the rubric by it). */
+    sourceRef: text("source_ref"),
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (t) => [index("rubrics_task_idx").on(t.taskId), index("rubrics_source_ref_idx").on(t.sourceRef)],
+);
+
+/** Immutable-once-published JSON snapshots of a rubric (lib/rubrics/model.ts `Rubric`). */
+export const rubricVersions = sqliteTable(
+  "rubric_versions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    rubricId: integer("rubric_id")
+      .notNull()
+      .references(() => rubrics.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    status: text("status", { enum: RUBRIC_STATUSES }).notNull(),
+    content: text("content", { mode: "json" }).$type<unknown>().notNull(),
+    contentHash: text("content_hash").notNull(),
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+    publishedBy: integer("published_by").references(() => users.id),
+    publishedAt: timestamp("published_at"),
+    frozenAt: timestamp("frozen_at"),
+  },
+  (t) => [uniqueIndex("rubric_versions_rubric_version_unique").on(t.rubricId, t.version)],
+);
+
+/** The rubric version a task is currently graded with. */
+export const taskRubric = sqliteTable("task_rubric", {
+  taskId: integer("task_id")
+    .primaryKey()
+    .references(() => tasks.id),
+  rubricVersionId: integer("rubric_version_id")
+    .notNull()
+    .references(() => rubricVersions.id),
+  assignedBy: integer("assigned_by").references(() => users.id),
+  assignedAt: timestamp("assigned_at").notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type Invite = typeof invites.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
@@ -395,3 +472,6 @@ export type Task = typeof tasks.$inferSelect;
 export type Student = typeof students.$inferSelect;
 export type Submission = typeof submissions.$inferSelect;
 export type AdminRemovalProposal = typeof adminRemovalProposals.$inferSelect;
+export type MediaRow = typeof media.$inferSelect;
+export type RubricRow = typeof rubrics.$inferSelect;
+export type RubricVersionRow = typeof rubricVersions.$inferSelect;
