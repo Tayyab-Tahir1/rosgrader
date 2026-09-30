@@ -32,6 +32,7 @@ export const users = sqliteTable(
   },
   (t) => [
     uniqueIndex("users_email_unique").on(sql`lower(${t.email})`),
+    uniqueIndex("users_grader_code_unique").on(sql`lower(${t.graderCode})`),
     index("users_moodle_user_id_idx").on(t.moodleUserId),
   ],
 );

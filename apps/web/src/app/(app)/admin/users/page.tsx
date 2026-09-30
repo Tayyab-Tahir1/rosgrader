@@ -4,12 +4,13 @@ import { InviteFlow } from "@/components/admin/InviteFlow";
 import { InvitesTable, Section, UsersTable, type UserRow } from "@/components/admin/UserTables";
 import { PageHeader } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { listInvites } from "@/lib/auth/invites";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { listUsers } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
 import { formatDateTime } from "@/lib/format";
-import { changeRoleAction, createInviteAction, revokeInviteAction, setActiveAction } from "./actions";
+import { changeRoleAction, createInviteAction, revokeInviteAction, setActiveAction, setGraderCodeAction } from "./actions";
 
 export const metadata: Metadata = { title: "Users & invites" };
 
@@ -18,6 +19,13 @@ function UserActions({ row, selfId, lastAdmin }: { row: UserRow; selfId: number;
   const nextRole = row.role === "admin" ? "grader" : "admin";
   return (
     <div className="inline-flex gap-1">
+      <form action={setGraderCodeAction} className="inline-flex gap-1">
+        <input type="hidden" name="userId" value={row.key} />
+        <Input name="graderCode" defaultValue={row.code ?? ""} aria-label={`Grader code for ${row.name}`} required maxLength={32} className="h-6 w-16 px-1.5 font-mono text-xs" />
+        <Button size="xs" variant="ghost">
+          Set code
+        </Button>
+      </form>
       <form action={changeRoleAction}>
         <input type="hidden" name="userId" value={row.key} />
         <input type="hidden" name="role" value={nextRole} />
@@ -47,6 +55,8 @@ const ERRORS: Record<string, string> = {
   last_admin: "The last active admin can't be demoted or deactivated. Promote someone else first.",
   invite_used: "That invite was already used, so it can't be revoked.",
   not_found: "That user or invite no longer exists.",
+  code_taken: "That grader code is already used by someone else.",
+  invalid_code: "Grader codes use 1–32 letters, digits, - or _.",
 };
 
 export default async function UsersPage({ searchParams }: PageProps<"/admin/users">) {

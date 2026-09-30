@@ -6,7 +6,7 @@ import type { InviteFormState } from "@/components/admin/InviteFlow";
 import { createInvite, revokeInvite } from "@/lib/auth/invites";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
-import { changeRole, setActive } from "@/lib/auth/users";
+import { changeRole, setActive, setUserGraderCode } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
 import { ROLES, type Role } from "@/lib/db/schema";
 
@@ -64,4 +64,8 @@ export async function changeRoleAction(formData: FormData): Promise<void> {
 
 export async function setActiveAction(formData: FormData): Promise<void> {
   await adminMutation((actor) => setActive(getDb(), actor, parseId(formData.get("userId")), formData.get("active") === "1"));
+}
+
+export async function setGraderCodeAction(formData: FormData): Promise<void> {
+  await adminMutation((actor) => setUserGraderCode(getDb(), actor, parseId(formData.get("userId")), String(formData.get("graderCode") ?? "")));
 }

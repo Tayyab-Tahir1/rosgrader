@@ -17,7 +17,7 @@ export default async function ProfilePage() {
   ];
   return (
     <>
-      <PageHeader title="Profile" description="Captured from your Uni-ID sign-in. Only your grader code is yours to edit." />
+      <PageHeader title="Profile" description="Captured from your Uni-ID sign-in. Graders set their grader code once; an admin can change it later." />
       <div className="grid gap-8 px-5 py-6">
         <dl className="grid max-w-xl divide-y divide-rule border-y border-rule">
           {rows.map(([term, value]) => (
@@ -27,7 +27,7 @@ export default async function ProfilePage() {
             </div>
           ))}
         </dl>
-        <GraderCodeForm current={user.graderCode} />
+        <GraderCodeForm current={user.graderCode} locked={user.role !== "admin" && !!user.graderCode} />
       </div>
     </>
   );

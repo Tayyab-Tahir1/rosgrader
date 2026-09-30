@@ -7,7 +7,7 @@ import { admitIdentity } from "./gate";
 import { createInvite } from "./invites";
 import { createSession } from "./session";
 import { AccessDeniedError, type Actor, DomainError } from "./types";
-import { changeRole, listUsers, setActive, setGraderCode } from "./users";
+import { changeRole, listUsers, setActive, setGraderCode, setUserGraderCode } from "./users";
 
 describe("user administration", () => {
   let db: Db;
@@ -152,5 +152,61 @@ describe("revoking a former admin's invites", () => {
     const [row] = db.select().from(invites).where(eq(invites.createdBy, other.id)).all();
     expect(row.usedAt).toBeInstanceOf(Date);
     expect(row.revokedAt).toBeNull();
+  });
+});
+
+describe("grader code ownership", () => {
+  let db: Db;
+  let admin: Actor;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    const u = insertUser(db, "admin");
+    admin = { id: u.id, role: "admin" };
+  });
+
+  const codeOf = (id: number) => db.select().from(users).where(eq(users.id, id)).get()?.graderCode;
+
+  it("is set once by a grader; later changes are refused", () => {
+    const g = insertUser(db, "grader");
+    const grader: Actor = { id: g.id, role: "grader" };
+    setGraderCode(db, grader, "GA");
+    expect(() => setGraderCode(db, grader, "GB")).toThrow(expect.objectContaining({ code: "code_locked" }));
+    expect(codeOf(g.id)).toBe("GA");
+  });
+
+  it("refuses a code another user already holds, case-insensitively", () => {
+    const a = insertUser(db, "grader");
+    const b = insertUser(db, "grader");
+    setGraderCode(db, { id: a.id, role: "grader" }, "GA");
+    expect(() => setGraderCode(db, { id: b.id, role: "grader" }, "ga")).toThrow(expect.objectContaining({ code: "code_taken" }));
+    expect(codeOf(b.id)).toBeNull();
+  });
+
+  it("enforces uniqueness in the database too", () => {
+    insertUser(db, "grader", { graderCode: "GX" });
+    expect(() => insertUser(db, "grader", { graderCode: "gx" })).toThrow(/UNIQUE/);
+  });
+
+  it("lets an admin change anyone's code, audited with the old and new value", () => {
+    const g = insertUser(db, "grader");
+    setGraderCode(db, { id: g.id, role: "grader" }, "GA");
+    setUserGraderCode(db, admin, g.id, "GZ");
+    expect(codeOf(g.id)).toBe("GZ");
+    const entry = db.select().from(auditLog).where(eq(auditLog.action, "user.grader_code")).all().at(-1);
+    expect(entry?.meta).toMatchObject({ from: "GA", to: "GZ" });
+    expect(entry?.actorId).toBe(admin.id);
+  });
+
+  it("lets an admin change their own code more than once", () => {
+    setGraderCode(db, admin, "AD");
+    setGraderCode(db, admin, "AE");
+    expect(codeOf(admin.id)).toBe("AE");
+  });
+
+  it("keeps setUserGraderCode admin-only", () => {
+    const g = insertUser(db, "grader");
+    const other = insertUser(db, "grader");
+    expect(() => setUserGraderCode(db, { id: g.id, role: "grader" }, other.id, "GQ")).toThrow(AccessDeniedError);
   });
 });

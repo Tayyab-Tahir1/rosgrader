@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { invites, type Role, ROLES, users } from "@/lib/db/schema";
@@ -105,16 +105,51 @@ export function listUsers(db: Db, actor: Actor): UserView[] {
 
 const GRADER_CODE = /^[A-Za-z0-9_-]{1,32}$/;
 
-/** A user sets their own grader code (used in the grading sheet's "grader code" column). */
-export function setGraderCode(db: Db, actor: Actor, code: string, now: Date = new Date()): void {
+function applyGraderCode(tx: Tx, actorId: number, targetId: number, code: string, now: Date): void {
+  const taken = tx
+    .select({ id: users.id })
+    .from(users)
+    .where(and(sql`lower(${users.graderCode}) = ${code.toLowerCase()}`, ne(users.id, targetId)))
+    .get();
+  if (taken) throw new DomainError("code_taken", "That grader code is already used by someone else.");
+  const target = loadTarget(tx, targetId);
+  tx.update(users).set({ graderCode: code }).where(eq(users.id, targetId)).run();
+  audit(tx, { actorId, action: "user.grader_code", target: `user:${targetId}`, meta: { from: target.graderCode, to: code } }, now);
+}
+
+function validCode(code: string): string {
   const value = code.trim();
-  if (!GRADER_CODE.test(value)) {
-    throw new DomainError("invalid_code", "Use 1–32 letters, digits, - or _");
-  }
-  db.transaction((tx) => {
-    const self = tx.select().from(users).where(eq(users.id, actor.id)).get();
-    if (!self || !self.active) throw new AccessDeniedError("Active user required");
-    tx.update(users).set({ graderCode: value }).where(eq(users.id, actor.id)).run();
-    audit(tx, { actorId: actor.id, action: "user.grader_code", target: `user:${actor.id}`, meta: { code: value } }, now);
-  });
+  if (!GRADER_CODE.test(value)) throw new DomainError("invalid_code", "Use 1–32 letters, digits, - or _");
+  return value;
+}
+
+/**
+ * A user sets their own grader code (it attributes every grade in the responses sheet).
+ * Graders set it once; afterwards only an admin can change it. Codes are unique, case-insensitively.
+ */
+export function setGraderCode(db: Db, actor: Actor, code: string, now: Date = new Date()): void {
+  const value = validCode(code);
+  db.transaction(
+    (tx) => {
+      const self = tx.select().from(users).where(eq(users.id, actor.id)).get();
+      if (!self || !self.active) throw new AccessDeniedError("Active user required");
+      if (self.graderCode && self.role !== "admin") {
+        throw new DomainError("code_locked", "Your grader code is already set. Ask an admin to change it.");
+      }
+      applyGraderCode(tx, actor.id, actor.id, value, now);
+    },
+    { behavior: "immediate" },
+  );
+}
+
+/** Admin-only: set or change any user's grader code. */
+export function setUserGraderCode(db: Db, actor: Actor, userId: number, code: string, now: Date = new Date()): void {
+  const value = validCode(code);
+  db.transaction(
+    (tx) => {
+      assertAdmin(tx, actor);
+      applyGraderCode(tx, actor.id, userId, value, now);
+    },
+    { behavior: "immediate" },
+  );
 }
