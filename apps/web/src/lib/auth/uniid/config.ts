@@ -7,8 +7,9 @@ export function loginMode(): LoginMode {
   return process.env.ROSGRADER_LOGIN_MODE === "relay" ? "relay" : "dev";
 }
 
+/** Same variable as the S2 Moodle client (`lib/moodle/client.ts`), so one setting names the site. */
 export function moodleUrl(): string {
-  return (process.env.ROSGRADER_MOODLE_URL || "https://moodle.taltech.ee").trim().replace(/\/+$/, "");
+  return (process.env.MOODLE_URL || "https://moodle.taltech.ee").trim().replace(/\/+$/, "");
 }
 
 export function relayUrl(): string {

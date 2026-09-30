@@ -36,7 +36,7 @@ Web app (`apps/web/.env.local` / `~/.config/rosgrader/env`):
 | `ROSGRADER_LOGIN_MODE` | `dev` | `relay` enables the real Uni-ID form on `/login`. |
 | `ROSGRADER_RELAY_URL` | `http://127.0.0.1:7790` | Where the relay listens. |
 | `RELAY_SHARED_SECRET` | — | Same value as the relay's. |
-| `ROSGRADER_MOODLE_URL` | `https://moodle.taltech.ee` | Moodle REST endpoint for identity resolution. |
+| `MOODLE_URL` | `https://moodle.taltech.ee` | Moodle REST endpoint for identity resolution. |
 | `ROSGRADER_MANUAL_LOGIN` | `0` | `1` forces the manual token sign-in on (escape hatch when no admin can sign in to toggle it). |
 
 ## systemd user unit (sketch for S7)

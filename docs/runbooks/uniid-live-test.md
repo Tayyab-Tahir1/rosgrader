@@ -37,7 +37,7 @@ ROSGRADER_DEV_LOGIN=0
 ROSGRADER_LOGIN_MODE=relay
 ROSGRADER_RELAY_URL=http://127.0.0.1:7790
 RELAY_SHARED_SECRET=$(cat /tmp/rosgrader-relay-secret)
-ROSGRADER_MOODLE_URL=https://moodle.taltech.ee
+MOODLE_URL=https://moodle.taltech.ee
 ENV
 npm run dev
 ```

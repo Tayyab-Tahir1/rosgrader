@@ -60,7 +60,7 @@ export default defineConfig({
         ROSGRADER_BASE_URL: BASE_URL,
         ROSGRADER_LOGIN_MODE: "relay",
         ROSGRADER_RELAY_URL: `http://127.0.0.1:${RELAY_STACK.relay}`,
-        ROSGRADER_MOODLE_URL: `http://127.0.0.1:${RELAY_STACK.moodle}`,
+        MOODLE_URL: `http://127.0.0.1:${RELAY_STACK.moodle}`,
         RELAY_SHARED_SECRET: process.env.E2E_RELAY_SECRET,
         NEXT_TELEMETRY_DISABLED: "1",
       },

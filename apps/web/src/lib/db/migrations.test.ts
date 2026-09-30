@@ -1,0 +1,64 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { drizzle } from "drizzle-orm/better-sqlite3";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import { afterEach, describe, expect, it } from "vitest";
+
+const MIGRATIONS = path.join(process.cwd(), "drizzle");
+const journal = JSON.parse(readFileSync(path.join(MIGRATIONS, "meta", "_journal.json"), "utf8")) as { entries: { idx: number; tag: string }[] };
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** A copy of the migrations folder whose journal stops after `lastIdx`. */
+function folderUpTo(lastIdx: number): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "rg-mig-"));
+  dirs.push(dir);
+  cpSync(MIGRATIONS, dir, { recursive: true });
+  writeFileSync(path.join(dir, "meta", "_journal.json"), JSON.stringify({ ...journal, entries: journal.entries.filter((e) => e.idx <= lastIdx) }));
+  return dir;
+}
+
+describe("migrations", () => {
+  it("journal is 0000…0005 in order, one SQL file and snapshot per entry", () => {
+    expect(journal.entries.map((e) => e.tag)).toEqual([
+      "0000_init",
+      "0001_grader_code_unique",
+      "0002_moodle_user_unique",
+      "0003_multi_course",
+      "0004_task_removed_stale",
+      "0005_admin_governance",
+    ]);
+    for (const e of journal.entries) {
+      expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
+      expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
+    }
+  });
+
+  it("a fresh database migrates 0000 → 0005 and gets the governance tables and columns", () => {
+    const sqlite = new Database(":memory:");
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(6);
+    const tables = (sqlite.prepare("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map((r) => r.name);
+    expect(tables).toEqual(expect.arrayContaining(["admin_removal_proposals", "admin_removal_votes", "app_settings", "courses"]));
+    const columns = (sqlite.prepare("pragma table_info(users)").all() as { name: string }[]).map((c) => c.name);
+    expect(columns).toEqual(expect.arrayContaining(["admin_since", "moodle_capabilities"]));
+  });
+
+  it("0005 on an existing 0004 database backfills admin_since from created_at for admins only", () => {
+    const sqlite = new Database(":memory:");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(4) });
+    const insert = sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values (?, 1, ?, ?, ?, ?)");
+    insert.run("admin", "a", "a@example.test", "A", 1_700_000_000_000);
+    insert.run("grader", "g", "g@example.test", "G", 1_700_000_500_000);
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    const rows = sqlite.prepare("select role, admin_since from users order by id").all();
+    expect(rows).toEqual([
+      { role: "admin", admin_since: 1_700_000_000_000 },
+      { role: "grader", admin_since: null },
+    ]);
+  });
+});
