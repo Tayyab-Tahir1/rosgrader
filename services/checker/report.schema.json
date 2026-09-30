@@ -1,0 +1,406 @@
+{
+  "$defs": {
+    "BuildResult": {
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "timeout",
+            "skipped",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "duration_s": {
+          "default": 0.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "log_tail": {
+          "default": "",
+          "title": "Log Tail",
+          "type": "string"
+        },
+        "details": {
+          "description": "e.g. {cgroup: bool, cgroup_note}",
+          "title": "Details",
+          "type": "object"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "BuildResult",
+      "type": "object"
+    },
+    "CheckResult": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "warn",
+            "skip",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "description": "One human-readable sentence",
+          "title": "Summary",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "details": {
+          "title": "Details",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "summary"
+      ],
+      "title": "CheckResult",
+      "type": "object"
+    },
+    "Durations": {
+      "properties": {
+        "unpack_s": {
+          "default": 0.0,
+          "title": "Unpack S",
+          "type": "number"
+        },
+        "static_s": {
+          "default": 0.0,
+          "title": "Static S",
+          "type": "number"
+        },
+        "build_s": {
+          "default": 0.0,
+          "title": "Build S",
+          "type": "number"
+        },
+        "similarity_s": {
+          "default": 0.0,
+          "title": "Similarity S",
+          "type": "number"
+        }
+      },
+      "title": "Durations",
+      "type": "object"
+    },
+    "Evidence": {
+      "properties": {
+        "path": {
+          "description": "Path relative to the submission root",
+          "title": "Path",
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1-based line number, if known",
+          "title": "Line"
+        },
+        "excerpt": {
+          "default": "",
+          "description": "Short source excerpt or observation",
+          "title": "Excerpt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "Evidence",
+      "type": "object"
+    },
+    "RubricAnswer": {
+      "properties": {
+        "item_title": {
+          "description": "Form item title, original whitespace kept",
+          "title": "Item Title",
+          "type": "string"
+        },
+        "row": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Grid row text; null for non-grid choice items",
+          "title": "Row"
+        },
+        "row_key": {
+          "description": "'<item title> [<row>]' as Google Sheets names the column (exact)",
+          "title": "Row Key",
+          "type": "string"
+        },
+        "row_key_norm": {
+          "default": "",
+          "description": "row_key with whitespace collapsed + stripped; match on this",
+          "title": "Row Key Norm",
+          "type": "string"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One of the item's option strings exactly, or null",
+          "title": "Answer"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "basis": {
+          "enum": [
+            "auto",
+            "needs_human"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "check_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Check Ids",
+          "type": "array"
+        },
+        "explanation": {
+          "default": "",
+          "title": "Explanation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_title",
+        "row",
+        "row_key",
+        "answer",
+        "confidence",
+        "basis"
+      ],
+      "title": "RubricAnswer",
+      "type": "object"
+    },
+    "SimilarityMatch": {
+      "properties": {
+        "peer_id": {
+          "title": "Peer Id",
+          "type": "string"
+        },
+        "score": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "shared_files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Shared Files",
+          "type": "array"
+        }
+      },
+      "required": [
+        "peer_id",
+        "score"
+      ],
+      "title": "SimilarityMatch",
+      "type": "object"
+    },
+    "SubmissionInfo": {
+      "properties": {
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "archive_name": {
+          "title": "Archive Name",
+          "type": "string"
+        },
+        "files_count": {
+          "title": "Files Count",
+          "type": "integer"
+        },
+        "total_bytes": {
+          "title": "Total Bytes",
+          "type": "integer"
+        },
+        "package_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Package Name"
+        },
+        "detected_student_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Detected Student Code"
+        },
+        "tree": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tree",
+          "type": "array"
+        },
+        "flags": {
+          "description": "Unpack observations",
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sha256",
+        "archive_name",
+        "files_count",
+        "total_bytes",
+        "package_name",
+        "detected_student_code",
+        "tree"
+      ],
+      "title": "SubmissionInfo",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "default": "1",
+      "description": "Additive changes keep it; breaking ones bump it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "status": {
+      "default": "ok",
+      "description": "error = rejected / timed out / crashed",
+      "enum": [
+        "ok",
+        "error"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "reason": {
+      "default": "",
+      "description": "Why status is error, e.g. 'timeout'",
+      "title": "Reason",
+      "type": "string"
+    },
+    "checker_version": {
+      "title": "Checker Version",
+      "type": "string"
+    },
+    "task_id": {
+      "title": "Task Id",
+      "type": "string"
+    },
+    "submission": {
+      "$ref": "#/$defs/SubmissionInfo"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/CheckResult"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "rubric": {
+      "items": {
+        "$ref": "#/$defs/RubricAnswer"
+      },
+      "title": "Rubric",
+      "type": "array"
+    },
+    "build": {
+      "$ref": "#/$defs/BuildResult"
+    },
+    "similarity": {
+      "items": {
+        "$ref": "#/$defs/SimilarityMatch"
+      },
+      "title": "Similarity",
+      "type": "array"
+    },
+    "summary_markdown": {
+      "title": "Summary Markdown",
+      "type": "string"
+    },
+    "durations": {
+      "$ref": "#/$defs/Durations"
+    }
+  },
+  "required": [
+    "checker_version",
+    "task_id",
+    "submission",
+    "checks",
+    "rubric",
+    "build",
+    "similarity",
+    "summary_markdown",
+    "durations"
+  ],
+  "title": "Report",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tayyab-Tahir1/rosgrader/services/checker/report.schema.json"
+}

@@ -1,0 +1,561 @@
+# Check spec for task-3.1. Item titles / row texts / options are copied verbatim from
+# fixtures/forms/task-3.1.json (tests fail if they drift). Answer rules: `on.<status>` picks an
+# option for the worst status of the row's checks; `bands` maps a numeric check detail to an option.
+task_id: task-3.1
+title: Task 3.1 — MuJoCo MJCF robot model (geometry, joints, names)
+checks:
+- id: task31.package.name
+  kind: package.name
+  title: Package named ias0220_<code>
+- id: task31.files.xml_dir
+  kind: files.find
+  title: MJCF in xml/ (or mujoco/)
+  params:
+    patterns:
+    - '*.xml'
+    exclude:
+    - package.xml
+    dirs:
+    - xml
+    - mujoco
+- id: task31.files.screenshot
+  kind: files.find
+  title: robot_mujoco_view_task3 screenshot
+  params:
+    names:
+    - robot_mujoco_view_task3.png
+    - robot_mujoco_task3.png
+    image: true
+- id: task31.files.only_desired
+  kind: files.only_desired
+  title: Only desired files
+  params:
+    build_dirs: almost  # colcon build/install/log folders -> 'Almost' ('no' makes them a fail)
+    fail_at: 3
+- id: task31.mj.xml_stats
+  kind: mujoco.xml_stats
+  title: XML facts for cleanliness
+- id: task31.mj.wheel_spacing
+  kind: mujoco.wheel_spacing
+  title: Wheel spacing 0.35 m
+  params:
+    expected: 0.35
+    tolerance: 0.02
+- id: task31.mj.wheel_diameter
+  kind: mujoco.wheel_diameter
+  title: Wheel diameter 0.072 m
+  params:
+    expected: 0.072
+    tolerance: 0.02
+- id: task31.mj.caster_clearance
+  kind: mujoco.caster_clearance
+  title: Passive wheel fits between wheels
+- id: task31.mj.head_size
+  kind: mujoco.head_size
+  title: Head dims 20–40 mm
+  params:
+    name: head|*head*
+    min: 0.02
+    max: 0.04
+- id: task31.mj.visuals
+  kind: mujoco.visuals
+  title: Every link has a visual geom
+  params:
+    links:
+    - base_body
+    - left_wheel
+    - right_wheel
+    - caster_swivel
+    - caster_wheel
+    - head|*head*
+- id: task31.mj.support_height
+  kind: mujoco.support_height
+  title: Caster touches the ground plane
+  params:
+    tolerance_m: 0.003
+- id: task31.mj.wheel_joints
+  kind: mujoco.wheel_joints
+  title: Wheel joints continuous around z
+- id: task31.mj.wheel_axis
+  kind: mujoco.wheel_axis_base_y
+  title: Wheel axes coaxial with base y
+- id: task31.mj.caster_joints
+  kind: mujoco.caster_joints
+  title: caster_yaw/roll unlimited, my_robot free
+  params:
+    hinges:
+    - caster_yaw
+    - caster_roll
+    free: my_robot
+- id: task31.mj.caster_parent
+  kind: mujoco.parent_is
+  title: caster_wheel inside caster_swivel
+  params:
+    child: caster_wheel
+    parent: caster_swivel
+- id: task31.mj.children_of_base
+  kind: mujoco.children_of
+  title: Other links inside base_body
+  params:
+    parent: base_body
+    children:
+    - left_wheel
+    - right_wheel
+    - caster_swivel
+    - head|*head*
+- id: task31.mj.footprint
+  kind: mujoco.footprint_level
+  title: Footprint level with wheel bottoms
+- id: task31.mj.name_base_body
+  kind: mujoco.body_named
+  title: Link base_body exists
+  params:
+    name: base_body
+- id: task31.mj.name_left_wheel
+  kind: mujoco.body_named
+  title: Link left_wheel exists
+  params:
+    name: left_wheel
+- id: task31.mj.name_right_wheel
+  kind: mujoco.body_named
+  title: Link right_wheel exists
+  params:
+    name: right_wheel
+- id: task31.mj.name_caster_swivel
+  kind: mujoco.body_named
+  title: Link caster_swivel exists
+  params:
+    name: caster_swivel
+- id: task31.mj.name_caster_wheel
+  kind: mujoco.body_named
+  title: Link caster_wheel exists
+  params:
+    name: caster_wheel
+- id: task31.mj.name_head
+  kind: mujoco.body_named
+  title: Link head exists
+  params:
+    name: head|*head*
+- id: task31.mj.joint_base_to_left_wheel
+  kind: mujoco.joint_named
+  title: Joint base_to_left_wheel
+  params:
+    name: base_to_left_wheel
+- id: task31.mj.joint_base_to_right_wheel
+  kind: mujoco.joint_named
+  title: Joint base_to_right_wheel
+  params:
+    name: base_to_right_wheel
+- id: task31.mj.wheel_markers
+  kind: mujoco.wheel_markers
+  title: Visual markers on wheels
+items:
+- item: "Criterion 1. Everything is named correctly. Do not mark down if the Class code is also used or ias_0220.\
+    \  \n"
+  kind: grid
+  options:
+  - Correct
+  - Incorrect
+  rows:
+  - row: The package name is ias0220_<uni_number>
+    checks:
+    - task31.package.name
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: Correct
+        confidence: 0.8
+        basis: auto
+      fail:
+        answer: Incorrect
+        confidence: 0.9
+        basis: auto
+  - row: The xml file is located in a xml directory (accept also mujoco)
+    checks:
+    - task31.files.xml_dir
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: Correct
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: Incorrect
+        confidence: 0.85
+        basis: auto
+  - row: There is a screenshot called robot_mujoco_view_task3.png (or robot_mujoco_task3.png, also allow jpeg or
+      other standard formats)
+    checks:
+    - task31.files.screenshot
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: Correct
+        confidence: 0.75
+        basis: auto
+      fail:
+        answer: Incorrect
+        confidence: 0.9
+        basis: auto
+- item: Criterion 2. Clean submission
+  kind: grid
+  options:
+  - Clean
+  - Not clean
+  rows:
+  - row: The code is clean in the xml file (a bit subjective, you are the judge)
+    checks:
+    - task31.mj.xml_stats
+    note: 'Subjective: judge the XML; facts listed.'
+- item: Criterion 4. Dimensions
+  kind: grid
+  options:
+  - 'Yes'
+  - 'No'
+  rows:
+  - row: Wheel spacing is 0.35m
+    checks:
+    - task31.mj.wheel_spacing
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: Wheel diameter is 0.072m
+    checks:
+    - task31.mj.wheel_diameter
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: Passive wheel is of reasonable dimension (isn't so wide as to touch the wheels)
+    checks:
+    - task31.mj.caster_clearance
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.7
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+  - row: The head dimensions are all between 20mm and 40mm
+    checks:
+    - task31.mj.head_size
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.85
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.8
+        basis: auto
+- item: Criterion 5. Visual properties of every link are defined in the xml file.
+  kind: grid
+  options:
+  - 'Yes'
+  - Yes but with error (syntax, missing for 1 or 2 links)
+  - 'No'
+  rows:
+  - row: All links have a visual property
+    checks: []
+    bands:
+      check: task31.mj.visuals
+      field: missing_count
+      bands:
+      - max: 0
+        answer: 'Yes'
+        confidence: 0.85
+      - max: 2
+        answer: Yes but with error (syntax, missing for 1 or 2 links)
+        confidence: 0.7
+      - max: 1000
+        answer: 'No'
+        confidence: 0.75
+- item: Criterion 6. Support height
+  kind: choice
+  options:
+  - Correct
+  - Incorrect
+  rows:
+  - row: null
+    checks:
+    - task31.mj.support_height
+    'on':
+      pass:
+        answer: Correct
+        confidence: 0.8
+        basis: auto
+      fail:
+        answer: Incorrect
+        confidence: 0.7
+        basis: auto
+- item: "Criterion 7. Joints correct: left and right wheels are continuous around z, all other joints are fixed,\
+    \ passive wheel is defined relative to the passive wheel holder, all other links' position are defined relative\
+    \ to the base link. \n\n"
+  kind: grid
+  options:
+  - 'Yes'
+  - 'No'
+  rows:
+  - row: Left and right wheels are continuous around z (around the blue axis of the wheel, see the relevant lines
+      below).
+    checks:
+    - task31.mj.wheel_joints
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: The z axis of the left and right wheels is coaxial with the y axis of the base_body
+    checks:
+    - task31.mj.wheel_axis
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: caster_yaw and caster_roll are unlimited hinge joints, and my_robot is a free joint.
+    checks:
+    - task31.mj.caster_joints
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: Passive_wheel is defined relative to passive_wheel_holder (NOT directly defined relative to base_body).
+    checks:
+    - task31.mj.caster_parent
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: All other links are defined relative to base_body
+    checks:
+    - task31.mj.children_of_base
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: Base footprint in leveled with the bottom of the wheels (you can verify with the visual rectangles in criteria
+      5 or 7) click any, not giving points.
+    checks:
+    - task31.mj.footprint
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.8
+        basis: auto
+      fail:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      skip:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+    note: 'Form says: click any, not giving points.'
+- item: Criterion 8. Links are named correctly
+  kind: grid
+  options:
+  - 'Yes'
+  - 'No'
+  rows:
+  - row: base_body
+    checks:
+    - task31.mj.name_base_body
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: left_wheel
+    checks:
+    - task31.mj.name_left_wheel
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: right_wheel
+    checks:
+    - task31.mj.name_right_wheel
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: caster_swivel
+    checks:
+    - task31.mj.name_caster_swivel
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: caster_wheel
+    checks:
+    - task31.mj.name_caster_wheel
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: head (allow alternative names, needs to exist)
+    checks:
+    - task31.mj.name_head
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+- item: 'Criterion 9. Joints are named correctly: base_to_left_wheel, base_to_right_wheel'
+  kind: grid
+  options:
+  - 'Yes'
+  - 'No'
+  rows:
+  - row: base_to_left_wheel
+    checks:
+    - task31.mj.joint_base_to_left_wheel
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: base_to_right_wheel
+    checks:
+    - task31.mj.joint_base_to_right_wheel
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+- item: Criterion 10. Visual markers on wheels
+  kind: choice
+  options:
+  - Has visuals
+  - No visuals
+  rows:
+  - row: null
+    checks:
+    - task31.mj.wheel_markers
+    'on':
+      pass:
+        answer: Has visuals
+        confidence: 0.75
+        basis: auto
+      warn:
+        answer: Has visuals
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: No visuals
+        confidence: 0.7
+        basis: auto

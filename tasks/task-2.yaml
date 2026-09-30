@@ -1,0 +1,740 @@
+# Check spec for task-2. Item titles / row texts / options are copied verbatim from
+# fixtures/forms/task-2.json (tests fail if they drift). Answer rules: `on.<status>` picks an
+# option for the worst status of the row's checks; `bands` maps a numeric check detail to an option.
+task_id: task-2
+title: Task 2 — random walker + position calculator (rclpy)
+checks:
+- id: task2.package.name
+  kind: package.name
+  title: Package named ias0220_<code>
+- id: task2.package.manifest
+  kind: package.manifest
+  title: package.xml declares dependencies
+  params:
+    require_deps:
+    - rclpy
+    - geometry_msgs
+    - std_msgs
+- id: task2.package.entry_points
+  kind: package.entry_points
+  title: setup.py entry points
+  params:
+    expect:
+    - random_walker
+    - position_calculator
+- id: task2.files.nodes_location
+  kind: files.nodes_location
+  title: Nodes in <pkg>/<pkg>/ or <pkg>/src/
+  params:
+    files:
+    - random_walker.py
+    - position_calculator.py
+- id: task2.files.random_walker
+  kind: files.find
+  title: random_walker.py exists
+  params:
+    names:
+    - random_walker.py
+- id: task2.files.position_calculator
+  kind: files.find
+  title: position_calculator.py exists
+  params:
+    names:
+    - position_calculator.py
+- id: task2.files.only_desired
+  kind: files.only_desired
+  title: Only desired files
+  params:
+    build_dirs: almost  # colcon build/install/log folders -> 'Almost' ('no' makes them a fail)
+    fail_at: 3
+- id: task2.files.screenshots
+  kind: files.images
+  title: Screenshots are in data/
+  params:
+    dirs:
+    - data
+- id: task2.files.rqt_graph
+  kind: files.find
+  title: rqt_graph screenshot present
+  params:
+    names:
+    - rqt_graph_screenshot_task3_part1.png
+    image: true
+    dirs:
+    - data
+- id: task2.files.terminals
+  kind: files.find
+  title: terminals screenshot present
+  params:
+    names:
+    - terminals_screenshot_task3_part1.png
+    image: true
+    dirs:
+    - data
+- id: task2.files.bonus_screenshot
+  kind: files.find
+  title: bonus screenshot present
+  optional: true
+  params:
+    names:
+    - bonus_screenshot_task3_part1.png
+    image: true
+    dirs:
+    - data
+- id: task2.walker.node_name
+  kind: ros.node_name
+  title: Node named walker
+  params:
+    file: random_walker.py
+    node: walker
+- id: task2.walker.topic_velocity
+  kind: ros.endpoint
+  title: Publishes to /velocity
+  params:
+    kind: publisher
+    topic: /velocity
+    file: random_walker.py
+    node: walker
+- id: task2.walker.rate_velocity
+  kind: ros.publish_rate
+  title: /velocity at 2 Hz
+  params:
+    topic: /velocity
+    hz: 2
+    file: random_walker.py
+    node: walker
+- id: task2.walker.type_velocity
+  kind: ros.endpoint
+  title: /velocity is geometry_msgs/Vector3
+  params:
+    kind: publisher
+    topic: /velocity
+    msg_type: geometry_msgs/Vector3
+    file: random_walker.py
+    node: walker
+- id: task2.walker.random_values
+  kind: ros.random_values
+  title: Random x, y in {-1, 0, 1}
+  params:
+    values:
+    - -1
+    - 0
+    - 1
+    file: random_walker.py
+    node: walker
+- id: task2.walker.log_velocity
+  kind: ros.logs_for_topic
+  title: /velocity messages logged
+  params:
+    topic: /velocity
+    role: publisher
+    file: random_walker.py
+    node: walker
+- id: task2.walker.topic_name_and_time
+  kind: ros.endpoint
+  title: Publishes to /name_and_time
+  params:
+    kind: publisher
+    topic: /name_and_time
+    file: random_walker.py
+    node: walker
+- id: task2.walker.rate_name_and_time
+  kind: ros.publish_rate
+  title: /name_and_time at 2 Hz
+  params:
+    topic: /name_and_time
+    hz: 2
+    file: random_walker.py
+    node: walker
+- id: task2.walker.type_name_and_time
+  kind: ros.endpoint
+  title: /name_and_time is std_msgs/String
+  params:
+    kind: publisher
+    topic: /name_and_time
+    msg_type: std_msgs/String
+    file: random_walker.py
+    node: walker
+- id: task2.walker.name_and_time_format
+  kind: ros.name_and_time_format
+  title: '''<code>,<timestamp>'' message'
+  params:
+    topic: /name_and_time
+    file: random_walker.py
+    node: walker
+- id: task2.walker.log_name_and_time
+  kind: ros.logs_for_topic
+  title: /name_and_time messages logged
+  params:
+    topic: /name_and_time
+    role: publisher
+    file: random_walker.py
+    node: walker
+- id: task2.calc.node_name
+  kind: ros.node_name
+  title: Node named position_calculator
+  params:
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.sub_name_and_time
+  kind: ros.endpoint
+  title: Subscribes to /name_and_time
+  params:
+    kind: subscription
+    topic: /name_and_time
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.split_display
+  kind: ros.split_and_display
+  title: Splits on ',' and prints the sentence
+  params:
+    sep: ','
+    phrase: contacted me
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.sub_velocity
+  kind: ros.endpoint
+  title: Subscribes to /velocity
+  params:
+    kind: subscription
+    topic: /velocity
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.displacement
+  kind: ros.displacement
+  title: Displacement = velocity × dt
+  params:
+    topic: /velocity
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.position_update
+  kind: ros.position_update
+  title: Position accumulates displacement
+  params:
+    topic: /velocity
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.pose_msg
+  kind: ros.uses_msg
+  title: Uses geometry_msgs/Pose
+  params:
+    msg_type: geometry_msgs/Pose
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.log_position
+  kind: ros.logs_for_topic
+  title: Position logged
+  params:
+    topic: /velocity
+    role: subscription
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.pub_walker_path
+  kind: ros.endpoint
+  title: 'Bonus: publishes /walker_path'
+  optional: true
+  params:
+    kind: publisher
+    topic: /walker_path
+    file: position_calculator.py
+    node: position_calculator
+- id: task2.calc.type_walker_path
+  kind: ros.endpoint
+  title: 'Bonus: /walker_path is visualization_msgs/Marker'
+  optional: true
+  params:
+    kind: publisher
+    topic: /walker_path
+    msg_type: visualization_msgs/Marker
+    file: position_calculator.py
+    node: position_calculator
+items:
+- item: Criterion 1. General respect of the structure
+  kind: grid
+  options:
+  - 'Yes'
+  - Almost, with slight error
+  - 'No'
+  rows:
+  - row: Nodes are in the ias02220_xxxxxx/ias0220_xxxxxx or ias02220_xxxxxx/src folder
+    checks:
+    - task2.files.nodes_location
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: Almost, with slight error
+        confidence: 0.7
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.8
+        basis: auto
+  - row: One of the nodes is called "random_walker.py"
+    checks:
+    - task2.files.random_walker
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: Almost, with slight error
+        confidence: 0.8
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: One of the nodes is called "position_calculator.py"
+    checks:
+    - task2.files.position_calculator
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      warn:
+        answer: Almost, with slight error
+        confidence: 0.8
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: There are only desired files
+    checks:
+    - task2.files.only_desired
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.8
+        basis: auto
+      warn:
+        answer: Almost, with slight error
+        confidence: 0.7
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.7
+        basis: auto
+  - row: Screenshots are in /data
+    checks:
+    - task2.files.screenshots
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: Almost, with slight error
+        confidence: 0.7
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.8
+        basis: auto
+- item: Criterion 2. The script  "random_walker.py"
+  kind: grid
+  options:
+  - 'Yes'
+  - 'No'
+  rows:
+  - row: Creates a node called "walker"
+    checks:
+    - task2.walker.node_name
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: Publishes to the topic "/velocity"
+    checks:
+    - task2.walker.topic_velocity
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: Messages on "/velocity" are published at a frequency of 2 Hz
+    checks:
+    - task2.walker.rate_velocity
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: Messages on the "/velocity" topic are of type "geometry_msgs/Vector3"
+    checks:
+    - task2.walker.type_velocity
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: 'In each call, random values in {-1, 0, 1} are given to x, and to y. '
+    checks:
+    - task2.walker.random_values
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.85
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.8
+        basis: auto
+  - row: Messages of the topic "/velocity" are displayed on the terminal
+    checks:
+    - task2.walker.log_velocity
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.7
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.75
+        basis: auto
+    note: 'Static check: a log/print call in the publishing callback.'
+  - row: The node publishes to a topic called "/name_and_time"
+    checks:
+    - task2.walker.topic_name_and_time
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: Messages on "/name_and_time" get published at 2Hz
+    checks:
+    - task2.walker.rate_name_and_time
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: Messages on the "/name_and_time" topic are of type  "std_msgs/String"
+    checks:
+    - task2.walker.type_name_and_time
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: 'In each call, the message in the "/name_and_time" topic contains the student number, a comma, and the
+      updated timestamp: for  example: "189900,1658934904.86".'
+    checks:
+    - task2.walker.name_and_time_format
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.85
+        basis: auto
+      warn:
+        answer: 'No'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.8
+        basis: auto
+  - row: Messages of the topic "/name_and_time" are displayed on the terminal
+    checks:
+    - task2.walker.log_name_and_time
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.7
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.75
+        basis: auto
+    note: 'Static check: a log/print call in the publishing callback.'
+- item: Criterion 3. The script "position_calculator.py"
+  kind: grid
+  options:
+  - 'Yes'
+  - 'No'
+  rows:
+  - row: Creates a node called "position_calculator"
+    checks:
+    - task2.calc.node_name
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: Subscribes to the topic "/name_and_time"
+    checks:
+    - task2.calc.sub_name_and_time
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: 'Splits the messages from "/name_and_time" and  displays on the terminal "Student 189900 contacted me,
+      and told me that current time is: 1658934904.86" with updated values'
+    checks:
+    - task2.calc.split_display
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.8
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.75
+        basis: auto
+  - row: Subscribes to the topic "/velocity"
+    checks:
+    - task2.calc.sub_velocity
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: Computes the displacement between 2 messages (velocity * time)
+    checks:
+    - task2.calc.displacement
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.65
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.45
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+    note: 'Heuristic: a velocity × time-difference product in the /velocity callback.'
+  - row: Computes the new position of the walker (adds the displacement to the previously known position)
+    checks:
+    - task2.calc.position_update
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.7
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.6
+        basis: needs_human
+  - row: Stores the position in a "geometry_msgs/Pose" message
+    checks:
+    - task2.calc.pose_msg
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      warn:
+        answer: 'No'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: Displays the position on the terminal
+    checks:
+    - task2.calc.log_position
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.7
+        basis: auto
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.75
+        basis: auto
+- item: 'Criterion 4.  The node "position_calculator" subscribes to the two topics published by the "walker" node
+    , and rqt_graph_screenshot_task3_part1.png shows the correct graph. The graph doesn''t have to be identical,
+    e.g., if they haven''t ticked the box where topics are in the rectangles it is still correct. Also if they submit
+    one screenshot with all the information, rqt_graph and terminals, it is still correct. '
+  kind: grid
+  options:
+  - 'Yes'
+  - 'No'
+  rows:
+  - row: The Odometer node subscribes to both topics published by wlker node.
+    checks:
+    - task2.calc.sub_name_and_time
+    - task2.calc.sub_velocity
+    - task2.walker.topic_velocity
+    - task2.walker.topic_name_and_time
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.9
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+  - row: rqt_graph_screenshot_task3_part1.png is here and shows a graph (doesn't have to be correct as the correctness
+      is verified with the line above)
+    checks:
+    - task2.files.rqt_graph
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.6
+        basis: needs_human
+      warn:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.85
+        basis: auto
+    note: That the image shows a graph needs a look.
+- item: Criterion 5. terminals_screenshot_task3_part1.png
+  kind: choice
+  options:
+  - Shows the correct graph
+  - Has any issue (doesn't exist or is incorrect)
+  rows:
+  - row: null
+    checks:
+    - task2.files.terminals
+    'on':
+      pass:
+        answer: Shows the correct graph
+        confidence: 0.5
+        basis: needs_human
+      warn:
+        answer: Shows the correct graph
+        confidence: 0.4
+        basis: needs_human
+      fail:
+        answer: Has any issue (doesn't exist or is incorrect)
+        confidence: 0.85
+        basis: auto
+    note: Screenshot content must be checked by a human/AI.
+- item: 'Criterion 6. Bonus task: The node position_calculator:'
+  kind: grid
+  options:
+  - 'Yes'
+  - 'No'
+  rows:
+  - row: Publishes to the topic "/walker_path"
+    checks:
+    - task2.calc.pub_walker_path
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: The message type on /walker_path is "visualization_msgs/Marker"
+    checks:
+    - task2.calc.type_walker_path
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.95
+        basis: auto
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+  - row: There is a screenshot in /data named bonus_screenshot_task3_part1.png and showing the 4 correct windows
+      (see picture above)
+    checks:
+    - task2.files.bonus_screenshot
+    'on':
+      pass:
+        answer: 'Yes'
+        confidence: 0.5
+        basis: needs_human
+      warn:
+        answer: 'Yes'
+        confidence: 0.4
+        basis: needs_human
+      fail:
+        answer: 'No'
+        confidence: 0.9
+        basis: auto
+    note: Whether it shows the 4 correct windows must be checked by a human/AI.

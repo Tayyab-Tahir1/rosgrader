@@ -1,0 +1,41 @@
+# Check spec for task-1. Item titles / row texts / options are copied verbatim from
+# fixtures/forms/task-1.json (tests fail if they drift). Answer rules: `on.<status>` picks an
+# option for the worst status of the row's checks; `bands` maps a numeric check detail to an option.
+task_id: task-1
+title: Task 1 — ROS 2 environment + package build screenshot
+checks:
+- id: task1.files.screenshots
+  kind: files.images
+  title: Screenshot(s) present
+- id: task1.package.name
+  kind: package.name
+  title: Package named ias0220_<code>
+- id: task1.package.manifest
+  kind: package.manifest
+  title: package.xml is valid
+- id: task1.files.only_desired
+  kind: files.only_desired
+  title: Only desired files
+  params:
+    build_dirs: almost  # colcon build/install/log folders -> 'Almost' ('no' makes them a fail)
+    fail_at: 3
+items:
+- item: Criterion 1. Screenshot
+  kind: choice
+  options:
+  - Shows terminal with package being built
+  - Has some image
+  rows:
+  - row: null
+    checks:
+    - task1.files.screenshots
+    'on':
+      pass:
+        answer: Has some image
+        confidence: 0.35
+        basis: needs_human
+      warn:
+        answer: Has some image
+        confidence: 0.3
+        basis: needs_human
+    note: Whether the image shows the package being built must be judged by a human/AI from the screenshot.
