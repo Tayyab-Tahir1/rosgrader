@@ -63,14 +63,22 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
      earlier task: task name, date you graded, points you gave, your comment-to-student first line, and a link
      "Open that grade" (read-only); plus "Other graders of this student: Task 1 · Grader Beta". Same card on the
      admin allocation board cells.
-   - Row actions right in the queue (no need to open the student): **"Ask admin to reassign"** (creates a swap
-     request visible on the admin allocation board, audited) and **"Release to pool"** (only if not started).
+   - Row action right in the queue (no need to open the student): **"Drop"** (optional reason, e.g. "graded
+     before"; allowed until grading has started) → the student leaves the grader's list and appears in the
+     admin's **Unassigned** pool with the reason; audited. Graders never take or swap others' students.
    - Opening such a student asks for confirmation **before** the review workspace loads and **before** any
      analysis runs (no wasted checker run if the grader backs out); confirming records `overrideConfirmed`.
-   - Admin allocation board shows the same chip on every student×grader cell and lists pending swap requests.
-3. **Allocation** `src/lib/allocation/` (pure, tested) + `/admin/tasks/[task]/allocation`: auto-assign
-   (balance + minimise repeat pairs using prior grades/allocations), manual reassign with rotation warning,
-   "unassigned" pool.
+   - Admin allocation board shows the same chip on every student×grader cell and the Unassigned pool (dropped,
+     with reasons, + newly eligible) with one-click reassign to any grader **or to themselves**.
+3. **Allocation** `src/lib/allocation/` (pure, tested) + `/admin/tasks/[task]/allocation` — PLAN §3 "Allocation
+   (updated)": **"Distribute"** button (admin) assigns only **eligible** students (Moodle status submitted; not
+   graded; not under an extension whose extended deadline is still in the future → shown as "Waiting —
+   extension until …"; no-submission and draft excluded; late included + flagged) evenly across active graders
+   **including admins** (per-task toggle "include me"), minimising repeat grader–student pairs; preview before
+   apply; **"Distribute new"** for later arrivals; manual reassign (drag or menu) with rotation warning;
+   Unassigned pool (dropped + newly eligible). Tests: eligibility matrix (submitted/draft/new/extension
+   future/extension past/late/graded), balance ±1, repeat-pair minimisation, admin-as-grader, idempotent
+   "Distribute new".
 4. **Admin**: `/admin/overview` (students × tasks matrix), `/admin/graders` (assigned/done/remaining/avg time),
    `/admin/students/[id]` (timeline), `/admin/users` (users + invites, role-first invite flow, copy link once),
    `/admin/tasks` (Moodle assignment ↔ form URL ↔ responses sheet ↔ spec, "parse form" preview, weights preview),
