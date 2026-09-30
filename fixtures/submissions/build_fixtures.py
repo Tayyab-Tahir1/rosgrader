@@ -20,8 +20,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from fixture_sources import (CODE, PKG, calculator_source, mjcf, package_xml, setup_cfg,  # noqa: E402
-                             setup_py, walker_source)
+from fixture_sources import (CODE, PARAM_TOPIC_WALKER, PKG, SLEEP_LOOP_WALKER, calculator_source,  # noqa: E402
+                             mjcf, package_xml, setup_cfg, setup_py, star_import, walker_source)
 from peer_sources import PEERS, TEMPLATE_NODE  # noqa: E402
 
 PEERS_DIR = HERE.parent / "peers"
@@ -101,16 +101,50 @@ def task2() -> dict[str, Tree]:
         "extra-build-dir": task2_tree(extra=build_junk),
         "bad-package-name": task2_tree(name=bad_name),
         "bonus": task2_tree(bonus=True),
+        "param-topic": task2_tree(walker=walker_source(template=PARAM_TOPIC_WALKER)),
+        "sleep-loop": task2_tree(walker=walker_source(template=SLEEP_LOOP_WALKER)),
+        "star-import": task2_tree(walker=star_import(walker_source()), calculator=star_import(calculator_source())),
     }
 
 
 # --------------------------------------------------------------------------- tasks 3.1 / 3.2
 
-def mujoco_package(xml_dir: str, xml: str, shots: list[str]) -> Tree:
+def frame_and_include(xml: str) -> tuple[str, str]:
+    """Move the wheels into an included file and wrap the head in a <frame> (same geometry)."""
+    start = xml.index('      <body name="left_wheel"')
+    end = xml.index('      <body name="caster_swivel"')
+    wheels = xml[start:end]
+    main = xml[:start] + '      <include file="parts/wheels.xml"/>\n\n' + xml[end:]
+    main = main.replace('<body name="head" pos="0.1 0 0.035">', '<frame pos="0.1 0 0.02">\n'
+                        '      <body name="head" pos="0 0 0.015">')
+    head_end = main.index("</body>", main.index('<body name="head"')) + len("</body>")
+    main = main[:head_end] + "\n      </frame>" + main[head_end:]
+    return main, f"<mujoco>\n{wheels}</mujoco>\n"
+
+
+def wheel_axis_on_joint(xml: str) -> str:
+    """Unrotated wheel bodies, cylinder geoms rotated instead, joints about y (drives, but z is not coaxial)."""
+    for side in ("left", "right"):
+        xml = xml.replace(f'<body name="{side}_wheel" pos="0 {"" if side == "left" else "-"}0.175 0" euler="90 0 0">',
+                          f'<body name="{side}_wheel" pos="0 {"" if side == "left" else "-"}0.175 0">')
+        xml = xml.replace(f'<joint name="base_to_{side}_wheel" type="hinge" axis="0 0 1"/>',
+                          f'<joint name="base_to_{side}_wheel" type="hinge" axis="0 1 0"/>')
+        xml = xml.replace(f'<geom name="{side}_wheel_geom" type="cylinder"',
+                          f'<geom name="{side}_wheel_geom" type="cylinder" euler="90 0 0"')
+    return xml
+
+
+def mujoco_package(xml_dir: str, xml: str, shots: list[str], extra_files: dict[str, str] | None = None) -> Tree:
     extra: Tree = {f"{PKG}/{xml_dir}/robot.xml": xml.encode()}
+    extra.update({f"{PKG}/{xml_dir}/{name}": text.encode() for name, text in (extra_files or {}).items()})
     for idx, shot in enumerate(shots):
         extra[f"{PKG}/{shot}"] = png(96, 64, (30 + 40 * idx, 90, 160))
     return python_package(PKG, {}, extra=extra, deps=("rclpy",), data_dirs=(xml_dir,))
+
+
+def _frame_include_variant(shot: list[str]) -> Tree:
+    main, wheels = frame_and_include(mjcf())
+    return mujoco_package("xml", main, shot, {"parts/wheels.xml": wheels})
 
 
 def task31() -> dict[str, Tree]:
@@ -121,6 +155,8 @@ def task31() -> dict[str, Tree]:
         "wrong-joint-names": mujoco_package("xml", mjcf(joint_names=("left_wheel_joint", "right_wheel_joint")), shot),
         "missing-visuals": mujoco_package("xml", mjcf(no_visual=("base_body", "caster_swivel")), shot),
         "missing-screenshot": mujoco_package("xml", mjcf(), []),
+        "frame-include": _frame_include_variant(shot),
+        "wheel-axis-on-joint": mujoco_package("xml", wheel_axis_on_joint(mjcf()), shot),
     }
 
 

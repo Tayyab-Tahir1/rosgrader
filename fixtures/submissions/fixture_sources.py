@@ -179,8 +179,72 @@ BONUS = {
 NO_BONUS = {"@BONUS_IMPORTS@": "", "@BONUS_INIT@": "", "@BONUS_CALL@": "", "@BONUS_METHOD@": ""}
 
 
-def walker_source(code: str = CODE, period: str = "1.0 / 2.0", topic: str = "/velocity") -> str:
-    return (RANDOM_WALKER.replace("@CODE@", code).replace("@PERIOD@", period)
+PARAM_TOPIC_WALKER = RANDOM_WALKER.replace(
+    "        self.velocity_publisher = self.create_publisher(Vector3, '@VEL_TOPIC@', 10)",
+    "        self.declare_parameter('velocity_topic', '/velocity')\n"
+    "        topic = self.get_parameter('velocity_topic').get_parameter_value().string_value\n"
+    "        self.velocity_publisher = self.create_publisher(Vector3, topic, 10)")
+
+SLEEP_LOOP_WALKER = '''"""Random walker driven by a sleep loop instead of a timer."""
+import random
+import time
+
+import rclpy
+from geometry_msgs.msg import Vector3
+from rclpy.node import Node
+from std_msgs.msg import String
+
+STUDENT_CODE = '@CODE@'
+PERIOD = 0.5
+
+
+class RandomWalker(Node):
+
+    def __init__(self):
+        super().__init__('walker')
+        self.velocity_publisher = self.create_publisher(Vector3, '/velocity', 10)
+        self.name_publisher = self.create_publisher(String, '/name_and_time', 10)
+
+    def step(self):
+        velocity = Vector3()
+        velocity.x = float(random.choice([-1, 0, 1]))
+        velocity.y = float(random.choice([-1, 0, 1]))
+        self.velocity_publisher.publish(velocity)
+        self.get_logger().info(f'Velocity: x={velocity.x}, y={velocity.y}')
+        message = String()
+        message.data = STUDENT_CODE + ',' + str(time.time())
+        self.name_publisher.publish(message)
+        self.get_logger().info(message.data)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = RandomWalker()
+    while rclpy.ok():
+        node.step()
+        time.sleep(PERIOD)
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
+'''
+
+
+def star_import(source: str) -> str:
+    """Replace explicit message imports with `from <pkg>.msg import *`."""
+    out = []
+    for line in source.splitlines():
+        if line.startswith("from ") and ".msg import " in line:
+            line = line.split(" import ")[0] + " import *"
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def walker_source(code: str = CODE, period: str = "1.0 / 2.0", topic: str = "/velocity",
+                  template: str = RANDOM_WALKER) -> str:
+    return (template.replace("@CODE@", code).replace("@PERIOD@", period)
             .replace("@VEL_TOPIC@", topic))
 
 
@@ -242,8 +306,7 @@ def mjcf(spacing: float = 0.35, joint_names: tuple[str, str] = ("base_to_left_wh
          mass_override: dict[str, float] | None = None) -> str:
     """The reference differential-drive robot; keyword switches produce the broken variants."""
     r, b, s = ROBOT, ROBOT["base"], ROBOT["swivel"]
-    masses = dict(MASSES, **(mass_override or {}))
-    inertia_of = _inertias()
+    masses, inertia_of = dict(MASSES, **(mass_override or {})), _inertias()
 
     def inert(name: str, indent: str) -> str:
         if not inertia or name in drop_inertial:
