@@ -12,6 +12,12 @@ import {
 export const ROLES = ["admin", "grader"] as const;
 export type Role = (typeof ROLES)[number];
 
+export interface MoodleCapabilities {
+  checkedAt: string;
+  available: string[];
+  missing: string[];
+}
+
 const timestamp = (name: string) => integer(name, { mode: "timestamp_ms" });
 
 export const users = sqliteTable(
@@ -27,6 +33,10 @@ export const users = sqliteTable(
     fullName: text("full_name").notNull(),
     graderCode: text("grader_code"),
     encMoodleToken: text("enc_moodle_token"),
+    /** When the user (last) became an admin; seniority for admin governance. Null for graders. */
+    adminSince: timestamp("admin_since"),
+    /** Which needed Moodle web-service functions the user's token can call (refreshed at login). */
+    moodleCapabilities: text("moodle_capabilities", { mode: "json" }).$type<MoodleCapabilities>(),
     createdAt: timestamp("created_at").notNull(),
     lastLoginAt: timestamp("last_login_at"),
   },
@@ -320,6 +330,63 @@ export const auditLog = sqliteTable(
   (t) => [index("audit_log_at_idx").on(t.at), index("audit_log_actor_idx").on(t.actorId)],
 );
 
+export const REMOVAL_ACTIONS = ["remove", "demote"] as const;
+export type RemovalAction = (typeof REMOVAL_ACTIONS)[number];
+export const PROPOSAL_STATUSES = ["open", "passed", "rejected", "expired", "cancelled"] as const;
+export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
+
+/** Admin governance (PLAN §3): removing or demoting an admin needs a vote of the other admins. */
+export const adminRemovalProposals = sqliteTable(
+  "admin_removal_proposals",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    targetId: integer("target_id")
+      .notNull()
+      .references(() => users.id),
+    proposerId: integer("proposer_id")
+      .notNull()
+      .references(() => users.id),
+    action: text("action", { enum: REMOVAL_ACTIONS }).notNull(),
+    status: text("status", { enum: PROPOSAL_STATUSES }).notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    closedAt: timestamp("closed_at"),
+  },
+  (t) => [
+    uniqueIndex("admin_removal_proposals_open_target_unique")
+      .on(t.targetId)
+      .where(sql`${t.status} = 'open'`),
+    index("admin_removal_proposals_status_idx").on(t.status),
+  ],
+);
+
+export const VOTES = ["yes", "no"] as const;
+export type Vote = (typeof VOTES)[number];
+
+export const adminRemovalVotes = sqliteTable(
+  "admin_removal_votes",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    proposalId: integer("proposal_id")
+      .notNull()
+      .references(() => adminRemovalProposals.id, { onDelete: "cascade" }),
+    voterId: integer("voter_id")
+      .notNull()
+      .references(() => users.id),
+    vote: text("vote", { enum: VOTES }).notNull(),
+    at: timestamp("at").notNull(),
+  },
+  (t) => [uniqueIndex("admin_removal_votes_voter_unique").on(t.proposalId, t.voterId)],
+);
+
+/** Small admin-editable switches (e.g. the manual Moodle-token sign-in fallback). */
+export const appSettings = sqliteTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedBy: integer("updated_by").references(() => users.id),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type Invite = typeof invites.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
@@ -327,3 +394,4 @@ export type Course = typeof courses.$inferSelect;
 export type Task = typeof tasks.$inferSelect;
 export type Student = typeof students.$inferSelect;
 export type Submission = typeof submissions.$inferSelect;
+export type AdminRemovalProposal = typeof adminRemovalProposals.$inferSelect;

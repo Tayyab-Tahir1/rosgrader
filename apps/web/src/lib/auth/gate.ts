@@ -48,7 +48,17 @@ function refuse(tx: Tx, email: string, reason: RefusalReason, now: Date, inviteI
 function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Role, now: Date, invitedBy?: number) {
   const [user] = tx
     .insert(users)
-    .values({ role, active: true, email, invitedBy: invitedBy ?? null, createdAt: now, ...loginFields(identity, now), moodleUserId: identity.moodleUserId, username: identity.username })
+    .values({
+      role,
+      active: true,
+      email,
+      invitedBy: invitedBy ?? null,
+      createdAt: now,
+      adminSince: role === "admin" ? now : null,
+      ...loginFields(identity, now),
+      moodleUserId: identity.moodleUserId,
+      username: identity.username,
+    })
     .returning()
     .all();
   return user;
@@ -58,7 +68,8 @@ function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentit
   if (identityConflict(tx, existing, identity)) return refuse(tx, email, "identity_mismatch", now);
   let userId: number;
   if (existing) {
-    const fields = { role: "admin" as const, active: true, ...loginFields(identity, now), ...bindFields(existing, identity) };
+    const adminSince = existing.role === "admin" && existing.adminSince ? existing.adminSince : now;
+    const fields = { role: "admin" as const, active: true, adminSince, ...loginFields(identity, now), ...bindFields(existing, identity) };
     tx.update(users).set(fields).where(eq(users.id, existing.id)).run();
     userId = existing.id;
   } else {

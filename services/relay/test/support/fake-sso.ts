@@ -94,9 +94,10 @@ async function body(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function listen(server: Server): Promise<string> {
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
+function listen(server: Server, port = 0): Promise<string> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
   });
 }
 
@@ -124,11 +125,12 @@ export class FakeSso {
 
   constructor(readonly options: FakeSsoOptions) {}
 
-  async start(): Promise<this> {
+  /** Ports default to random free ones; the web e2e stack pins them. */
+  async start(ports: { moodle?: number; idp?: number } = {}): Promise<this> {
     const moodle = createServer((req, res) => void this.moodle(req, res).catch(() => html(res, "error", 500)));
     const idp = createServer((req, res) => void this.idp(req, res).catch(() => html(res, "error", 500)));
     this.servers.push(moodle, idp);
-    [this.moodleUrl, this.idpUrl] = await Promise.all([listen(moodle), listen(idp)]);
+    [this.moodleUrl, this.idpUrl] = await Promise.all([listen(moodle, ports.moodle), listen(idp, ports.idp)]);
     return this;
   }
 
@@ -235,6 +237,12 @@ export class FakeSso {
     if (url.pathname === "/GetCredentialType") {
       const username = (JSON.parse(form || "{}") as { username?: string }).username ?? "";
       return json(res, { exists: username.toLowerCase() in this.options.users });
+    }
+    if (url.pathname === "/_control/settle" && req.method === "POST") {
+      const status = url.searchParams.get("status");
+      if (status !== "approved" && status !== "denied" && status !== "timeout") return json(res, { error: "status" }, 400);
+      this.settle(status, url.searchParams.get("email") ?? undefined);
+      return json(res, { ok: true });
     }
     if (url.pathname === "/mfa-poll.js") {
       res.writeHead(200, { "content-type": "text/javascript" });

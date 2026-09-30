@@ -1,12 +1,12 @@
-import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
-import { invites, type Role, ROLES, users } from "@/lib/db/schema";
+import { type MoodleCapabilities, type Role, ROLES, users } from "@/lib/db/schema";
+import { applyAdminRemoval, assertMayRemoveAdmin, revokeInvitesOf, type Tx } from "./admin-rules";
 import { assertAdmin } from "./authorize";
+import { resolveOpenProposals } from "./governance";
 import { destroyUserSessions } from "./session";
 import { AccessDeniedError, type Actor, DomainError } from "./types";
-
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export interface UserView {
   id: number;
@@ -16,6 +16,8 @@ export interface UserView {
   fullName: string;
   username: string;
   graderCode: string | null;
+  adminSince: Date | null;
+  moodleCapabilities: MoodleCapabilities | null;
   createdAt: Date;
   lastLoginAt: Date | null;
 }
@@ -26,30 +28,10 @@ function loadTarget(tx: Tx, userId: number) {
   return target;
 }
 
-/** Throws unless another active admin remains besides `userId`. */
-function assertNotLastAdmin(tx: Tx, userId: number): void {
-  const other = tx
-    .select({ id: users.id })
-    .from(users)
-    .where(and(eq(users.role, "admin"), eq(users.active, true), ne(users.id, userId)))
-    .get();
-  if (!other) {
-    throw new DomainError("last_admin", "The last active admin cannot be demoted or deactivated");
-  }
-}
-
-/** An invite carries its creator's authority: when they stop being an active admin, their unused invites die. */
-function revokeInvitesOf(tx: Tx, actorId: number, ownerId: number, reason: string, now: Date): void {
-  const result = tx
-    .update(invites)
-    .set({ revokedAt: now })
-    .where(and(eq(invites.createdBy, ownerId), isNull(invites.usedAt), isNull(invites.revokedAt)))
-    .run();
-  if (result.changes > 0) {
-    audit(tx, { actorId, action: "invite.revoke_by_owner_change", target: `user:${ownerId}`, meta: { count: result.changes, reason } }, now);
-  }
-}
-
+/**
+ * Change a user's role. Promotion stamps `adminSince`. Demoting an active admin follows admin governance:
+ * yourself = stepping down (not if last admin); someone else = senior of exactly two admins, else a proposal.
+ */
 export function changeRole(db: Db, actor: Actor, userId: number, role: Role, now: Date = new Date()): void {
   if (!ROLES.includes(role)) throw new DomainError("invalid_role", `Unknown role: ${String(role)}`);
   db.transaction(
@@ -57,28 +39,42 @@ export function changeRole(db: Db, actor: Actor, userId: number, role: Role, now
       assertAdmin(tx, actor);
       const target = loadTarget(tx, userId);
       if (target.role === role) return;
-      if (target.role === "admin" && target.active) assertNotLastAdmin(tx, userId);
-      tx.update(users).set({ role }).where(eq(users.id, userId)).run();
-      if (target.role === "admin") revokeInvitesOf(tx, actor.id, userId, "demoted", now);
+      if (target.role === "admin" && target.active) {
+        if (target.id !== actor.id) assertMayRemoveAdmin(tx, actor.id);
+        applyAdminRemoval(tx, actor.id, userId, "demote", now);
+      } else {
+        tx.update(users)
+          .set({ role, adminSince: role === "admin" ? now : null })
+          .where(eq(users.id, userId))
+          .run();
+        if (target.role === "admin") revokeInvitesOf(tx, actor.id, userId, "demoted", now);
+      }
       audit(tx, { actorId: actor.id, action: "user.role", target: `user:${userId}`, meta: { from: target.role, to: role } }, now);
+      resolveOpenProposals(tx, now);
     },
     { behavior: "immediate" },
   );
 }
 
+/** (De)activate a user. Any admin may deactivate graders; deactivating an admin follows admin governance. */
 export function setActive(db: Db, actor: Actor, userId: number, active: boolean, now: Date = new Date()): void {
   db.transaction(
     (tx) => {
       assertAdmin(tx, actor);
       const target = loadTarget(tx, userId);
       if (target.active === active) return;
-      if (!active && target.role === "admin") assertNotLastAdmin(tx, userId);
-      tx.update(users).set({ active }).where(eq(users.id, userId)).run();
-      if (!active) {
-        destroyUserSessions(tx, userId);
-        revokeInvitesOf(tx, actor.id, userId, "deactivated", now);
+      if (!active && target.role === "admin") {
+        if (target.id !== actor.id) assertMayRemoveAdmin(tx, actor.id);
+        applyAdminRemoval(tx, actor.id, userId, "remove", now);
+      } else {
+        tx.update(users).set({ active }).where(eq(users.id, userId)).run();
+        if (!active) {
+          destroyUserSessions(tx, userId);
+          revokeInvitesOf(tx, actor.id, userId, "deactivated", now);
+        }
       }
       audit(tx, { actorId: actor.id, action: active ? "user.activate" : "user.deactivate", target: `user:${userId}` }, now);
+      resolveOpenProposals(tx, now);
     },
     { behavior: "immediate" },
   );
@@ -95,6 +91,8 @@ export function listUsers(db: Db, actor: Actor): UserView[] {
       fullName: users.fullName,
       username: users.username,
       graderCode: users.graderCode,
+      adminSince: users.adminSince,
+      moodleCapabilities: users.moodleCapabilities,
       createdAt: users.createdAt,
       lastLoginAt: users.lastLoginAt,
     })

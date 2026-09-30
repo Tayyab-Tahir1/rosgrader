@@ -36,6 +36,13 @@
       "when": 1790769675883,
       "tag": "0004_task_removed_stale",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1790771237397,
+      "tag": "0005_admin_governance",
+      "breakpoints": true
     }
   ]
 }
