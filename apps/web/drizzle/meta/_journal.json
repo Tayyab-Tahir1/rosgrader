@@ -29,6 +29,13 @@
       "when": 1790768321923,
       "tag": "0003_multi_course",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1790769675883,
+      "tag": "0004_task_removed_stale",
+      "breakpoints": true
     }
   ]
 }

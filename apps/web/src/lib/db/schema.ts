@@ -152,7 +152,10 @@ export const tasks = sqliteTable(
   "tasks",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
-    /** Owning course; every task belongs to exactly one course (null only for pre-multi-course rows). */
+    /**
+     * Owning course; every task belongs to exactly one course. Null only for rows that predate migration 0003 —
+     * `openDb` refuses to start on such a database (see `assertNoLegacyTasks`).
+     */
     courseId: integer("course_id").references(() => courses.id),
     slug: text("slug").notNull(),
     title: text("title").notNull(),
@@ -167,6 +170,8 @@ export const tasks = sqliteTable(
     sortOrder: integer("sort_order").notNull().default(0),
     /** Last successful Moodle submission sync for this task (drives the 5-minute staleness rule). */
     syncedAt: timestamp("synced_at"),
+    /** Set when the assignment vanished from Moodle; such tasks drop out of staleness, queues and distribution. */
+    removedAt: timestamp("removed_at"),
     createdAt: timestamp("created_at").notNull(),
   },
   (t) => [
@@ -202,6 +207,8 @@ export const submissions = sqliteTable(
     extensionUntil: timestamp("extension_until"),
     versionHash: text("version_hash"),
     files: text("files", { mode: "json" }).$type<SubmissionFile[]>(),
+    /** True while the parent task is removed from Moodle: the row is kept for history but not actionable. */
+    stale: integer("stale", { mode: "boolean" }).notNull().default(false),
     syncedAt: timestamp("synced_at"),
   },
   (t) => [uniqueIndex("submissions_task_student_unique").on(t.taskId, t.studentId)],
