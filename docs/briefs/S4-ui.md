@@ -94,6 +94,14 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
      analysis runs (no wasted checker run if the grader backs out); confirming records `overrideConfirmed`.
    - Admin allocation board shows the same chip on every student×grader cell and the Unassigned pool (dropped,
      with reasons, + newly eligible) with one-click reassign to any grader **or to themselves**.
+2e. **Admin point adjustments** (user request 2026-09-30): on any grade an admin can add **adjustments**
+   (± points, required reason, e.g. "bonus: extra feature", "late penalty") and, exceptionally, a **final-score
+   override** (value + required reason) that replaces the computed total; the grader of that student sees them
+   (read-only) with the reason. Optional per-task **automatic late penalty** (off by default; e.g. −1 pt per day
+   late, cap, grace minutes; extensions respected) applied as a visible system adjustment. Final score =
+   override ?? (rubric score + Σ adjustments), never below 0 unless the task allows it. All audited; overview
+   matrix and exports show computed vs final; Moodle publish (S5) uses the final score. Tests: adjustment math,
+   override precedence, late penalty with/without extension, grader cannot adjust, audit entries.
 3. **Allocation** `src/lib/allocation/` (pure, tested) + `/admin/tasks/[task]/allocation` — PLAN §3 "Allocation
    (updated)": **"Distribute"** button (admin) assigns only **eligible** students (Moodle status submitted; not
    graded; not under an extension whose extended deadline is still in the future → shown as "Waiting —
