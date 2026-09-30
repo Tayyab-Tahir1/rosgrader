@@ -1,0 +1,102 @@
+/**
+ * Every Microsoft / Moodle page the relay recognises, in one table so it can be patched after a live test
+ * without touching the state machine. Rules are evaluated top to bottom inside the page; the first rule with a
+ * visible selector (or a matching visible text) wins. Keep error pages above the pages they overlay.
+ *
+ * Confidence notes (checked in the supervisor's live test, see docs/runbooks/uniid-live-test.md):
+ *   ✔ = ids documented in the brief / long-stable Microsoft ids
+ *   ? = best knowledge, not yet seen on the TalTech tenant — first place to look when a login gets stuck.
+ */
+
+export const PAGE_KINDS = [
+  "bad_username",
+  "bad_password",
+  "mfa_denied",
+  "mfa_timeout",
+  "proof_up",
+  "blocked",
+  "kmsi",
+  "number_match",
+  "push",
+  "totp",
+  "proof_choice",
+  "account_picker",
+  "password",
+  "email",
+  "ms_error",
+] as const;
+export type MsPageKind = (typeof PAGE_KINDS)[number];
+
+export interface PageRule {
+  kind: MsPageKind;
+  /** CSS selectors; any visible match selects the rule. */
+  visible?: readonly string[];
+  /** Case-insensitive regex sources matched against the page's rendered text (document.body.innerText). */
+  text?: readonly string[];
+}
+
+/** Controls the driver clicks or types into. The first visible selector of each list is used. */
+export const MS = {
+  emailInput: ["#i0116", 'input[name="loginfmt"]', 'input[type="email"]'], // ✔
+  passwordInput: ["#i0118", 'input[name="passwd"]', 'input[type="password"]'], // ✔
+  /** "Next" on the email view, "Sign in" on the password view, "Yes" on "Stay signed in?". */
+  submit: ["#idSIButton9", 'input[type="submit"][data-report-event="Signin_Submit"]', '[data-testid="primaryButton"]'], // ✔
+  kmsiNo: ["#idBtn_Back", "#declineButton", '[data-testid="secondaryButton"]'], // ✔ / ? (new UI)
+  kmsiDontShow: ["#KmsiCheckboxField"], // ✔
+  totpInput: ["#idTxtBx_SAOTCC_OTC", 'input[name="otc"]'], // ✔
+  totpSubmit: ["#idSubmit_SAOTCC_Continue"], // ✔
+  totpError: ["#idSpan_SAOTCC_Error_OTC"], // ?
+  numberDisplay: ["#idRichContext_DisplaySign", ".displaySign"], // ✔
+  /** "I can't use my Microsoft Authenticator app right now" / "Sign in another way". */
+  otherWay: ["#signInAnotherWay"], // ?
+  otherAccountTile: ["#otherTile", '[data-test-id="otherTile"]'], // ?
+  /** Options on "Verify your identity", best first. OTC-style options lead to the code-entry page. */
+  proofPush: ['[data-value="PhoneAppNotification"]'], // ?
+  proofCode: ['[data-value="PhoneAppOTP"]', '[data-value="OneWaySMS"]'], // ?
+} as const;
+
+export const PAGE_RULES: readonly PageRule[] = [
+  { kind: "bad_username", visible: ["#usernameError"] }, // ✔
+  { kind: "bad_password", visible: ["#passwordError"] }, // ✔
+  // After "Deny" in Authenticator / "It's not me".
+  { kind: "mfa_denied", visible: ["#idDiv_SAASDS_Title"], text: ["\\brequest (was )?denied\\b", "we didn't sign you in"] }, // ?
+  // Authenticator was not answered in time.
+  { kind: "mfa_timeout", visible: ["#idDiv_SAASTO_Title"], text: ["we didn't hear from you"] }, // ?
+  // Security-info registration ("More information required") needs a real browser session.
+  { kind: "proof_up", visible: ["#idSubmit_ProofUp_Redirect"], text: ["more information required"] }, // ✔ text / ? id
+  // Conditional access, blocked accounts, locked accounts.
+  {
+    kind: "blocked",
+    text: [
+      "you cannot access this right now",
+      "your sign-in was blocked",
+      "your account (has been|is) locked",
+      "your account has been temporarily locked",
+      "help us protect your account",
+    ],
+  }, // ?
+  { kind: "kmsi", visible: ["#KmsiCheckboxField", "#kmsiTitle", "#KmsiDescription"], text: ["stay signed in\\?"] }, // ✔
+  { kind: "number_match", visible: ["#idRichContext_DisplaySign"] }, // ✔
+  { kind: "push", visible: ["#idDiv_SAOTCAS_Title"], text: ["approve sign in request"] }, // ✔ text / ? id
+  { kind: "totp", visible: ["#idTxtBx_SAOTCC_OTC"] }, // ✔
+  { kind: "proof_choice", visible: ["#idDiv_SAOTCS_Proofs", '[data-value="PhoneAppNotification"]', '[data-value="PhoneAppOTP"]'] }, // ?
+  { kind: "account_picker", visible: ["#tilesHolder", "#otherTile"], text: ["pick an account"] }, // ?
+  { kind: "password", visible: ["#i0118", 'input[name="passwd"]'] }, // ✔
+  { kind: "email", visible: ["#i0116", 'input[name="loginfmt"]'] }, // ✔
+  // Any other Entra error page carries an AADSTS code.
+  { kind: "ms_error", text: ["\\bAADSTS\\d{4,}"] }, // ✔
+];
+
+/** Moodle side of the flow. Paths are relative to wwwroot. */
+export const MOODLE = {
+  oidcStart: "/auth/oidc/?source=loginpage",
+  loginPathPrefix: "/login/",
+  oidcPathPrefix: "/auth/oidc/",
+  /** Moodle's fatal-error box (e.g. auth_oidc "user not found"). Anywhere on the Moodle host → moodle_error. */
+  fatalError: [".errormessage", "#notice.errorbox"],
+  launchPath: "/admin/tool/mobile/launch.php",
+  service: "moodle_mobile_app",
+  urlScheme: "moodlemobile",
+  /** iOS / "confirmed" variant of launch.php answers 200 with this link instead of a redirect. */
+  launchLink: "#launchapp",
+} as const;

@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign in to your account</title></head>
+<body>
+<form method="post" action="/otc">
+  <input type="hidden" name="state" value="{{state}}">
+  <div id="idDiv_SAOTCC_Title" role="heading" aria-level="1">Enter code</div>
+  <div id="idDiv_SAOTCC_Description">Enter the code displayed in the Microsoft Authenticator app on your mobile device</div>
+  <div id="idSpan_SAOTCC_Error_OTC" role="alert" style="display:{{errorDisplay}}">You didn't enter the expected verification code. Please try again.</div>
+  <input type="tel" name="otc" id="idTxtBx_SAOTCC_OTC" maxlength="8" aria-label="Code">
+  <input type="submit" id="idSubmit_SAOTCC_Continue" value="Verify">
+</form>
+</body></html>

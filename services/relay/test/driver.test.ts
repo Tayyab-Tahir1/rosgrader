@@ -1,0 +1,232 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { AttemptView } from "../src/attempts";
+import { harness, type Harness, isState, PASSWORD, settled, start, waitFor } from "./support/harness";
+
+/**
+ * State machine over the synthetic Microsoft / Moodle pages (test/pages), driven by a real headless Chromium.
+ * Each test name is referenced from the coverage table in the PR description.
+ */
+
+let h: Harness | undefined;
+afterEach(async () => {
+  await h?.stop();
+  h = undefined;
+});
+
+function tokenOf(view: AttemptView): string {
+  if (view.status.state !== "done" || !("token" in view.status)) throw new Error(`not done: ${JSON.stringify(view.status)}`);
+  return view.status.token;
+}
+
+function errorOf(view: AttemptView): string {
+  if (view.status.state !== "error") throw new Error(`not an error: ${JSON.stringify(view.status)}`);
+  return view.status.code;
+}
+
+async function allBrowsersClosed(x: Harness): Promise<void> {
+  await expect.poll(() => x.browsers.every((b) => !b.isConnected()), { timeout: 5000 }).toBe(true);
+}
+
+describe("happy paths", () => {
+  it("number match: shows the number, then returns a verified token", async () => {
+    h = await harness();
+    const id = start(h.manager, "number@example.test");
+    const shown = await waitFor(h.manager, id, isState("mfa_number"));
+    expect(shown.status).toEqual({ state: "mfa_number", number: "47" });
+    h.fake.approve("number@example.test");
+    const done = await waitFor(h.manager, id, settled);
+    const token = tokenOf(done);
+    expect(h.fake.tokens.get(token)?.id).toBe(7001);
+    expect(done.status).toHaveProperty("privateToken");
+    expect(h.manager.get(id)?.status).toEqual({ state: "done", consumed: true });
+    await allBrowsersClosed(h);
+  });
+
+  it("push approve: waits for approval, then returns a token", async () => {
+    h = await harness();
+    const id = start(h.manager, "push@example.test");
+    await waitFor(h.manager, id, isState("push_wait"));
+    h.fake.approve();
+    expect(h.fake.tokens.get(tokenOf(await waitFor(h.manager, id, settled)))?.username).toBe("synthetic2");
+  });
+
+  it("totp: asks for a code, re-asks after a wrong one, accepts the right one", async () => {
+    h = await harness();
+    const id = start(h.manager, "totp@example.test");
+    expect((await waitFor(h.manager, id, isState("totp_required"))).status).toEqual({ state: "totp_required", retry: false });
+    expect(h.manager.submitTotp(id, "12")).toBe("invalid");
+    expect(h.manager.submitTotp(id, "000000")).toBe("accepted");
+    expect(h.manager.submitTotp(id, "000000")).toBe("not_waiting");
+    const retry = await waitFor(h.manager, id, (v) => v.status.state === "totp_required" && v.status.retry);
+    expect(retry.status).toEqual({ state: "totp_required", retry: true });
+    expect(h.manager.submitTotp(id, "123456")).toBe("accepted");
+    expect(h.fake.tokens.has(tokenOf(await waitFor(h.manager, id, settled)))).toBe(true);
+  });
+
+  it("totp: three wrong codes end the attempt as mfa_denied", async () => {
+    h = await harness();
+    const id = start(h.manager, "totp@example.test");
+    for (let i = 0; i < 3; i++) {
+      await waitFor(h.manager, id, (v) => v.status.state === "totp_required" || settled(v));
+      expect(h.manager.submitTotp(id, "999999")).toBe("accepted");
+      await waitFor(h.manager, id, (v) => (v.status.state === "totp_required" && v.status.retry) || settled(v));
+    }
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("mfa_denied");
+  });
+
+  it("proof choice: picks the Authenticator notification when Microsoft asks how to verify", async () => {
+    h = await harness();
+    const id = start(h.manager, "choice@example.test");
+    await waitFor(h.manager, id, isState("push_wait"));
+    h.fake.approve();
+    expect(tokenOf(await waitFor(h.manager, id, settled))).toBeTruthy();
+  });
+
+  it("use-code: switches from number match to a verification code", async () => {
+    h = await harness();
+    const id = start(h.manager, "number@example.test");
+    await waitFor(h.manager, id, isState("mfa_number"));
+    expect(h.manager.useCode(id)).toBe("accepted");
+    await waitFor(h.manager, id, isState("totp_required"));
+    expect(h.manager.submitTotp(id, "123456")).toBe("accepted");
+    expect(tokenOf(await waitFor(h.manager, id, settled))).toBeTruthy();
+  });
+
+  it("account picker: chooses 'Use another account' and continues", async () => {
+    h = await harness({ picker: true });
+    const id = start(h.manager, "none@example.test");
+    expect(tokenOf(await waitFor(h.manager, id, settled))).toBeTruthy();
+  });
+
+  it("stay signed in: answers No and continues to Moodle", async () => {
+    h = await harness();
+    const id = start(h.manager, "none@example.test");
+    expect(tokenOf(await waitFor(h.manager, id, settled))).toBeTruthy();
+    expect(h.logs.some((l) => l.includes('"kind":"kmsi"'))).toBe(true);
+  });
+
+  it("launch page variant: reads the token from the #launchapp link", async () => {
+    h = await harness({ launch: "html" });
+    const id = start(h.manager, "none@example.test");
+    expect(h.fake.tokens.has(tokenOf(await waitFor(h.manager, id, settled)))).toBe(true);
+  });
+});
+
+describe("typed errors", () => {
+  it("wrong password → bad_credentials", async () => {
+    h = await harness();
+    const id = start(h.manager, "push@example.test", "not-the-password");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("bad_credentials");
+    await allBrowsersClosed(h);
+  });
+
+  it("unknown account → bad_credentials", async () => {
+    h = await harness();
+    const id = start(h.manager, "nobody@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("bad_credentials");
+  });
+
+  it("request denied in Authenticator → mfa_denied", async () => {
+    h = await harness();
+    const id = start(h.manager, "push@example.test");
+    await waitFor(h.manager, id, isState("push_wait"));
+    h.fake.settle("denied");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("mfa_denied");
+  });
+
+  it("Authenticator not answered → mfa_timeout", async () => {
+    h = await harness();
+    const id = start(h.manager, "number@example.test");
+    await waitFor(h.manager, id, isState("mfa_number"));
+    h.fake.settle("timeout");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("mfa_timeout");
+  });
+
+  it("only unsupported verification methods → unsupported_mfa", async () => {
+    h = await harness();
+    const id = start(h.manager, "fido@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("unsupported_mfa");
+  });
+
+  it.each([
+    ["proofup@example.test", "More information required"],
+    ["blocked@example.test", "conditional access / blocked"],
+    ["aadsts@example.test", "AADSTS error page"],
+  ])("%s (%s) → interaction_required", async (email) => {
+    h = await harness();
+    const id = start(h.manager, email);
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("interaction_required");
+  });
+
+  it("unexpected page → interaction_required after the grace period", async () => {
+    h = await harness();
+    const id = start(h.manager, "unexpected@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("interaction_required");
+    expect(h.logs.some((l) => l.includes("unexpected_page"))).toBe(true);
+  });
+
+  it("IdP on an origin that is not allow-listed → interaction_required, nothing typed", async () => {
+    h = await harness({}, {}, "untrusted");
+    const id = start(h.manager, "push@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("interaction_required");
+    expect(h.logs.some((l) => l.includes("untrusted_origin"))).toBe(true);
+    expect(h.fake.passwordsAccepted).toBe(0);
+  });
+
+  it("token signed for another site (md5 mismatch) → moodle_error", async () => {
+    h = await harness({ launch: "bad_siteid" });
+    const id = start(h.manager, "none@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("moodle_error");
+    expect(h.logs.some((l) => l.includes("token_site_mismatch"))).toBe(true);
+  });
+
+  it("launch.php without a token redirect → moodle_error", async () => {
+    h = await harness({ launch: "no_token" });
+    const id = start(h.manager, "none@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("moodle_error");
+  });
+
+  it("Moodle error page after the IdP → moodle_error", async () => {
+    h = await harness({ moodleError: true });
+    const id = start(h.manager, "none@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("moodle_error");
+  });
+
+  it("attempt timeout → timeout, and the browser is closed", async () => {
+    h = await harness({}, { attemptTimeoutMs: 2500 });
+    const id = start(h.manager, "push@example.test");
+    await waitFor(h.manager, id, isState("push_wait"));
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("timeout");
+    await allBrowsersClosed(h);
+  });
+
+  it("cancel → attempt forgotten and the browser is closed", async () => {
+    h = await harness();
+    const id = start(h.manager, "push@example.test");
+    await waitFor(h.manager, id, isState("push_wait"));
+    expect(h.manager.cancel(id)).toBe(true);
+    expect(h.manager.get(id)).toBeUndefined();
+    expect(h.manager.cancel(id)).toBe(false);
+    await allBrowsersClosed(h);
+  });
+});
+
+describe("credentials hygiene", () => {
+  it("the password never appears in logs or attempt state (logger spied across every outcome)", async () => {
+    h = await harness({ autoApproveMs: 200 });
+    const outcomes = [
+      start(h.manager, "push@example.test"),
+      start(h.manager, "number@example.test"),
+    ];
+    for (const id of outcomes) await waitFor(h.manager, id, settled);
+    const wrong = start(h.manager, "push@example.test", `${PASSWORD}-wrong`);
+    const views = [JSON.stringify(await waitFor(h.manager, wrong, settled))];
+    const blocked = start(h.manager, "blocked@example.test");
+    views.push(JSON.stringify(await waitFor(h.manager, blocked, settled)));
+    expect(h.fake.passwordsAccepted).toBeGreaterThanOrEqual(3);
+    expect(h.logs.length).toBeGreaterThan(10);
+    const everything = [...h.logs, ...views].join("\n");
+    expect(everything).not.toContain(PASSWORD);
+    expect(everything).not.toContain("Pa55word");
+  });
+});
