@@ -1,0 +1,139 @@
+import { stat } from "node:fs/promises";
+import path from "node:path";
+import { and, desc, eq, ne } from "drizzle-orm";
+import { assertStudentAccess } from "@/lib/allocation/access";
+import { audit } from "@/lib/audit";
+import { type Actor, DomainError } from "@/lib/auth/types";
+import { CheckerError } from "@/lib/checker-client/client";
+import { preparePeers } from "@/lib/checker-client/peers";
+import { type CheckerReport, parseReport } from "@/lib/checker-client/report";
+import type { Db } from "@/lib/db/db";
+import { analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
+import { submissionDir, uniqueSafeNames } from "@/lib/files/paths";
+import type { MoodleClient } from "@/lib/moodle/client";
+import { fetchSubmissionFiles } from "@/lib/moodle/files";
+import { versionHashOf } from "@/lib/moodle/sync";
+
+export interface Analyser {
+  analyse(req: { taskId: string; submissionPath: string; peerPaths: string[]; build?: boolean }): Promise<CheckerReport>;
+}
+
+export interface AnalysisDeps {
+  db: Db;
+  moodle: MoodleClient;
+  checker: Analyser;
+  dataDir: string;
+  now?: () => Date;
+}
+
+export type AnalysisState =
+  | { state: "done"; runId: number; report: CheckerReport; cached: boolean }
+  | { state: "running"; runId: number; startedAt: Date }
+  | { state: "failed"; runId: number | null; message: string }
+  | { state: "no_submission" };
+
+/** A run still "running" after this long is considered dead (the checker stops at 180 s). */
+const STALE_RUN_MS = 5 * 60_000;
+
+type Reader = Pick<Db, "select">;
+
+/** The cached analysis of the student's current submission version, without running anything. */
+export function currentAnalysis(db: Reader, taskId: number, studentId: number, now = new Date()): AnalysisState {
+  const sub = db.select().from(submissions).where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId))).get();
+  if (!sub || sub.status === "new" || !(sub.files?.length ?? 0)) return { state: "no_submission" };
+  const version = sub.versionHash ?? versionHashOf(sub.files ?? [], sub.timemodified);
+  const run = db
+    .select()
+    .from(analysisRuns)
+    .where(and(eq(analysisRuns.submissionId, sub.id), eq(analysisRuns.versionHash, version)))
+    .orderBy(desc(analysisRuns.id))
+    .get();
+  if (!run) return { state: "failed", runId: null, message: "not analysed yet" };
+  if (run.status === "done") {
+    const report = parseReport(run.report);
+    return report ? { state: "done", runId: run.id, report, cached: true } : { state: "failed", runId: run.id, message: "The stored report is unreadable" };
+  }
+  if ((run.status === "running" || run.status === "queued") && now.getTime() - run.startedAt.getTime() < STALE_RUN_MS) {
+    return { state: "running", runId: run.id, startedAt: run.startedAt };
+  }
+  const err = (run.report as { error?: unknown } | null)?.error;
+  return { state: "failed", runId: run.id, message: typeof err === "string" ? err : "The analysis did not finish" };
+}
+
+/** Cached peer archives of the same task (only students whose files were already downloaded — nothing new). */
+async function cachedPeers(db: Reader, dataDir: string, taskId: number, exceptStudentId: number) {
+  const rows = db
+    .select({ sub: submissions, moodleUserId: students.moodleUserId })
+    .from(submissions)
+    .innerJoin(students, eq(students.id, submissions.studentId))
+    .where(and(eq(submissions.taskId, taskId), ne(submissions.studentId, exceptStudentId)))
+    .all();
+  const out: { studentId: number; version: string; file: string }[] = [];
+  for (const { sub, moodleUserId } of rows) {
+    const files = sub.files ?? [];
+    if (moodleUserId === null || files.length !== 1 || sub.status === "new" || sub.stale) continue;
+    const version = sub.versionHash ?? versionHashOf(files, sub.timemodified);
+    const file = path.join(submissionDir(dataDir, taskId, moodleUserId, version), uniqueSafeNames([files[0].name])[0]);
+    if ((await stat(file).catch(() => null))?.size === files[0].size) out.push({ studentId: sub.studentId, version, file });
+  }
+  return out;
+}
+
+/**
+ * PLAN §3 "Autonomy trigger": analysis runs only when a grader opens a student, once per submission version
+ * (cached in `analysis_runs`), or again on "Re-analyse". Files are fetched through S2 with the actor's rights
+ * (allocated grader or admin) and token; peers are the task's already-cached submissions.
+ */
+export async function ensureAnalysis(
+  deps: AnalysisDeps,
+  actor: Actor,
+  taskId: number,
+  studentId: number,
+  token: string,
+  opts: { force?: boolean } = {},
+): Promise<AnalysisState> {
+  const now = (deps.now ?? (() => new Date()))();
+  const access = assertStudentAccess(deps.db, actor, taskId, studentId);
+  if (access.via === "history") throw new DomainError("read_only", "Earlier grades are read-only; nothing is analysed");
+  const current = currentAnalysis(deps.db, taskId, studentId, now);
+  if (current.state === "no_submission" || current.state === "running") return current;
+  if (current.state === "done" && !opts.force) return current;
+
+  const task = deps.db.select().from(tasks).where(eq(tasks.id, taskId)).get()!;
+  const sub = deps.db.select().from(submissions).where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId))).get()!;
+  const version = sub.versionHash ?? versionHashOf(sub.files ?? [], sub.timemodified);
+  const run = deps.db.insert(analysisRuns).values({ submissionId: sub.id, versionHash: version, status: "running", startedAt: now }).returning().get();
+  const fail = (message: string): AnalysisState => {
+    deps.db
+      .update(analysisRuns)
+      .set({ status: "failed", report: { error: message }, finishedAt: (deps.now ?? (() => new Date()))() })
+      .where(eq(analysisRuns.id, run.id))
+      .run();
+    return { state: "failed", runId: run.id, message };
+  };
+  if (!task.specId) return fail("This task has no check spec linked yet (admin: Tasks → Configure).");
+
+  let fetched;
+  try {
+    fetched = await fetchSubmissionFiles({ db: deps.db, moodle: deps.moodle, dataDir: deps.dataDir }, actor, sub.id, token);
+  } catch (error) {
+    return fail(`Could not fetch the submission from Moodle: ${error instanceof Error ? error.message : "unknown error"}`);
+  }
+  const submissionPath = fetched.files.length === 1 ? fetched.files[0].path : fetched.dir;
+  const peers = await preparePeers(deps.dataDir, taskId, await cachedPeers(deps.db, deps.dataDir, taskId, studentId));
+  const started = Date.now();
+  try {
+    const report = await deps.checker.analyse({ taskId: task.specId, submissionPath, peerPaths: peers });
+    const finishedAt = (deps.now ?? (() => new Date()))();
+    deps.db
+      .update(analysisRuns)
+      .set({ status: "done", report, durations: { ...(report.durations ?? {}), total_s: (Date.now() - started) / 1000 }, finishedAt })
+      .where(eq(analysisRuns.id, run.id))
+      .run();
+    audit(deps.db, { actorId: actor.id, action: "analysis.run", target: `task:${taskId}/student:${studentId}`, meta: { runId: run.id, force: !!opts.force, status: report.status } }, finishedAt);
+    return { state: "done", runId: run.id, report, cached: false };
+  } catch (error) {
+    if (error instanceof CheckerError) return fail(error.message);
+    return fail(error instanceof Error ? error.message : "The analysis failed");
+  }
+}
