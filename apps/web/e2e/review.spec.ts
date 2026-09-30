@@ -102,6 +102,21 @@ test("the draft is saved on the server and comes back after switching students",
   await expect(page.getByTestId("grading-sheet").getByRole("textbox", { name: /Comments to the student/ })).toHaveValue("Draft: check the wheel spacing again.");
 });
 
+test("in the full-sheet layout, evidence opens in a drawer over the sheet", async ({ browser }) => {
+  const page = await signIn(browser, "grader.alpha@example.test");
+  await page.goto(`/review/${demo.tasks.t2.id}/${demo.students[15].id}`);
+  await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
+  await page.getByRole("group", { name: "Sheet layout" }).getByRole("button", { name: /Full sheet/ }).click();
+  const sheet = page.getByTestId("grading-sheet");
+  await sheet.getByRole("tab", { name: /Auto — verify/ }).click();
+  await sheet.getByRole("button", { name: "Show evidence" }).first().click();
+  const drawer = page.getByTestId("evidence-drawer");
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole("heading")).toContainText("random_walker.py");
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+});
+
 test("an identical peer is flagged and the shared file opens side by side", async ({ browser }) => {
   const page = await signIn(browser, "grader.alpha@example.test");
   // Student 01 was analysed in the first test; Student 19 now has the same archive → re-analyse sees it

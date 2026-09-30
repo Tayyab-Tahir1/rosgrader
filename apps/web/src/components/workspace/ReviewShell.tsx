@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileCode2, Image as Ima
 import Link from "next/link";
 import { type ReactNode, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BuildLog } from "./BuildLog";
 import { FileTreePane } from "./FileTreePane";
@@ -50,6 +51,7 @@ export function ReviewShell(props: ReviewShellProps) {
   const flagged = analysis.similarity.filter((s) => s.level !== "none").length;
 
   const [seen, setSeen] = useState(0);
+  const [drawer, setDrawer] = useState(false);
   if (props.focus && props.focus.seq !== seen) {
     // adjust state during render (React's recommended pattern for "reset on prop change")
     setSeen(props.focus.seq);
@@ -58,6 +60,8 @@ export function ReviewShell(props: ReviewShellProps) {
       setFile(hit);
       setLine(props.focus.line ?? undefined);
       setTab(hit.kind === "image" ? "screens" : "code");
+      // the full sheet hides the code pane: evidence opens in a drawer over it
+      if (props.fullSheet) setDrawer(true);
     }
   }
 
@@ -116,7 +120,31 @@ export function ReviewShell(props: ReviewShellProps) {
         </div>
       </div>
       {props.fullSheet ? (
-        <div className="relative min-h-0 flex-1 overflow-auto bg-bg">{props.fullSheet}</div>
+        <div className="relative min-h-0 flex-1 overflow-auto bg-bg">
+          {props.fullSheet}
+          <Dialog open={drawer && Boolean(file)} onOpenChange={setDrawer}>
+            <DialogContent
+              className="top-0 right-0 left-auto grid h-dvh max-w-3xl translate-x-0 translate-y-0 grid-rows-[auto_minmax(0,1fr)] gap-0 rounded-none p-0"
+              data-testid="evidence-drawer"
+            >
+              <DialogHeader className="border-b border-rule px-4 py-3">
+                <DialogTitle className="font-mono text-[0.8125rem]">
+                  {file?.path}
+                  {line ? `:${line}` : ""}
+                </DialogTitle>
+                <DialogDescription className="sr-only">Evidence for the selected grading-sheet row</DialogDescription>
+              </DialogHeader>
+              <div className="relative min-h-0 overflow-auto">
+                {file?.kind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- same-origin, auth-checked route
+                  <img src={`${props.base}/file?path=${encodeURIComponent(file.path)}`} alt={`Screenshot ${file.path}`} className="w-full object-contain p-4" />
+                ) : (
+                  <SourcePane base={props.base} entry={file} line={line} />
+                )}
+              </div>
+            </DialogContent>
+          </Dialog>
+        </div>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_22rem] lg:grid-cols-[12rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[14rem_minmax(0,1fr)_27rem]">
           <aside className="relative min-h-0 overflow-auto border-r border-rule bg-bg max-lg:hidden" aria-label="Files">
@@ -124,20 +152,20 @@ export function ReviewShell(props: ReviewShellProps) {
             <FileTreePane entries={entries} selected={file?.path ?? null} onSelect={select} />
           </aside>
           <Tabs value={tab} onValueChange={setTab} className="relative min-h-0 bg-surface">
-            <TabsList className="px-2">
+            <TabsList className="overflow-x-auto px-2 [&>button]:shrink-0">
               <TabsTrigger value="code">
                 <FileCode2 aria-hidden /> Code
               </TabsTrigger>
-              <TabsTrigger value="screens">
-                <ImageIcon aria-hidden /> Screenshots <span className="font-mono text-xs text-ink-3">{images.length}</span>
+              <TabsTrigger value="screens" title="Screenshots">
+                <ImageIcon aria-hidden /> <span className="max-xl:sr-only">Screenshots</span> <span className="font-mono text-xs text-ink-3">{images.length}</span>
               </TabsTrigger>
-              <TabsTrigger value="build">
-                <Terminal aria-hidden /> Build log
+              <TabsTrigger value="build" title="Build log">
+                <Terminal aria-hidden /> <span className="max-xl:sr-only">Build log</span>
               </TabsTrigger>
-              <TabsTrigger value="similarity">
-                <ScanSearch aria-hidden /> Similarity {flagged > 0 && <span className="rounded-[var(--p-radius-1)] bg-warn-bg px-1 font-mono text-xs text-warn">{flagged}</span>}
+              <TabsTrigger value="similarity" title="Similarity">
+                <ScanSearch aria-hidden /> <span className="max-xl:sr-only">Similarity</span> {flagged > 0 && <span className="rounded-[var(--p-radius-1)] bg-warn-bg px-1 font-mono text-xs text-warn">{flagged}</span>}
               </TabsTrigger>
-              <span className="ml-auto self-center truncate px-2 font-mono text-xs text-ink-3">{tab === "code" ? file?.path : ""}</span>
+              <span className="ml-auto min-w-0 self-center truncate px-2 font-mono text-xs text-ink-3 max-lg:hidden">{tab === "code" ? file?.path : ""}</span>
             </TabsList>
             <TabsContent value="code" className="min-h-0 overflow-hidden">
               <SourcePane base={props.base} entry={file && file.kind !== "image" ? file : null} line={line} />
