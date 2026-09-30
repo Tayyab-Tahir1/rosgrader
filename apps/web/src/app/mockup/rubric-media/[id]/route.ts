@@ -15,9 +15,9 @@ function load(): Map<string, { file: string; mime: string }> {
   const dir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "../../fixtures/media");
   const next = new Map<string, { file: string; mime: string }>();
   for (const name of readdirSync(dir)) {
-    const bytes = new Uint8Array(readFileSync(path.join(dir, name)));
+    const bytes = new Uint8Array(readFileSync(path.join(/*turbopackIgnore: true*/ dir, name)));
     const type = sniff(bytes);
-    if (type) next.set(createHash("sha256").update(bytes).digest("hex"), { file: path.join(dir, name), mime: type.mime });
+    if (type) next.set(createHash("sha256").update(bytes).digest("hex"), { file: path.join(/*turbopackIgnore: true*/ dir, name), mime: type.mime });
   }
   index = next;
   return next;

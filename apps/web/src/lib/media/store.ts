@@ -23,7 +23,7 @@ export class MediaRejectedError extends Error {
 }
 
 export function mediaDir(root: string = dataDir()): string {
-  return path.join(root, "media");
+  return path.join(/*turbopackIgnore: true*/ root, "media");
 }
 
 export function isMediaId(id: string): boolean {
@@ -33,7 +33,7 @@ export function isMediaId(id: string): boolean {
 /** Absolute path of a stored file. Only ever built from a validated id and an allowlisted MIME. */
 export function mediaFilePath(dir: string, row: Pick<MediaRow, "id" | "mime">): string {
   if (!isMediaId(row.id) || !ALLOWED_MIMES.has(row.mime)) throw new MediaRejectedError("bad_upload", "Invalid media record");
-  return path.join(dir, `${row.id}.${extFor(row.mime as MediaMime)}`);
+  return path.join(/*turbopackIgnore: true*/ dir, `${row.id}.${extFor(row.mime as MediaMime)}`);
 }
 
 export function getMediaRow(db: Pick<Db, "select">, id: string): MediaRow | null {
@@ -69,7 +69,7 @@ export function saveMedia(
   const id = createHash("sha256").update(input.bytes).digest("hex");
   const dir = opts.dir ?? mediaDir();
   mkdirSync(dir, { recursive: true, mode: 0o750 });
-  const file = path.join(dir, `${id}.${info.type.ext}`);
+  const file = path.join(/*turbopackIgnore: true*/ dir, `${id}.${info.type.ext}`);
   if (!existsSync(file)) {
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, input.bytes, { mode: 0o640 });
@@ -129,7 +129,7 @@ export function parseChunkMeta(headers: Headers): ChunkMeta | null {
 
 function sweepStale(stage: string, now: number): void {
   for (const name of readdirSync(stage)) {
-    const file = path.join(stage, name);
+    const file = path.join(/*turbopackIgnore: true*/ stage, name);
     try {
       if (now - statSync(file).mtimeMs > STALE_MS) rmSync(file, { force: true });
     } catch {
@@ -144,9 +144,9 @@ function sweepStale(stage: string, now: number): void {
  */
 export function stageChunk(dir: string, userId: number, meta: ChunkMeta, chunk: Uint8Array, now: number = Date.now()): Uint8Array | null {
   if (meta.total > UPLOAD_MAX_BYTES) throw new MediaRejectedError("too_large", "Files can be at most 50 MB.");
-  const stage = path.join(dir, ".uploads");
+  const stage = path.join(/*turbopackIgnore: true*/ dir, ".uploads");
   mkdirSync(stage, { recursive: true, mode: 0o750 });
-  const part = path.join(stage, `${userId}-${meta.uploadId}.part`);
+  const part = path.join(/*turbopackIgnore: true*/ stage, `${userId}-${meta.uploadId}.part`);
   if (meta.index === 0) {
     sweepStale(stage, now);
     rmSync(part, { force: true });
