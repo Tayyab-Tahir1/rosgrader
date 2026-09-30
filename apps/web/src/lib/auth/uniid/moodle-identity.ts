@@ -14,7 +14,12 @@ export class MoodleIdentityError extends Error {
 export interface ResolvedIdentity {
   identity: VerifiedIdentity;
   capabilities: MoodleCapabilities;
+  /** The token belongs to Moodle's official mobile-app service (its site info lists tool_mobile functions). */
+  mobileService: boolean;
 }
+
+/** Part of `moodle_mobile_app` and of no other standard service. */
+export const MOBILE_SERVICE_MARKER = "tool_mobile_get_config";
 
 interface SiteInfo {
   userid?: unknown;
@@ -82,5 +87,6 @@ export async function resolveMoodleIdentity(
   return {
     identity: { moodleUserId: userId, username: site.username, email, fullName, moodleToken: token },
     capabilities: capabilityReport(functions, now),
+    mobileService: functions.includes(MOBILE_SERVICE_MARKER),
   };
 }

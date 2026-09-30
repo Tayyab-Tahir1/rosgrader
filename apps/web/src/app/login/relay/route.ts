@@ -3,12 +3,15 @@ import { isSameOrigin } from "@/lib/auth/origin";
 import { baseUrl } from "@/lib/auth/invites";
 import { safeNext } from "@/lib/auth/redirect";
 import { attemptCookieName, attemptCookieOptions, openAttempt, sealAttempt } from "@/lib/auth/uniid/attempt-cookie";
+import { BodyTooLargeError, readJsonLimited } from "@/lib/auth/uniid/body";
 import { clientKey, startLimiter } from "@/lib/auth/uniid/client-limit";
 import { loginMode } from "@/lib/auth/uniid/config";
 import { finishUniIdLogin } from "@/lib/auth/uniid/finish";
 import { type LoginErrorCode, loginErrorMessage } from "@/lib/auth/uniid/messages";
 import { UniIdRelayProvider } from "@/lib/auth/uniid/relay-provider";
+import { startUniIdAttempt } from "@/lib/auth/uniid/start";
 import type { RelayClientView } from "@/lib/auth/uniid/view";
+import { getDb } from "@/lib/db/db";
 
 const noStore = { "cache-control": "no-store" };
 
@@ -26,29 +29,54 @@ function guard(request: Request): Response | null {
   return null;
 }
 
-const START_ERRORS = { rate_limited: 429, busy: 429, invalid: 400, unavailable: 503 } as const;
+const MAX_BODY_BYTES = 8 * 1024;
+/** Admitted and refused starts take about as long, so the answer time doesn't tell which emails are known. */
+const MIN_START_MS = 350;
 
-/** Start a Uni-ID sign-in. The password goes straight to the relay and is not kept, logged or echoed. */
+async function settleAfter(started: number): Promise<void> {
+  const wait = MIN_START_MS + Math.floor(Math.random() * 150) - (Date.now() - started);
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+}
+
+/**
+ * Start a Uni-ID sign-in. Order: per-client limit → bounded body → pre-check (only people the gate could admit
+ * reach the relay) → relay. The password goes straight to the relay and is not kept, logged or echoed.
+ */
 export async function POST(request: Request) {
   const refused = guard(request);
   if (refused) return refused;
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const started = Date.now();
+  const wait = startLimiter().take(clientKey(request.headers));
+  if (wait > 0) return failed("rate_limited", 429, wait);
+  let body: Record<string, unknown> | null;
+  try {
+    const parsed = await readJsonLimited(request, MAX_BODY_BYTES);
+    body = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) return failed("body_too_large", 413);
+    throw error;
+  }
   const email = typeof body?.email === "string" ? body.email : "";
   const password = typeof body?.password === "string" ? body.password : "";
   if (!email.trim() || !password) return failed("invalid", 400);
   const invite = typeof body?.invite === "string" && /^[\w-]{20,100}$/.test(body.invite) ? body.invite : undefined;
   const next = safeNext(body?.next) ?? undefined;
-  const wait = startLimiter().take(clientKey(request));
-  if (wait > 0) return failed("rate_limited", 429, wait);
 
-  const provider = UniIdRelayProvider.fromEnv();
-  const result = await provider.start(email, password);
-  if (!result.ok) {
-    const code = result.error === "unavailable" ? "relay_unavailable" : result.error;
-    return failed(code, START_ERRORS[result.error], result.retryAfterSec);
+  const store = await cookies();
+  const previous = openAttempt(store.get(attemptCookieName())?.value);
+  const outcome = await startUniIdAttempt(getDb(), UniIdRelayProvider.fromEnv(), { email, password, invite, next }, previous);
+  await settleAfter(started);
+  switch (outcome.kind) {
+    case "started":
+      store.set(attemptCookieName(), sealAttempt(outcome.pending), attemptCookieOptions());
+      return view({ state: "working" }, 201);
+    case "refused":
+      store.delete(attemptCookieName());
+      return failed("not_invited", 403);
+    case "failed":
+      store.delete(attemptCookieName());
+      return failed(outcome.code, outcome.status, outcome.retryAfterSec);
   }
-  (await cookies()).set(attemptCookieName(), sealAttempt({ attemptId: result.attemptId, invite, next }), attemptCookieOptions());
-  return view({ state: "working" }, 201);
 }
 
 /** Poll the attempt tied to this browser. On success the session cookie is set and the next page returned. */
@@ -73,8 +101,9 @@ export async function GET(request: Request) {
       return failed(progress.code);
     case "verified": {
       store.delete(attemptCookieName());
-      const outcome = await finishUniIdLogin(progress.resolved, pending.invite, pending.next);
+      const outcome = await finishUniIdLogin(progress.resolved, { invite: pending.invite, next: pending.next, typedEmail: pending.email });
       if (outcome.ok) return view({ state: "done", redirect: outcome.redirect });
+      if (outcome.code) return failed(outcome.code);
       return view({ state: "failed", code: "refused", message: "", redirect: outcome.redirect });
     }
   }

@@ -2,13 +2,13 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { decrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
-import { users } from "@/lib/db/schema";
+import { auditLog, users } from "@/lib/db/schema";
 import { BOOTSTRAP_EMAIL, memoryDb, testEnv } from "@/test/helpers";
 import { createInvite } from "../invites";
 import { capabilityReport } from "./capabilities";
 import type { ResolvedIdentity } from "./moodle-identity";
 import { RelayClient, type RelayStatus } from "./relay-client";
-import { admitResolved, NotVerifiedError, UniIdRelayProvider } from "./relay-provider";
+import { admitRelayIdentity, admitResolved, NotVerifiedError, UniIdRelayProvider } from "./relay-provider";
 
 const SECRET = "s".repeat(40);
 
@@ -34,6 +34,7 @@ function fakeRelay(script: RelayStatus[]) {
 const resolved = (email = "synth@example.test", id = 4242): ResolvedIdentity => ({
   identity: { moodleUserId: id, username: "synth", email, fullName: "Synth", moodleToken: "moodle-token-abc" },
   capabilities: capabilityReport(["core_webservice_get_site_info"], new Date("2026-10-01T00:00:00Z")),
+  mobileService: true,
 });
 
 describe("UniIdRelayProvider", () => {
@@ -115,5 +116,25 @@ describe("admitResolved", () => {
     expect(db.select().from(users).all()).toHaveLength(1);
     const { link } = createInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
     expect(admitResolved(db, resolved("stranger@example.test", 2), link.split("/invite/")[1])).toMatchObject({ ok: true, via: "invite" });
+  });
+});
+
+describe("admitRelayIdentity (typed email must be the Moodle profile email)", () => {
+  let db: Db;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+  });
+
+  it("refuses when the Moodle profile email differs from the typed one, audits it, stores nothing", () => {
+    // Someone signs in with their own Uni-ID but typed the bootstrap email (e.g. after editing their Moodle profile).
+    const result = admitRelayIdentity(db, resolved("attacker@example.test", 77), BOOTSTRAP_EMAIL);
+    expect(result).toEqual({ ok: false, reason: "typed_email_mismatch" });
+    expect(db.select().from(users).all()).toHaveLength(0);
+    expect(db.select().from(auditLog).all().map((a) => a.meta)).toEqual([expect.objectContaining({ reason: "typed_email_mismatch" })]);
+  });
+
+  it("admits when they match (case-insensitive)", () => {
+    expect(admitRelayIdentity(db, resolved(BOOTSTRAP_EMAIL), ` ${BOOTSTRAP_EMAIL.toUpperCase()}`)).toMatchObject({ ok: true, via: "bootstrap" });
   });
 });

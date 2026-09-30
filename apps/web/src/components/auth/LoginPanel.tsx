@@ -26,6 +26,8 @@ export interface LoginPanelProps extends LoginPanelHandlers {
   defaultEmail?: string;
   /** Remaining time of the attempt, e.g. "2:31". */
   timeLeft?: string;
+  /** False until the page is hydrated: the credentials submit button stays disabled so nothing is submitted natively. */
+  ready?: boolean;
   /** The last verification code was wrong. */
   codeRetry?: boolean;
 }
@@ -54,7 +56,10 @@ export function LoginPanel(props: LoginPanelProps) {
   );
 }
 
-function Credentials({ disabled = false, busy = false, defaultEmail, onSubmitCredentials }: LoginPanelProps) {
+/** Native (pre-hydration) submits POST here and are discarded unread — never a GET with the password in the URL. */
+export const NO_JS_ACTION = "/login/nojs";
+
+function Credentials({ disabled = false, busy = false, ready = true, defaultEmail, onSubmitCredentials }: LoginPanelProps) {
   const onSubmit = onSubmitCredentials
     ? (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -64,7 +69,7 @@ function Credentials({ disabled = false, busy = false, defaultEmail, onSubmitCre
       }
     : undefined;
   return (
-    <form className="grid gap-4" aria-label="Sign in with Uni-ID" onSubmit={onSubmit}>
+    <form className="grid gap-4" aria-label="Sign in with Uni-ID" method="post" action={NO_JS_ACTION} onSubmit={onSubmit}>
       <div>
         <h1 className="text-xl font-semibold tracking-[-0.01em]">Sign in</h1>
         <p className="mt-1 text-[0.8125rem] text-ink-2">Use your TalTech Uni-ID. Your password is used once to sign in and never stored.</p>
@@ -86,7 +91,7 @@ function Credentials({ disabled = false, busy = false, defaultEmail, onSubmitCre
         <Label htmlFor="uniid-password">Password</Label>
         <Input id="uniid-password" name="password" type="password" autoComplete="current-password" required={Boolean(onSubmitCredentials)} disabled={disabled} />
       </div>
-      <Button type="submit" disabled={disabled || busy} className="w-full">
+      <Button type="submit" disabled={disabled || busy || !ready} className="w-full">
         {busy ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden /> : <KeyRound aria-hidden />} Sign in with Uni-ID
       </Button>
     </form>
@@ -191,7 +196,7 @@ function Totp({ onSubmitCode, onCancel, busy, codeRetry, timeLeft }: LoginPanelP
       }
     : undefined;
   return (
-    <form className="grid gap-4" aria-label="Enter verification code" onSubmit={onSubmit}>
+    <form className="grid gap-4" aria-label="Enter verification code" method="post" action={NO_JS_ACTION} onSubmit={onSubmit}>
       <div>
         <h1 className="text-xl font-semibold tracking-[-0.01em]">Enter the code</h1>
         <p className="mt-1 text-[0.8125rem] text-ink-2">Type the 6-digit code shown in your authenticator app.</p>

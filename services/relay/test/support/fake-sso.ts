@@ -110,6 +110,7 @@ export const DEFAULT_FUNCTIONS = [
   "mod_assign_get_submissions",
   "mod_assign_get_grades",
   "mod_assign_get_user_flags",
+  "tool_mobile_get_config",
 ];
 
 export class FakeSso {

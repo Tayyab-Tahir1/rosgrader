@@ -1,4 +1,6 @@
+import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
+import { normalizeEmail } from "../authorize";
 import { admitIdentity } from "../gate";
 import type { AdmitResult, IdentityProvider, VerifiedIdentity } from "../types";
 import { storeCapabilities } from "./capabilities";
@@ -111,4 +113,26 @@ export function admitResolved(db: Db, resolved: ResolvedIdentity, inviteToken?: 
   const result = admitIdentity(db, resolved.identity, inviteToken, now);
   if (result.ok) storeCapabilities(db, result.userId, resolved.capabilities);
   return result;
+}
+
+export type RelayAdmitResult = AdmitResult | { ok: false; reason: "typed_email_mismatch" };
+
+/**
+ * Relay path: the email typed on /login must be the Moodle profile email of the account that actually signed in.
+ * Otherwise someone could sign in with their own Uni-ID and claim an invited or bootstrap address by editing their
+ * Moodle profile email. (The manual path has no typed email: there the Moodle profile email is the identity.)
+ */
+export function admitRelayIdentity(
+  db: Db,
+  resolved: ResolvedIdentity,
+  typedEmail: string,
+  inviteToken?: string | null,
+  now: Date = new Date(),
+): RelayAdmitResult {
+  const typed = normalizeEmail(typedEmail);
+  if (normalizeEmail(resolved.identity.email) !== typed) {
+    audit(db, { actorId: null, action: "auth.refused", target: `email:${typed}`, meta: { reason: "typed_email_mismatch", moodleUserId: resolved.identity.moodleUserId } }, now);
+    return { ok: false, reason: "typed_email_mismatch" };
+  }
+  return admitResolved(db, resolved, inviteToken, now);
 }

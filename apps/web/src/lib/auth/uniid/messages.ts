@@ -15,7 +15,10 @@ export type LoginErrorCode =
   | "invalid"
   | "expired"
   | "identity_failed"
-  | "relay_unavailable";
+  | "relay_unavailable"
+  | "not_invited"
+  | "typed_email_mismatch"
+  | "body_too_large";
 
 export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
   bad_credentials: "That Uni-ID email or password wasn't accepted. Check them and try again.",
@@ -35,6 +38,10 @@ export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
   expired: "This sign-in attempt has expired. Please start again.",
   identity_failed: "Signed in, but your Moodle profile couldn't be read. Try again, or ask an admin.",
   relay_unavailable: "Uni-ID sign-in is unavailable at the moment. Try again shortly.",
+  not_invited: "This account isn't set up for ROSGrader. If you should have access, ask an admin to send you an invitation.",
+  typed_email_mismatch:
+    "You signed in, but your Moodle profile email is not the email you typed. Sign in with the Uni-ID email your ROSGrader invitation is for, or ask an admin.",
+  body_too_large: "That request was too large.",
 };
 
 export function loginErrorMessage(code: string, retryAfterSec?: number): string {

@@ -20,7 +20,7 @@ const siteInfo = (overrides: Record<string, unknown> = {}) => ({
   username: "synth.grader",
   fullname: "Synthetic Grader",
   siteurl: BASE,
-  functions: [{ name: "core_webservice_get_site_info" }, { name: "core_user_get_users_by_field" }, { name: "mod_assign_get_submissions" }],
+  functions: [{ name: "core_webservice_get_site_info" }, { name: "core_user_get_users_by_field" }, { name: "mod_assign_get_submissions" }, { name: "tool_mobile_get_config" }],
   ...overrides,
 });
 
@@ -39,6 +39,12 @@ describe("resolveMoodleIdentity", () => {
     expect(capabilities.available).toEqual(["core_webservice_get_site_info", "core_user_get_users_by_field", "mod_assign_get_submissions"]);
     expect(capabilities.missing).toContain("mod_assign_save_grade");
     expect(capabilities.available.length + capabilities.missing.length).toBe(NEEDED_FUNCTIONS.length);
+  });
+
+  it("tells whether the token belongs to the Moodle mobile app service", async () => {
+    expect((await resolveMoodleIdentity("t", { baseUrl: BASE, fetchImpl: fakeFetch(standard) })).mobileService).toBe(true);
+    const other: Handler = (fn, p) => (fn === "core_webservice_get_site_info" ? siteInfo({ functions: [{ name: "core_webservice_get_site_info" }] }) : standard(fn, p));
+    expect((await resolveMoodleIdentity("t", { baseUrl: BASE, fetchImpl: fakeFetch(other) })).mobileService).toBe(false);
   });
 
   it("maps an invalid token", async () => {

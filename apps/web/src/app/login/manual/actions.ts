@@ -1,11 +1,14 @@
 "use server";
 
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { safeNext } from "@/lib/auth/redirect";
 import { moodleUrl } from "@/lib/auth/uniid/config";
 import { finishUniIdLogin } from "@/lib/auth/uniid/finish";
-import { verifyManualLink } from "@/lib/auth/uniid/manual";
-import { MoodleIdentityError, resolveMoodleIdentity } from "@/lib/auth/uniid/moodle-identity";
+import { clientKey, manualLimiter } from "@/lib/auth/uniid/client-limit";
+import { resolveManualToken } from "@/lib/auth/uniid/manual";
+import { loginErrorMessage } from "@/lib/auth/uniid/messages";
+import { resolveMoodleIdentity } from "@/lib/auth/uniid/moodle-identity";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { getDb } from "@/lib/db/db";
 
@@ -20,29 +23,26 @@ const ERRORS: Record<string, string> = {
   malformed: "That doesn't look like a complete Moodle token link. Copy it again, without cutting it off.",
   invalid_token: "Moodle didn't accept that token. Open the link on this page again to get a fresh one.",
   identity: "Moodle didn't return your profile. Try again, or ask an admin.",
+  wrong_service: "That token isn't from the Moodle app sign-in. Use the link on this page to get the right one.",
 };
 
 /** Manual fallback: verify the pasted `moodlemobile://token=…` link, then the same gate as the relay sign-in. */
 export async function manualLogin(_prev: ManualLoginState, formData: FormData): Promise<ManualLoginState> {
   if (!manualLoginEnabled(getDb())) return { error: "Manual sign-in is turned off on this server." };
+  const wait = manualLimiter().take(clientKey(await headers()));
+  if (wait > 0) return { error: loginErrorMessage("rate_limited", wait) };
   const wwwroot = moodleUrl();
-  const checked = verifyManualLink(
+  const checked = await resolveManualToken(
     {
       pasted: String(formData.get("link") ?? ""),
       passport: String(formData.get("passport") ?? ""),
       expiresAt: Number(formData.get("expiresAt")),
       signature: String(formData.get("signature") ?? ""),
     },
-    wwwroot,
+    { wwwroot, resolve: (token) => resolveMoodleIdentity(token, { baseUrl: wwwroot }) },
   );
   if (!checked.ok) return { error: ERRORS[checked.error] };
-  let resolved;
-  try {
-    resolved = await resolveMoodleIdentity(checked.token.token, { baseUrl: wwwroot });
-  } catch (error) {
-    return { error: error instanceof MoodleIdentityError && error.code === "invalid_token" ? ERRORS.invalid_token : ERRORS.identity };
-  }
   const invite = String(formData.get("invite") ?? "") || null;
-  const outcome = await finishUniIdLogin(resolved, invite, safeNext(formData.get("next")));
-  redirect(outcome.redirect);
+  const outcome = await finishUniIdLogin(checked.resolved, { invite, next: safeNext(formData.get("next")) });
+  redirect(outcome.redirect ?? "/not-invited");
 }

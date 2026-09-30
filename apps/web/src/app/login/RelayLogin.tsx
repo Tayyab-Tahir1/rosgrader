@@ -1,12 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { LoginPanel, type LoginState } from "@/components/auth/LoginPanel";
 import { loginErrorMessage } from "@/lib/auth/uniid/messages";
 import type { RelayClientView } from "@/lib/auth/uniid/view";
 
 const POLL_MS = 1000;
+
+const noopSubscribe = () => () => {};
+/** False during server rendering and before hydration, true once React runs in the browser. */
+function useHydrated(): boolean {
+  return useSyncExternalStore(noopSubscribe, () => true, () => false);
+}
 const ACTIVE = new Set<RelayClientView["state"]>(["working", "mfa_number", "push_wait", "totp_required"]);
 
 const PANEL_STATE: Record<RelayClientView["state"], LoginState> = {
@@ -44,6 +50,7 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
   const [email, setEmail] = useState<string | undefined>(undefined);
   const [polls, setPolls] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  const hydrated = useHydrated();
 
   const apply = useCallback((next: RelayClientView) => {
     if (next.state === "done") {
@@ -155,6 +162,7 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
       codeRetry={view.state === "totp_required" && view.retry}
       error={error}
       busy={busy}
+      ready={hydrated}
       defaultEmail={email}
       timeLeft={formatLeft(expiresAt, now)}
       onSubmitCredentials={start}

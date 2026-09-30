@@ -103,3 +103,14 @@ describe("RelayLogin", () => {
     expect(screen.getByRole("link", { name: /Moodle token link/ })).toHaveAttribute("href", "/login/manual");
   });
 });
+
+describe("before hydration (fix round 1, item 1)", () => {
+  it("server HTML posts the form to /login/nojs (never a GET) and keeps the submit button disabled", async () => {
+    const { renderToString } = await import("react-dom/server");
+    const html = renderToString(<RelayLogin />);
+    const form = new DOMParser().parseFromString(html, "text/html").querySelector('form[aria-label="Sign in with Uni-ID"]')!;
+    expect(form.getAttribute("method")).toBe("post");
+    expect(form.getAttribute("action")).toBe("/login/nojs");
+    expect(form.querySelector('button[type="submit"]')!.hasAttribute("disabled")).toBe(true);
+  });
+});

@@ -4,6 +4,8 @@ import { secureCookies } from "../cookie";
 /** Ties a relay attempt to the browser that started it (httpOnly, encrypted, short-lived). */
 export interface PendingAttempt {
   attemptId: string;
+  /** The email typed on /login (normalised); the Moodle profile email must match it. */
+  email: string;
   invite?: string;
   next?: string;
 }
@@ -27,8 +29,8 @@ export function openAttempt(value: string | undefined, now = Date.now()): Pendin
   if (!value) return null;
   try {
     const data = JSON.parse(decrypt(value)) as PendingAttempt & { exp?: number };
-    if (typeof data.attemptId !== "string" || typeof data.exp !== "number" || data.exp < now) return null;
-    return { attemptId: data.attemptId, invite: data.invite || undefined, next: data.next || undefined };
+    if (typeof data.attemptId !== "string" || typeof data.email !== "string" || typeof data.exp !== "number" || data.exp < now) return null;
+    return { attemptId: data.attemptId, email: data.email, invite: data.invite || undefined, next: data.next || undefined };
   } catch {
     return null;
   }

@@ -17,6 +17,7 @@ export const metadata: Metadata = { title: "Sign in" };
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const params = await searchParams;
   const invite = typeof params.invite === "string" ? params.invite : undefined;
+  const noJs = params.nojs === "1";
   const next = safeNext(params.next) ?? undefined;
   const user = await getCurrentUser();
   if (user && !invite) redirect(next ?? homeFor(user));
@@ -31,6 +32,12 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       {preview?.status === "pending" && (
         <p className="mb-3 rounded-[var(--panel-radius)] border border-accent/40 bg-accent-soft px-3 py-2 text-[0.8125rem]">
           You&apos;re joining as <strong>{preview.role === "admin" ? "an admin" : "a grader"}</strong>, invited by {preview.invitedByName}. Sign in to accept.
+        </p>
+      )}
+      {noJs && (
+        <p role="alert" className="mb-3 rounded-[var(--panel-radius)] border border-warn/50 bg-warn-bg px-3 py-2 text-[0.8125rem]">
+          Sign-in needs JavaScript and the page hadn&apos;t finished loading. Nothing you typed was used or stored — wait
+          for the page to load, then try again.
         </p>
       )}
       {relay ? (

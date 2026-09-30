@@ -21,6 +21,21 @@ async function uniIdSignIn(page: Page, email: string, password = PASSWORD) {
   await page.getByRole("button", { name: "Sign in with Uni-ID" }).click();
 }
 
+async function graderInvite(admin: Page): Promise<string> {
+  await admin.goto("/admin/users");
+  await admin.getByRole("button", { name: "Invite" }).click();
+  await admin.getByRole("button", { name: "Create grader invite link" }).click();
+  const link = await admin.getByTestId("invite-link").inputValue();
+  await admin.keyboard.press("Escape");
+  return link;
+}
+
+async function openInvite(page: Page, link: string) {
+  await page.goto(link);
+  await page.getByRole("link", { name: /Continue to sign in/ }).click();
+  await expect(page.getByText(/joining as/)).toBeVisible();
+}
+
 async function devAdmin(browser: Browser) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -32,14 +47,7 @@ async function devAdmin(browser: Browser) {
 
 test("an invited grader signs in with Uni-ID (number match) and the invite survives the flow", async ({ page, browser, request }) => {
   const admin = await devAdmin(browser);
-  await admin.page.goto("/admin/users");
-  await admin.page.getByRole("button", { name: "Invite" }).click();
-  await admin.page.getByRole("button", { name: "Create grader invite link" }).click();
-  const link = await admin.page.getByTestId("invite-link").inputValue();
-
-  await page.goto(link);
-  await page.getByRole("link", { name: /Continue to sign in/ }).click();
-  await expect(page.getByText(/joining as/)).toBeVisible();
+  await openInvite(page, await graderInvite(admin.page));
   await uniIdSignIn(page, "relay.grader@example.test");
   await expect(page.getByTestId("mfa-number")).toHaveText("62", { timeout: 30_000 });
   await expect(page.getByText("Approve the sign-in")).toBeVisible();
@@ -56,7 +64,17 @@ test("an invited grader signs in with Uni-ID (number match) and the invite survi
   await admin.context.close();
 });
 
-test("a wrong password shows clear copy and the password is never echoed", async ({ page }) => {
+test("a wrong password shows clear copy and the password is never echoed", async ({ page, browser }) => {
+  // relay.push joins first (invite redeemed with the dev stub), so the pre-check lets its attempts through.
+  const admin = await devAdmin(browser);
+  const joiner = await (await browser.newContext()).newPage();
+  await openInvite(joiner, await graderInvite(admin.page));
+  await joiner.getByLabel("Or type any email").fill("relay.push@example.test");
+  await joiner.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(joiner).toHaveURL(/\/queue$/);
+  await joiner.context().close();
+  await admin.context.close();
+
   await page.goto("/login");
   await uniIdSignIn(page, "relay.push@example.test", "Wrong-Synthetic-pass!");
   await expect(page.getByRole("main").getByRole("alert")).toContainText("wasn't accepted", { timeout: 30_000 });
@@ -65,8 +83,10 @@ test("a wrong password shows clear copy and the password is never echoed", async
   expect(await page.content()).not.toContain("Wrong-Synthetic-pass!");
 });
 
-test("TOTP: a wrong code is re-asked; an uninvited account is refused after the right code", async ({ page }) => {
-  await page.goto("/login");
+test("TOTP through an invite: a wrong code is re-asked, the right one signs in", async ({ page, browser }) => {
+  const admin = await devAdmin(browser);
+  await openInvite(page, await graderInvite(admin.page));
+  await admin.context.close();
   await uniIdSignIn(page, "relay.totp@example.test");
   const code = page.getByLabel("Verification code", { exact: true });
   await expect(code).toBeVisible({ timeout: 30_000 });
@@ -75,7 +95,7 @@ test("TOTP: a wrong code is re-asked; an uninvited account is refused after the 
   await expect(page.getByText("That code didn't work")).toBeVisible({ timeout: 30_000 });
   await page.getByLabel("Verification code", { exact: true }).fill("246810");
   await page.getByRole("button", { name: "Verify" }).click();
-  await expect(page).toHaveURL(/\/not-invited\?reason=not_invited$/, { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/queue$/, { timeout: 30_000 });
 });
 
 test("push approval can be cancelled, returning to the sign-in form", async ({ page }) => {
@@ -110,4 +130,41 @@ test("the manual token fallback is off by default and an admin can turn it on", 
   await admin.page.getByRole("button", { name: "Turn off" }).click();
   await expect(admin.page.getByTestId("manual-login-status")).toContainText("off");
   await admin.context.close();
+});
+
+test("without JavaScript the password never reaches the URL (native submit is a POST to /login/nojs)", async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  await page.goto("/login");
+  const form = page.getByRole("form", { name: "Sign in with Uni-ID" });
+  await expect(form).toHaveAttribute("method", "post");
+  await expect(page.getByRole("button", { name: "Sign in with Uni-ID" })).toBeDisabled();
+  await page.getByLabel("Uni-ID email").fill("relay.grader@example.test");
+  await page.getByLabel("Password").fill(PASSWORD);
+  // Implicit submission (Enter) is blocked by the disabled default button; force a native submit anyway.
+  await page.getByLabel("Password").press("Enter");
+  expect(page.url()).not.toContain("password");
+  const response = await page.request.post("/login/nojs", { form: { email: "relay.grader@example.test", password: PASSWORD }, maxRedirects: 0 });
+  expect(response.status()).toBe(303);
+  expect(response.headers()["location"]).toBe("/login?nojs=1");
+  await page.goto("/login?nojs=1");
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("needs JavaScript");
+  expect(page.url()).not.toContain(PASSWORD);
+  await context.close();
+});
+
+test("an email that could not be admitted never reaches the relay (generic 'not invited' copy)", async ({ page }) => {
+  await page.goto("/login");
+  await uniIdSignIn(page, "stranger@example.test");
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("isn't set up for ROSGrader");
+  await expect(page.getByLabel("Password")).toHaveValue("");
+});
+
+test("the Moodle profile email must be the typed email (no claiming an invited address)", async ({ page, browser }) => {
+  const admin = await devAdmin(browser);
+  await openInvite(page, await graderInvite(admin.page));
+  await admin.context.close();
+  await uniIdSignIn(page, "relay.alias@example.test");
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("Moodle profile email is not the email you typed", { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/login\?invite=/);
 });

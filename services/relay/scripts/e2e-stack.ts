@@ -25,6 +25,8 @@ const users: Record<string, FakeUser> = {
   "relay.grader@example.test": account("number", 910001, "relay.grader", "Relay Grader", "relay.grader@example.test"),
   "relay.totp@example.test": account("totp", 910002, "relay.totp", "Relay Totp", "relay.totp@example.test"),
   "relay.push@example.test": account("push", 910003, "relay.push", "Relay Push", "relay.push@example.test"),
+  // Signs in as this Uni-ID, but the Moodle profile says another address (fix round 1, item 10).
+  "relay.alias@example.test": account("none", 910004, "relay.alias", "Relay Alias", "relay.other@example.test"),
 };
 
 async function main(): Promise<void> {

@@ -49,10 +49,10 @@ describe("manual token handoff", () => {
 describe("attempt cookie", () => {
   it("is encrypted, carries invite + next, and expires", () => {
     const now = Date.now();
-    const sealed = sealAttempt({ attemptId: "att1", invite: "inv-token", next: "/queue" }, now);
+    const sealed = sealAttempt({ attemptId: "att1", email: "a@example.test", invite: "inv-token", next: "/queue" }, now);
     expect(sealed).not.toContain("att1");
     expect(sealed).not.toContain("inv-token");
-    expect(openAttempt(sealed, now)).toEqual({ attemptId: "att1", invite: "inv-token", next: "/queue" });
+    expect(openAttempt(sealed, now)).toEqual({ attemptId: "att1", email: "a@example.test", invite: "inv-token", next: "/queue" });
     expect(openAttempt(sealed, now + ATTEMPT_COOKIE_MAX_AGE_S * 1000 + 1)).toBeNull();
     expect(openAttempt(`${sealed.slice(0, -2)}xx`, now)).toBeNull();
     expect(openAttempt(undefined, now)).toBeNull();
