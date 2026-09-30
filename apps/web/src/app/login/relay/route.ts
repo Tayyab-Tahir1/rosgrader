@@ -3,6 +3,7 @@ import { isSameOrigin } from "@/lib/auth/origin";
 import { baseUrl } from "@/lib/auth/invites";
 import { safeNext } from "@/lib/auth/redirect";
 import { attemptCookieName, attemptCookieOptions, openAttempt, sealAttempt } from "@/lib/auth/uniid/attempt-cookie";
+import { clientKey, startLimiter } from "@/lib/auth/uniid/client-limit";
 import { loginMode } from "@/lib/auth/uniid/config";
 import { finishUniIdLogin } from "@/lib/auth/uniid/finish";
 import { type LoginErrorCode, loginErrorMessage } from "@/lib/auth/uniid/messages";
@@ -37,6 +38,8 @@ export async function POST(request: Request) {
   if (!email.trim() || !password) return failed("invalid", 400);
   const invite = typeof body?.invite === "string" && /^[\w-]{20,100}$/.test(body.invite) ? body.invite : undefined;
   const next = safeNext(body?.next) ?? undefined;
+  const wait = startLimiter().take(clientKey(request));
+  if (wait > 0) return failed("rate_limited", 429, wait);
 
   const provider = UniIdRelayProvider.fromEnv();
   const result = await provider.start(email, password);
