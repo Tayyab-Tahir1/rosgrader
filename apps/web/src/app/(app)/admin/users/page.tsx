@@ -128,6 +128,7 @@ const ERRORS: Record<string, string> = {
   proposal_closed: "That proposal is already closed.",
   already_voted: "You have already voted on that proposal.",
   target_cannot_vote: "You can't vote on a proposal about yourself.",
+  not_eligible: "Only admins who were already admins when the proposal opened can vote on it.",
   not_proposer: "Only the admin who made a proposal can cancel it.",
   not_admin: "Only active admins can be proposed for removal.",
   use_step_down: "Use “Step down” to give up your own admin role.",
@@ -198,7 +199,7 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
       <div id="governance">
         <Section
           title="Admin proposals"
-          description="No admin removes another alone: a proposal needs yes votes from a majority of the other admins (at least two) within 7 days."
+          description="No admin removes another alone: a proposal needs yes votes from a majority of the other admins who were admins when it opened (at least two) within 7 days."
         >
           <ProposalList proposals={proposals} vote={voteAction} cancel={cancelProposalAction} />
         </Section>

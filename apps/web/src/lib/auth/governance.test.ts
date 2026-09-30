@@ -8,6 +8,7 @@ import { createSession } from "./session";
 import {
   cancelProposal,
   listProposals,
+  recentAdminAdditions,
   openProposalsForBanner,
   PROPOSAL_TTL_MS,
   proposeAdminRemoval,
@@ -225,7 +226,8 @@ describe("4 and 5 admins", () => {
     stepDown(db, a, "grader");
     expect(row(a.id)).toMatchObject({ role: "grader", active: true, adminSince: null });
     stepDown(db, b, "deactivate");
-    expect(row(b.id)).toMatchObject({ role: "admin", active: false });
+    // Seniority never survives deactivation: the account reverts to grader (fix round 1, item 3).
+    expect(row(b.id)).toMatchObject({ role: "grader", active: false, adminSince: null });
   });
 
   it("the banner lists open proposals to admins only", () => {
@@ -234,5 +236,82 @@ describe("4 and 5 admins", () => {
     proposeAdminRemoval(db, a, c.id, "remove", T0);
     expect(openProposalsForBanner(db, c, T0)).toHaveLength(1);
     expect(openProposalsForBanner(db, { id: g.id, role: "grader" }, T0)).toEqual([]);
+  });
+});
+
+describe("fix round 1 — item 3: governance can't be bypassed by adding admins", () => {
+  it("(a) a colluder promoted while a proposal is open can't vote on it or count", () => {
+    // Three admins a (senior), b, c; a proposes removing c; c then promotes a friend g (allowed, but too late).
+    const [a, b, c] = admins(3);
+    const g = insertUser(db, "grader");
+    const p = proposeAdminRemoval(db, a, c.id, "remove", T0);
+    changeRole(db, c, g.id, "admin", later(1000));
+    const colluder: Actor = { id: g.id, role: "admin" };
+    expect(code(() => voteOnProposal(db, colluder, p.id, "no", later(2000)))).toBe("not_eligible");
+    // Electorate is still a and b only (needs 2): b's yes passes it.
+    expect(listProposals(db, a, later(2000))[0]).toMatchObject({ eligible: 2, needed: 2, canVote: false });
+    expect(listProposals(db, colluder, later(2000))[0]).toMatchObject({ canVote: false });
+    expect(voteOnProposal(db, b, p.id, "yes", later(3000))).toBe("passed");
+  });
+
+  it("(b) a removed admin reactivated by a dissenter comes back as a grader", () => {
+    const [a, b, c] = admins(3);
+    const p = proposeAdminRemoval(db, a, c.id, "remove", T0);
+    voteOnProposal(db, b, p.id, "yes", later(1));
+    expect(row(c.id)).toMatchObject({ active: false, role: "grader", adminSince: null });
+    setActive(db, b, c.id, true, later(2));
+    expect(row(c.id)).toMatchObject({ active: true, role: "grader", adminSince: null });
+  });
+
+  it("(b') direct removal by the senior of two also reverts to grader; reactivation brings a grader back", () => {
+    const [senior, junior] = admins(2);
+    setActive(db, senior, junior.id, false, T0);
+    expect(row(junior.id)).toMatchObject({ active: false, role: "grader", adminSince: null });
+    setActive(db, senior, junior.id, true, later(1));
+    expect(row(junior.id).role).toBe("grader");
+  });
+
+  it("(b'') a legacy deactivated admin is reactivated as a grader", () => {
+    const [a] = admins(1);
+    const old = insertUser(db, "admin", { active: false, adminSince: new Date(T0.getTime() - 99_999_999) });
+    setActive(db, a, old.id, true, T0);
+    expect(row(old.id)).toMatchObject({ active: true, role: "grader", adminSince: null });
+  });
+
+  it("(c) the target promotes allies after a proposal opens: they don't count toward eligibility or votes", () => {
+    const [a, b, c, d] = admins(4); // eligible for removing d: a, b, c → needs 2
+    const p = proposeAdminRemoval(db, a, d.id, "remove", T0);
+    const allies = [insertUser(db, "grader"), insertUser(db, "grader"), insertUser(db, "grader")];
+    for (const ally of allies) changeRole(db, d, ally.id, "admin", later(500));
+    expect(listProposals(db, a, later(600))[0]).toMatchObject({ eligible: 3, needed: 2 });
+    for (const ally of allies) {
+      expect(code(() => voteOnProposal(db, { id: ally.id, role: "admin" }, p.id, "no", later(700)))).toBe("not_eligible");
+    }
+    expect(voteOnProposal(db, b, p.id, "yes", later(800))).toBe("passed");
+    void c;
+  });
+
+  it("proposeAdminRemoval counts only admins who were admins before now", () => {
+    const [a, , c] = admins(3);
+    const late = insertUser(db, "admin", { adminSince: T0 });
+    // At T0 `late` became admin in the same instant: not eligible, so eligible = a, b → needs 2.
+    proposeAdminRemoval(db, a, c.id, "remove", T0);
+    expect(listProposals(db, a, T0)[0]).toMatchObject({ eligible: 2 });
+    void late;
+  });
+
+  it("any admin may add admins; promotions and admin invites show in the banner feed for 7 days", () => {
+    const [a, b] = admins(2);
+    const g = insertUser(db, "grader", { fullName: "Grader Beta" });
+    changeRole(db, b, g.id, "admin", T0);
+    expect(row(g.id).adminSince?.getTime()).toBe(T0.getTime());
+    createInvite(db, a, { role: "admin" }, later(1000));
+    const feed = recentAdminAdditions(db, a, later(2000));
+    expect(feed.map((x) => x.text)).toEqual([
+      expect.stringMatching(/created an admin invite/),
+      expect.stringMatching(/Grader Beta was made admin by/),
+    ]);
+    expect(recentAdminAdditions(db, a, later(8 * 86_400_000))).toEqual([]);
+    expect(recentAdminAdditions(db, { id: g.id, role: "grader" }, later(2000))).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
@@ -6,6 +6,7 @@ import {
   type AdminRemovalProposal,
   adminRemovalProposals,
   adminRemovalVotes,
+  auditLog,
   REMOVAL_ACTIONS,
   type ProposalStatus,
   type RemovalAction,
@@ -36,8 +37,9 @@ interface Tally {
   votes: Map<number, Vote>;
 }
 
+/** Electorate: admins who were already admins when the proposal opened, still active, minus the target. */
 function tally(tx: Tx, proposal: AdminRemovalProposal): Tally {
-  const eligible = activeAdmins(tx)
+  const eligible = activeAdmins(tx, proposal.createdAt)
     .map((a) => a.id)
     .filter((id) => id !== proposal.targetId);
   const votes = new Map<number, Vote>();
@@ -105,7 +107,7 @@ export function proposeAdminRemoval(db: Db, actor: Actor, targetId: number, acti
       if (!target || target.role !== "admin" || !target.active) throw new DomainError("not_admin", "Only an active admin can be proposed for removal.");
       if (target.id === actor.id) throw new DomainError("use_step_down", "Use “Step down” to give up your own admin role.");
       assertNotLastAdmin(tx, target.id);
-      const eligible = activeAdmins(tx).filter((a) => a.id !== target.id).length;
+      const eligible = activeAdmins(tx, now).filter((a) => a.id !== target.id).length;
       if (eligible < 2) {
         throw new DomainError("senior_only", "With two admins, only the senior admin can remove or demote the other.");
       }
@@ -138,6 +140,9 @@ export function voteOnProposal(db: Db, actor: Actor, proposalId: number, vote: V
       assertAdmin(tx, actor);
       const proposal = loadOpen(tx, proposalId, now);
       if (proposal.targetId === actor.id) throw new DomainError("target_cannot_vote", "You can't vote on a proposal about yourself.");
+      if (!tally(tx, proposal).eligible.includes(actor.id)) {
+        throw new DomainError("not_eligible", "Only admins who were admins when the proposal opened can vote on it.");
+      }
       const existing = tx
         .select({ id: adminRemovalVotes.id })
         .from(adminRemovalVotes)
@@ -248,4 +253,46 @@ export function listProposals(db: Db, actor: Actor, now: Date = new Date(), limi
 export function openProposalsForBanner(db: Db, actor: Actor, now: Date = new Date()): ProposalView[] {
   if (actor.role !== "admin") return [];
   return listProposals(db, actor, now, 50).filter((p) => p.status === "open");
+}
+
+export interface AdminAddition {
+  id: number;
+  at: Date;
+  text: string;
+}
+
+const ADDITION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Admin additions of the last 7 days for the banner: any single admin may promote a grader or send an admin
+ * invite, but every admin sees it happen ("Grader Beta was made admin by Grader Alpha"). Admin-only.
+ */
+export function recentAdminAdditions(db: Db, actor: Actor, now: Date = new Date()): AdminAddition[] {
+  if (actor.role !== "admin") return [];
+  const since = new Date(now.getTime() - ADDITION_WINDOW_MS);
+  const actorUser = alias(users, "actor_user");
+  const rows = db
+    .select({ entry: auditLog, actorName: actorUser.fullName })
+    .from(auditLog)
+    .leftJoin(actorUser, eq(actorUser.id, auditLog.actorId))
+    .where(and(inArray(auditLog.action, ["user.role", "invite.create", "invite.redeem"]), gt(auditLog.at, since), lte(auditLog.at, now)))
+    .orderBy(desc(auditLog.at), desc(auditLog.id))
+    .all();
+  const nameOf = (target: string | null) => {
+    const id = Number(target?.startsWith("user:") ? target.slice(5) : NaN);
+    return Number.isInteger(id) ? (db.select({ n: users.fullName }).from(users).where(eq(users.id, id)).get()?.n ?? "someone") : "someone";
+  };
+  const additions: AdminAddition[] = [];
+  for (const { entry, actorName } of rows) {
+    const meta = entry.meta ?? {};
+    const by = actorName ?? "an admin";
+    if (entry.action === "user.role" && meta.to === "admin") {
+      additions.push({ id: entry.id, at: entry.at, text: `${nameOf(entry.target)} was made admin by ${by}` });
+    } else if (entry.action === "invite.create" && meta.role === "admin") {
+      additions.push({ id: entry.id, at: entry.at, text: `${by} created an admin invite` });
+    } else if (entry.action === "invite.redeem" && meta.role === "admin") {
+      additions.push({ id: entry.id, at: entry.at, text: `${by} joined as admin through an invite` });
+    }
+  }
+  return additions;
 }

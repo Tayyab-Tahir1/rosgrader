@@ -29,6 +29,9 @@ test("removing an admin needs a proposal; the banner reaches every admin and a s
   await devSignIn(browser, "gov.admin.three@example.test", await adminInvite(senior));
 
   await senior.goto("/admin/users");
+  // Adding admins is a single-admin action, but every admin sees it in the banner.
+  await expect(senior.getByTestId("admin-additions")).toContainText("Gov Admin Three joined as admin through an invite");
+  await expect(senior.getByTestId("admin-additions")).toContainText("Admin Bootstrap created an admin invite");
   const target = senior.getByTestId("user-row-gov.admin.three@example.test");
   await expect(target.getByRole("button", { name: "Deactivate" })).toHaveCount(0);
   await target.getByRole("combobox").selectOption("demote");

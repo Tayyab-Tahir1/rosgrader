@@ -67,7 +67,9 @@ export function setActive(db: Db, actor: Actor, userId: number, active: boolean,
         if (target.id !== actor.id) assertMayRemoveAdmin(tx, actor.id);
         applyAdminRemoval(tx, actor.id, userId, "remove", now);
       } else {
-        tx.update(users).set({ active }).where(eq(users.id, userId)).run();
+        // A deactivated (former) admin always comes back as a grader; admin rights need a fresh promotion.
+        const revert = active && target.role === "admin" ? { role: "grader" as const, adminSince: null } : {};
+        tx.update(users).set({ active, ...revert }).where(eq(users.id, userId)).run();
         if (!active) {
           destroyUserSessions(tx, userId);
           revokeInvitesOf(tx, actor.id, userId, "deactivated", now);

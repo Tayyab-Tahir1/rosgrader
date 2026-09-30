@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, lt, ne, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { invites, type RemovalAction, type User, users } from "@/lib/db/schema";
@@ -7,13 +7,18 @@ import { DomainError } from "./types";
 
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** Active admins, most senior first (earliest adminSince; accounts older than governance fall back to createdAt). */
-export function activeAdmins(tx: Pick<Db, "select">): Pick<User, "id" | "fullName">[] {
+const adminSinceOrCreated = sql`coalesce(${users.adminSince}, ${users.createdAt})`;
+
+/**
+ * Active admins, most senior first (earliest adminSince; accounts older than governance fall back to createdAt).
+ * With `before`, only those who were already admins strictly before that instant (proposal electorates).
+ */
+export function activeAdmins(tx: Pick<Db, "select">, before?: Date): Pick<User, "id" | "fullName">[] {
   return tx
     .select({ id: users.id, fullName: users.fullName })
     .from(users)
-    .where(and(eq(users.role, "admin"), eq(users.active, true)))
-    .orderBy(asc(sql`coalesce(${users.adminSince}, ${users.createdAt})`), asc(users.id))
+    .where(and(eq(users.role, "admin"), eq(users.active, true), before ? lt(adminSinceOrCreated, before.getTime()) : undefined))
+    .orderBy(asc(adminSinceOrCreated), asc(users.id))
     .all();
 }
 
@@ -59,16 +64,16 @@ export function revokeInvitesOf(tx: Tx, actorId: number, ownerId: number, reason
 }
 
 /**
- * Take admin rights away: demote to grader or deactivate. Kills the target's sessions, revokes their unused
- * invites, honours the last-admin rule. Callers check who may do it and write their own audit entry.
+ * Take admin rights away: demote to grader, or remove (deactivate **and** revert to grader, so a later
+ * reactivation brings back a grader). Seniority never survives either. Kills the target's sessions, revokes their
+ * unused invites, honours the last-admin rule. Callers check who may do it and write their own audit entry.
  */
 export function applyAdminRemoval(tx: Tx, actorId: number, targetId: number, action: RemovalAction, now: Date): void {
   assertNotLastAdmin(tx, targetId);
-  if (action === "demote") {
-    tx.update(users).set({ role: "grader", adminSince: null }).where(eq(users.id, targetId)).run();
-  } else {
-    tx.update(users).set({ active: false }).where(eq(users.id, targetId)).run();
-  }
+  tx.update(users)
+    .set({ role: "grader", adminSince: null, ...(action === "remove" ? { active: false } : {}) })
+    .where(eq(users.id, targetId))
+    .run();
   destroyUserSessions(tx, targetId);
   revokeInvitesOf(tx, actorId, targetId, action === "demote" ? "demoted" : "deactivated", now);
 }
