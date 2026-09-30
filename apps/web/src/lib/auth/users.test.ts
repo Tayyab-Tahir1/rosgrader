@@ -5,7 +5,7 @@ import { auditLog, sessions, users } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { createSession } from "./session";
 import { AccessDeniedError, type Actor, DomainError } from "./types";
-import { changeRole, listUsers, setActive } from "./users";
+import { changeRole, listUsers, setActive, setGraderCode } from "./users";
 
 describe("user administration", () => {
   let db: Db;
@@ -80,5 +80,32 @@ describe("user administration", () => {
     const list = listUsers(db, admin);
     expect(list).toHaveLength(2);
     expect(JSON.stringify(list)).not.toContain("v1.secret");
+  });
+});
+
+describe("setGraderCode", () => {
+  let db: Db;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+  });
+
+  it("lets a user set their own grader code and audits it", () => {
+    const g = insertUser(db, "grader");
+    setGraderCode(db, { id: g.id, role: "grader" }, "  GA-01 ");
+    expect(db.select().from(users).where(eq(users.id, g.id)).get()?.graderCode).toBe("GA-01");
+    expect(db.select().from(auditLog).all().map((a) => a.action)).toContain("user.grader_code");
+  });
+
+  it("rejects empty or malformed codes", () => {
+    const g = insertUser(db, "grader");
+    expect(() => setGraderCode(db, { id: g.id, role: "grader" }, "")).toThrow(DomainError);
+    expect(() => setGraderCode(db, { id: g.id, role: "grader" }, "has space")).toThrow(DomainError);
+    expect(() => setGraderCode(db, { id: g.id, role: "grader" }, "x".repeat(33))).toThrow(DomainError);
+  });
+
+  it("refuses inactive users", () => {
+    const g = insertUser(db, "grader", { active: false });
+    expect(() => setGraderCode(db, { id: g.id, role: "grader" }, "GA")).toThrow(AccessDeniedError);
   });
 });

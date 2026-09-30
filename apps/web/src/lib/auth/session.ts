@@ -3,8 +3,10 @@ import { randomToken, sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { sessions, type User, users } from "@/lib/db/schema";
 
-export const SESSION_COOKIE = "rg_session";
-export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+import { SESSION_TTL_MS } from "./cookie";
+
+export { SESSION_COOKIE, SESSION_TTL_MS, sessionCookieOptions } from "./cookie";
+
 /** Skip the sliding-expiry write when the session was refreshed less than a minute ago. */
 const SLIDE_THRESHOLD_MS = 60 * 1000;
 
@@ -59,8 +61,4 @@ export function destroySession(db: Db, token: string): void {
 
 export function destroyUserSessions(db: Pick<Db, "delete">, userId: number): void {
   db.delete(sessions).where(eq(sessions.userId, userId)).run();
-}
-
-export function sessionCookieOptions(expires: Date, secure: boolean) {
-  return { httpOnly: true, secure, sameSite: "lax" as const, path: "/", expires };
 }

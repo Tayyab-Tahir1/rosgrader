@@ -4,7 +4,7 @@ import type { Db } from "@/lib/db/db";
 import { type Role, ROLES, users } from "@/lib/db/schema";
 import { assertAdmin } from "./authorize";
 import { destroyUserSessions } from "./session";
-import { type Actor, DomainError } from "./types";
+import { AccessDeniedError, type Actor, DomainError } from "./types";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -85,4 +85,20 @@ export function listUsers(db: Db, actor: Actor): UserView[] {
     .from(users)
     .orderBy(asc(users.fullName))
     .all();
+}
+
+const GRADER_CODE = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** A user sets their own grader code (used in the grading sheet's "grader code" column). */
+export function setGraderCode(db: Db, actor: Actor, code: string, now: Date = new Date()): void {
+  const value = code.trim();
+  if (!GRADER_CODE.test(value)) {
+    throw new DomainError("invalid_code", "Use 1–32 letters, digits, - or _");
+  }
+  db.transaction((tx) => {
+    const self = tx.select().from(users).where(eq(users.id, actor.id)).get();
+    if (!self || !self.active) throw new AccessDeniedError("Active user required");
+    tx.update(users).set({ graderCode: value }).where(eq(users.id, actor.id)).run();
+    audit(tx, { actorId: actor.id, action: "user.grader_code", target: `user:${actor.id}`, meta: { code: value } }, now);
+  });
 }
