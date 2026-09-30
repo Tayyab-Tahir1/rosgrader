@@ -1,0 +1,320 @@
+import { and, eq } from "drizzle-orm";
+import { assertAdmin } from "@/lib/auth/authorize";
+import type { Actor } from "@/lib/auth/types";
+import { audit } from "@/lib/audit";
+import type { Db } from "@/lib/db/db";
+import {
+  allocations,
+  courseStudents,
+  gradingMarks,
+  type Student,
+  students,
+  tasks,
+  type User,
+  users,
+} from "@/lib/db/schema";
+import { assertCourseWritable } from "@/lib/moodle/course-guard";
+import { detectCodeFromPackageName, previewStudentCode, applyStudentCode } from "@/lib/moodle/student-code";
+import type { GradingRow, GradingWorkbook } from "./types";
+
+/** Lower-case, strip diacritics, collapse whitespace — for forgiving name comparison. */
+export function foldName(s: string): string {
+  return s
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+export type GraderMatch =
+  | { excelName: string; status: "matched"; userId: number; userName: string }
+  | { excelName: string; status: "ambiguous"; candidates: { userId: number; userName: string }[] }
+  | { excelName: string; status: "unmatched" };
+
+export interface StudentRef {
+  studentId: number;
+  name: string;
+}
+
+export interface ImportPlan {
+  courseId: number;
+  /** Students in the workbook that exist in the course roster. */
+  matchedStudents: number;
+  unmatchedStudents: { sheet: string; row: number; name: string; reason: "not_in_course" | "ambiguous" }[];
+  /** Task sheets with no task of that slug in this course. */
+  unknownTaskSheets: string[];
+  graderMatches: GraderMatch[];
+  codeChanges: {
+    student: StudentRef;
+    from: string | null;
+    to: string | null;
+    source: string | null;
+    conflict: string | null;
+    /** The Excel-sourced code to hand to `applyStudentCode`. */
+    incoming: string;
+  }[];
+  allocationChanges: {
+    task: string;
+    taskId: number;
+    student: StudentRef;
+    action: "add" | "change" | "unchanged";
+    from: string | null;
+    to: string;
+    graderId: number;
+  }[];
+  markChanges: {
+    task: string;
+    taskId: number;
+    student: StudentRef;
+    action: "add" | "update" | "unchanged" | "kept_manual";
+    done: boolean;
+    comments: string | null;
+  }[];
+  /** Overview cells that contradict the task sheets. */
+  overviewMismatches: { student: string; task: string; overview: boolean | null; sheet: boolean | null }[];
+  warnings: string[];
+}
+
+interface Context {
+  roster: Student[];
+  byCode: Map<string, Student[]>;
+  byName: Map<string, Student[]>;
+  graders: User[];
+}
+
+type Reader = Pick<Db, "select">;
+
+function buildContext(db: Reader, courseId: number): Context {
+  const roster = db
+    .select({ s: students })
+    .from(courseStudents)
+    .innerJoin(students, eq(students.id, courseStudents.studentId))
+    .where(eq(courseStudents.courseId, courseId))
+    .all()
+    .map((r) => r.s);
+  const byCode = new Map<string, Student[]>();
+  const byName = new Map<string, Student[]>();
+  const push = (m: Map<string, Student[]>, k: string, s: Student) => m.set(k, [...(m.get(k) ?? []), s]);
+  for (const s of roster) {
+    if (s.code) push(byCode, s.code, s);
+    const first = s.firstName ?? s.fullName.split(" ")[0];
+    const last = s.lastName ?? s.fullName.split(" ").slice(1).join(" ");
+    push(byName, foldName(`${first} ${last}`), s);
+    push(byName, foldName(s.fullName), s);
+  }
+  return { roster, byCode, byName, graders: db.select().from(users).where(eq(users.active, true)).all() };
+}
+
+/** 6-digit student code from a "Package number" cell (`900001`, `ias0220_900001`, …). */
+export function codeOfPackage(cell: string): string | null {
+  return detectCodeFromPackageName(cell) ?? (/^\d{6}$/.test(cell.trim()) ? cell.trim() : null);
+}
+
+function findStudent(ctx: Context, row: GradingRow, code: string | null): Student | "ambiguous" | null {
+  if (code) {
+    const byCode = ctx.byCode.get(code);
+    if (byCode?.length === 1) return byCode[0];
+  }
+  const hits = ctx.byName.get(foldName(`${row.firstName} ${row.lastName}`));
+  if (!hits) return null;
+  const unique = [...new Map(hits.map((h) => [h.id, h])).values()];
+  return unique.length === 1 ? unique[0] : "ambiguous";
+}
+
+function matchGrader(ctx: Context, excelName: string): GraderMatch {
+  const key = foldName(excelName);
+  const hits = ctx.graders.filter(
+    (u) =>
+      foldName(u.fullName.split(" ")[0]) === key ||
+      foldName(u.fullName) === key ||
+      foldName(u.username) === key ||
+      (u.graderCode !== null && foldName(u.graderCode) === key),
+  );
+  if (hits.length === 1) return { excelName, status: "matched", userId: hits[0].id, userName: hits[0].fullName };
+  if (hits.length > 1) {
+    return { excelName, status: "ambiguous", candidates: hits.map((u) => ({ userId: u.id, userName: u.fullName })) };
+  }
+  return { excelName, status: "unmatched" };
+}
+
+/**
+ * Dry run: what importing this workbook into a course would change. Read-only; admin only.
+ * Grader first names are matched to users; ambiguous or unknown names are reported and never guessed.
+ */
+export function planImport(db: Db, actor: Actor, courseId: number, wb: GradingWorkbook): ImportPlan {
+  assertAdmin(db, actor);
+  return computePlan(db, courseId, wb);
+}
+
+function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportPlan {
+  const ctx = buildContext(db, courseId);
+  const courseTasks = new Map(
+    db.select().from(tasks).where(eq(tasks.courseId, courseId)).all().map((t) => [t.slug, t]),
+  );
+  const plan: ImportPlan = {
+    courseId,
+    matchedStudents: 0,
+    unmatchedStudents: [],
+    unknownTaskSheets: [],
+    graderMatches: [],
+    codeChanges: [],
+    allocationChanges: [],
+    markChanges: [],
+    overviewMismatches: [],
+    warnings: [...wb.warnings],
+  };
+
+  const graderCache = new Map<string, GraderMatch>();
+  const matched = new Set<number>();
+  const codeSeen = new Set<number>();
+  const sheetDone = new Map<string, boolean | null>(); // `${folded name}|${slug}` → done
+
+  for (const sheet of wb.tasks) {
+    const task = courseTasks.get(sheet.slug);
+    if (!task) {
+      plan.unknownTaskSheets.push(sheet.sheetName);
+      continue;
+    }
+    sheet.rows.forEach((row, i) => {
+      const code = codeOfPackage(row.packageNumber);
+      const student = findStudent(ctx, row, code);
+      const fullName = `${row.firstName} ${row.lastName}`.trim();
+      if (student === null || student === "ambiguous") {
+        plan.unmatchedStudents.push({
+          sheet: sheet.sheetName,
+          row: i + 2,
+          name: fullName,
+          reason: student === null ? "not_in_course" : "ambiguous",
+        });
+        return;
+      }
+      const ref: StudentRef = { studentId: student.id, name: student.fullName };
+      matched.add(student.id);
+      sheetDone.set(`${foldName(fullName)}|${sheet.slug}`, row.done);
+
+      if (code && !codeSeen.has(student.id)) {
+        codeSeen.add(student.id);
+        const cur = db.select().from(students).where(eq(students.id, student.id)).get()!;
+        const next = previewStudentCode(cur, { excel: code }, (c) => ctx.byCode.get(c)?.some((s) => s.id !== student.id) ?? false);
+        if (next.changed) {
+          plan.codeChanges.push({ student: ref, from: cur.code, to: next.code, source: next.source, conflict: next.conflict, incoming: code });
+        }
+      }
+
+      if (row.grader !== "") {
+        let g = graderCache.get(row.grader);
+        if (!g) {
+          g = matchGrader(ctx, row.grader);
+          graderCache.set(row.grader, g);
+          plan.graderMatches.push(g);
+        }
+        if (g.status === "matched") {
+          const existing = db
+            .select({ graderId: allocations.graderId })
+            .from(allocations)
+            .where(and(eq(allocations.taskId, task.id), eq(allocations.studentId, student.id)))
+            .get();
+          const current = existing ? ctx.graders.find((u) => u.id === existing.graderId)?.fullName ?? `user #${existing.graderId}` : null;
+          const action = !existing ? "add" : existing.graderId === g.userId ? "unchanged" : "change";
+          plan.allocationChanges.push({ task: task.slug, taskId: task.id, student: ref, action, from: current, to: g.userName, graderId: g.userId });
+        }
+      }
+
+      const done = row.done === true;
+      const comments = row.comments === "" ? null : row.comments;
+      if (done || comments !== null || row.done === false) {
+        const cur = db
+          .select()
+          .from(gradingMarks)
+          .where(and(eq(gradingMarks.taskId, task.id), eq(gradingMarks.studentId, student.id)))
+          .get();
+        let action: ImportPlan["markChanges"][number]["action"];
+        if (!cur) action = done || comments !== null ? "add" : "unchanged";
+        else if (cur.source === "manual") action = cur.done === done && (comments === null || cur.comments === comments) ? "unchanged" : "kept_manual";
+        else action = cur.done === done && (comments === null || cur.comments === comments) ? "unchanged" : "update";
+        plan.markChanges.push({ task: task.slug, taskId: task.id, student: ref, action, done, comments });
+      }
+    });
+  }
+  plan.matchedStudents = matched.size;
+
+  for (const g of plan.graderMatches) {
+    if (g.status === "ambiguous") plan.warnings.push(`Grader "${g.excelName}" matches several users; allocations for them were not imported`);
+    if (g.status === "unmatched") plan.warnings.push(`Grader "${g.excelName}" matches no active user; allocations for them were not imported`);
+  }
+  for (const o of wb.overview) {
+    const name = foldName(`${o.firstName} ${o.lastName}`);
+    for (const [slug, value] of Object.entries(o.tasks)) {
+      if (!sheetDone.has(`${name}|${slug}`)) continue;
+      const fromSheet = sheetDone.get(`${name}|${slug}`) ?? null;
+      if (value !== null && fromSheet !== null && value !== fromSheet) {
+        plan.overviewMismatches.push({ student: `${o.firstName} ${o.lastName}`.trim(), task: slug, overview: value, sheet: fromSheet });
+      }
+    }
+  }
+  return plan;
+}
+
+export interface ApplyOptions {
+  /** Replace an existing allocation to a different grader (default: keep the app's allocation). */
+  overwriteAllocations?: boolean;
+  now?: Date;
+}
+
+export interface ApplyResult {
+  plan: ImportPlan;
+  applied: { codes: number; allocations: number; marks: number };
+}
+
+/** Apply the import in one transaction (recomputing the plan against the current DB). Refuses archived courses. */
+export function applyImport(
+  db: Db,
+  actor: Actor,
+  courseId: number,
+  wb: GradingWorkbook,
+  opts: ApplyOptions = {},
+): ApplyResult {
+  assertAdmin(db, actor);
+  const now = opts.now ?? new Date();
+  return db.transaction((tx) => {
+    assertCourseWritable(tx, courseId);
+    const plan = computePlan(tx, courseId, wb);
+    const applied = { codes: 0, allocations: 0, marks: 0 };
+
+    for (const c of plan.codeChanges) {
+      if (applyStudentCode(tx, c.student.studentId, { excel: c.incoming })) applied.codes += 1;
+    }
+
+    for (const a of plan.allocationChanges) {
+      if (a.action === "unchanged" || (a.action === "change" && !opts.overwriteAllocations)) continue;
+      tx.insert(allocations)
+        .values({ taskId: a.taskId, studentId: a.student.studentId, graderId: a.graderId, assignedBy: actor.id, assignedAt: now })
+        .onConflictDoUpdate({
+          target: [allocations.taskId, allocations.studentId],
+          set: { graderId: a.graderId, assignedBy: actor.id, assignedAt: now, overrideConfirmed: false },
+        })
+        .run();
+      applied.allocations += 1;
+    }
+
+    for (const m of plan.markChanges) {
+      if (m.action === "unchanged" || m.action === "kept_manual") continue;
+      tx.insert(gradingMarks)
+        .values({ taskId: m.taskId, studentId: m.student.studentId, done: m.done, comments: m.comments, source: "excel", updatedAt: now })
+        .onConflictDoUpdate({
+          target: [gradingMarks.taskId, gradingMarks.studentId],
+          set: m.comments === null ? { done: m.done, updatedAt: now } : { done: m.done, comments: m.comments, updatedAt: now },
+        })
+        .run();
+      applied.marks += 1;
+    }
+
+    audit(
+      tx,
+      { actorId: actor.id, action: "excel.import", target: `course:${courseId}`, meta: { ...applied, unmatched: plan.unmatchedStudents.length } },
+      now,
+    );
+    return { plan, applied };
+  });
+}
