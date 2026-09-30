@@ -1,0 +1,202 @@
+# ROSGrader — IAS0220 grading hub — plan
+
+Authored 2026-09-30 by the supervisor session (big-project scheme). Classification: **architectural**.
+Approved by the user 2026-09-30. Every session starts by reading this file and `docs/PROGRESS.md`.
+
+## 1. Context
+IAS0220 *Robot Guidance and Software* (TalTech, 2026 autumn, ~66 students, 14 ROS 2 / MuJoCo tasks, deadlines
+every Thursday 13:00 until 2026-12-18) is graded by a team of TAs across four disconnected systems: Moodle
+(submissions), a SharePoint Excel (who grades whom, done, comments), one Google Form per task (the rubric) with
+a responses Google Sheet (+ "Numeric" weights tab, + an Apps Script "Grader"). Goal: **one web app** on `newpc`
+where a TalTech-authenticated grader sees their queue, opens a student, gets an automatic human-readable
+analysis of the ROS package (files, naming, nodes/topics, MuJoCo geometry, build, similarity, optional AI notes),
+a rubric pre-filled from that analysis, can open/download everything to verify, and saves the grade — which
+lands in the existing responses sheet with the grader recorded. Admins see everything and run allocation,
+exports and Moodle publishing. Needed ASAP (proper MVP), built with Claude cloud sessions to use free credits.
+
+## 2. Facts verified (2026-09-30)
+**Moodle** `moodle.taltech.ee`, course 37892 "IAS0220_EN_2026_sügis"; Tayyab has teacher/grading access.
+- Login providers: `auth_oidc` "TalTech Uni-ID" (Microsoft Entra) + TARA (ID-card/Mobile-ID/Smart-ID). No local
+  passwords → `/login/token.php` unusable. `tool_mobile_get_public_config`: `enablewebservices=1`,
+  `enablemobilewebservice=1`, `typeoflogin=2`, `launchurl=/admin/tool/mobile/launch.php` → a mobile-app WS
+  token is obtainable via the SSO launch flow (redirects to `moodlemobile://token=<base64>`).
+- WS functions to use: `core_webservice_get_site_info`, `core_enrol_get_enrolled_users`,
+  `mod_assign_get_assignments`, `mod_assign_get_submissions`, `mod_assign_get_grades`,
+  `mod_assign_get_user_flags` (extensions), `mod_assign_save_grade`; files via `webservice/pluginfile.php?token=`.
+- Assignments: Task 1, 2, 3.1, 3.2, 4.1, 4.2, 5.1, 5.2, 6.1, 6.2, 7, 8.1, 8.2, 9. Task 2: 66 participants,
+  52 submitted, 52 "needs grading" (grades are not currently pushed to Moodle).
+- Grading table identity fields: username + email (no ID number shown) → 6-digit code via WS `idnumber` is
+  **unverified**; Excel import is the guaranteed source.
+
+**SharePoint `Grading_2026.xlsx`** (owner Laura Piho): sheets Task1, Task2, Task3.1, Task3.2, Overview.
+Task sheet columns `Eesnimi | Perekonnanimi | Package number | HW submitted | Grader | Done | Comments`.
+Graders 2026: Dimitris, Laura, Juhan, Youcef, Bauka, Tayyab. Overview = per-student Yes/No per task.
+
+**Google Drive `2026_grading_scripts`** (visible to e.tayyab1024@gmail.com only): forms for tasks 1, 2, 3.1,
+3.2, 4.1, 4.2, 5.1, 5.2, 6.1, 6.2, 7, 8.1, 8.2; response sheets for tasks 1, 2, 3.1; Apps Script `Grader`
+(id `1u1GaZGd…OlQ-`, could not be opened — user to supply). Response sheet = `Form responses 1`
+(Timestamp, Email, grader code, student code, one column per grid row `Question [row]`, comments) + `Numeric`
+tab (row 2 = per-column weights, e.g. −3/−5/−2 penalties, +3/+4 features; rows = points per response).
+
+**Google Forms**: full structure (all pages) is in the public `viewform` HTML as `FB_PUBLIC_LOAD_DATA_`
+(verified by parsing 3 forms, no auth). Item types seen: 0 short, 1 paragraph, 2 multiple choice, 6/8 section
+text, 7 grid (rows × {Yes/No, Correct/Incorrect, Yes/Almost/No, All correct/1/2-3/4-6 mistakes}), 11 image,
+**3 dropdown** (Task 3.2 uses dropdowns for Grader name and Student number instead of short text). Forms require
+Google sign-in. Parsed structures of the Task 1, 2, 3.1, 3.2 forms are in `fixtures/forms/*.json` (dropdown
+personal data replaced with synthetic values).
+
+**newpc** Ubuntu 24.04.3, x86_64, 14 cores, 30 GiB RAM, 324 GB free, **no GPU**. Node 20.20 / npm 10.8,
+Python 3.12.3, git, Google Chrome 143, **ROS 2 Jazzy (`ros-jazzy-desktop`)**, `bwrap` (AppArmor userns
+restriction = 1, verify bwrap profile), Tailscale 1.102 with **Funnel on** `https://newpc.tail7ead09.ts.net`
+(`/` → :7788). SSH alias `taltech-hpc` reaches `base.hpc.taltech.ee:22`. Missing: docker, pnpm, uv, ollama.
+**TalTech HPC** OnDemand has a llama.cpp app (A100/L40, ~€0.62/GPU-h) — deferred (BYOK chosen).
+**Local**: `gh` logged in as `Tayyab-Tahir1` (repo scope).
+
+## 3. Decisions (locked with the user, 2026-09-30)
+| Topic | Decision |
+|---|---|
+| Roles | **Admin**: everything — all tasks/students, every grader's work and attribution, allocation, users (admins add admins/graders), task/form config, exports, Moodle publish. **Grader**: sees and grades only their own assigned students; sees their own history. |
+| Admins & access | **Single bootstrap admin = Tayyab** (seeded from config by TalTech email/Uni-ID username at first deploy). Everyone else joins **only by invitation**: an admin picks the role (**admin** or **grader**) first, optionally binds the invite to a TalTech email, then gets a **one-time invite link** (random 256-bit token, stored hashed, expiry default 7 days, revocable, single use) to send. Opening it → Uni-ID login → identity must match the bound email (if set) → user created with the pre-chosen role. **Anyone else who logs in successfully with TalTech (students/staff) is refused** ("not invited — ask an admin") and nothing is stored beyond an audit entry. Admins can list pending/used/expired invites, revoke invites, change roles, deactivate users. No self-registration. The last active admin cannot be demoted/deactivated. |
+| Login | **App-relayed Uni-ID**: our form takes Uni-ID email+password → headless Chrome on newpc runs Microsoft SSO → Moodle mobile launch → captures `moodlemobile://token`. Relays MFA (Authenticator **number match** + **push approve**; TOTP fallback) to our UI. Password held in memory only for the attempt; Moodle token stored AES-GCM encrypted. Identity from `core_webservice_get_site_info` (+ user fields) must belong to an active user or a valid invite (see Admins & access). |
+| Grader profile | Name, Uni-ID username, email, Moodle user id captured at login; grader sets their "grader code" once. |
+| Rubric source | Parse the task's Google Form automatically from its URL (`FB_PUBLIC_LOAD_DATA_`); weights optionally read from the Numeric tab row 2 to preview points. New forms = admin pastes URL. |
+| Grade output | **App appends the row to the task's "(Responses)" Google Sheet** via a Google service account, matching header text exactly (email = grader TalTech email, grader code, student code, `Question [row]` answers in form option text, both comment fields). App DB also stores every grade + audit trail. |
+| Excel | **Import once** (grader assignment/done/comments/codes) → app is master → **Export xlsx** in the same layout. |
+| Allocation | **Admin auto-assign + adjust**: even split among active graders, rotation-aware (avoid previous grader). Soft rule: assigning/grading a student you graded before shows "graded by you in Task X" and asks confirmation — never blocks. |
+| Autonomy trigger | Analysis runs **only when a grader opens a student**; cached per submission version; manual "re-analyse". |
+| Checks | Static (files/naming/package/AST/MuJoCo XML) + **ROS sandbox `colcon build`** (bwrap, no network, CPU/mem/time limits, native Jazzy) + **similarity** vs other submissions of same task. Output = human-readable report with evidence per rubric row. |
+| AI | **BYOK only (MVP)**: each grader adds a free key (Groq / Gemini / OpenRouter) via guided "get key → paste → test" UI, stored encrypted; OpenAI-compatible provider layer (HPC llama.cpp can plug in later). Only code, screenshots, student code sent — never names/emails. AI suggests, never finalises. |
+| Moodle push | **Admin-triggered** "Publish to Moodle" per task (points + student comment via `mod_assign_save_grade`). |
+| Dashboard extras | Late/extension flags; per-student history timeline; grader workload & progress (admin). |
+| Slack | Skipped for now. |
+| Domain | **Tailscale Funnel** on newpc, e.g. `https://newpc.tail7ead09.ts.net:8443` (public HTTPS, works anywhere). |
+| Stack | Next.js 16 + React 19 + TS + Tailwind 4 + shadcn/ui + SQLite (Drizzle) + Vitest/Playwright; Python 3.12 checker (FastAPI, localhost only); Node Playwright relay using system Chrome (`channel: 'chrome'`). systemd **user** services, no Docker. |
+| Design | `/ui-ux-pro-max` + `/design` (design-system, ui-styling, brand; logo/icon generators need a Gemini key + pip install → ask then, fallback hand-made SVG) + `frontend-design`. Clickable mockup approved by the user before the UI build. |
+| Maker credit | "Designed & built by **Tayyab Tahir**" with a `mailto:e.tayyab1024@gmail.com` link and a GitHub mark icon → `https://github.com/Tayyab-Tahir1`, in the app footer, on the login screen, and on an About page. Shipped as a reusable `<MakerCredit/>` component (in S1 mockup + shell). |
+| Repo / workers | Private `github.com/Tayyab-Tahir1/rosgrader`. Workers = **Claude cloud sessions** (free credits) on branches `s<N>-<role>`, opening draft PRs; **synthetic fixtures only** in the repo/cloud. Real-data integration + deploy = local session with newpc access. |
+| Google | User creates free GCP service account on e.tayyab1024 (guided), shares `2026_grading_scripts`; user supplies the Apps Script code/behaviour. |
+
+## 4. Product definition
+**ROSGrader** — "open a student, see what's wrong, confirm, save." Surfaces:
+- **Grader**: *My queue* (per task, status chips: to do / in progress / done, late flag, auto-check score badge,
+  "graded before" marker) → **Review workspace**: left file tree (unpacked submission), centre code viewer
+  (syntax-highlighted, search) / image viewer (screenshots side-by-side) / build log, right **report + rubric**
+  (each rubric row pre-answered with evidence link + confidence; paragraph fields with templated comments);
+  download original zip; Save → sheet + DB. Profile: grader code, AI key.
+- **Admin**: *Course overview* (students × tasks matrix: submitted/when/late/graded/points/grader),
+  *Task detail* (submission stats, allocation board with rotation warnings, publish to Moodle), *Graders*
+  (workload/progress/avg time), *Student timeline*, *Users & invites* (choose role → generate/copy one-time invite link;
+  pending/used/expired list; revoke; change role; deactivate), *Tasks config* (Moodle assignment ↔ Form URL
+  ↔ Responses sheet ↔ check spec), *Import/Export xlsx*, *Audit log*.
+
+## 5. Architecture
+```
+rosgrader/                       (local: /Volumes/PortableSSD/Projects/IAS0220_grading; newpc: ~/Projects/rosgrader)
+├── apps/web/                    Next.js 16 app (UI + route handlers + server actions)
+│   ├── src/app/(auth)/login     relay login UI (email/password → MFA number/push waiting state)
+│   ├── src/app/(app)/…          queue, review/[task]/[student], admin/*
+│   ├── src/lib/db/              Drizzle schema + migrations (SQLite file in DATA_DIR)
+│   ├── src/lib/auth/            session cookie, roles, allowlist, CSRF, rate limit
+│   ├── src/lib/moodle/          typed WS client + sync (roster, assignments, submissions, flags, files)
+│   ├── src/lib/google/          form parser (FB_PUBLIC_LOAD_DATA_), Sheets writer/reader (service account)
+│   ├── src/lib/excel/           xlsx import/export (exceljs)
+│   ├── src/lib/ai/              OpenAI-compatible provider layer, BYOK key vault, prompt builders, redaction
+│   └── src/lib/checker-client/  calls the Python checker over localhost
+├── services/checker/            Python 3.12 FastAPI (127.0.0.1 only)
+│   ├── unpack.py                safe zip/tar extraction (zip-slip, size/count bomb limits)
+│   ├── checks/                  files.py, package.py (package.xml/setup.py), rosnodes.py (AST: node names,
+│   │                            create_publisher/subscription topics+types, timer periods), mujoco.py (XML:
+│   │                            bodies/joints/geoms, wheel spacing/diameter, visuals), screenshots.py
+│   ├── sandbox.py               bwrap + prlimit colcon build (no net, tmpfs, timeout), captured log
+│   ├── similarity.py            token winnowing fingerprints across same-task submissions
+│   └── report.py                RubricRow → {answer, confidence, evidence[]} + markdown summary
+├── services/relay/              Node Playwright Uni-ID relay (127.0.0.1 only): start(email,pw) → state stream
+│                                (mfa_number | push_wait | totp | done(token) | error)
+├── tasks/<task-id>.yaml         check spec per task: rubric row text → check id + params (e.g. wheel_spacing 0.35)
+├── fixtures/                    SYNTHETIC submissions (good / broken variants) for tasks 1, 2, 3.1, 3.2 + fake
+│                                Moodle WS JSON + fake form HTML — no real student data, ever
+├── design-system/rosgrader/     MASTER.md tokens (ui-ux-pro-max --persist)
+├── deploy/                      systemd user units, Funnel command, backup script, runbook
+└── docs/                        PLAN.md, PROGRESS.md, briefs/
+```
+Data flow: login → relay → Moodle token → session. Queue page → (stale > 5 min) Moodle sync → DB. Open student
+→ download files (cached in `DATA_DIR/submissions/<task>/<student>/<version>/`) → checker `/analyse` (static
+→ sandbox build → similarity) → report cached → (optional) AI pass with grader's key → rubric pre-filled →
+grader edits → Save → DB + Sheets append → admin Publish → Moodle.
+
+## 6. Domain design
+- **Invite**(tokenHash, role, boundEmail?, createdBy, expiresAt, usedBy?, usedAt?, revokedAt?). Login gate
+  order: SSO identity → active User? → else valid invite token in the login flow? → else refuse + audit.
+- **Entities**: User(role, active, invitedBy, moodleId, username, email, name, graderCode, encMoodleToken, encAiKeys), Student
+  (moodleId, name, email, code, codeSource), Task(moodleCmid, assignId, formUrl, responsesSheetId, specId,
+  weights, deadlines), Submission(task, student, status, timemodified, late, extension, version hash, files),
+  Allocation(task, student, grader, assignedBy, overrideConfirmed), Grade(task, student, grader, answers JSON,
+  comments, points, sheetRow, publishedAt), AnalysisRun(submission version, report JSON, durations), AuditLog.
+- **Rotation**: prior graders of a student = Grades/Allocations on earlier tasks; auto-assign minimises repeats
+  then balances load; manual override records `overrideConfirmed`.
+- **Rubric mapping**: grid row → check id in `tasks/<id>.yaml`; unmapped / subjective rows = "needs human" (AI
+  suggestion if key present). Answers only ever use the form's own option strings.
+- **Access control**: every route/file stream checks role; graders only for students allocated to them.
+- **Security/GDPR**: data stays on newpc; secrets in `~/.config/rosgrader/env` (0600); cookie httpOnly/Secure/
+  SameSite=Lax + CSRF; login rate limit; untrusted code only inside bwrap; relay never logs credentials;
+  retention: purge submissions after course end (admin action).
+
+## 7. Dependencies & budget
+Free: Moodle WS, Google Sheets API (service account), Tailscale Funnel, BYOK free tiers. Cloud worker credits:
+user's free Claude cloud credits. No paid services. Installs on newpc (ask at S7): Python venv packages
+(fastapi, uvicorn, lxml), npm deps, Playwright uses system Chrome (no browser download).
+
+## 8. Verification & Definition of Done (supervisor runs before accepting any session)
+- `apps/web`: `npm run lint` · `npx tsc --noEmit` · `npm test` (Vitest) · `npm run build`; UI sessions also
+  `npm run test:e2e` (Playwright, fixtures only, hermetic).
+- `services/checker`: `python3 -m py_compile` on changed files; `python3 -m pytest -q` in its venv (cloud) /
+  project venv (newpc); report snapshots on all fixtures reproduced by the supervisor.
+- `services/relay`: `npx tsc --noEmit` + unit tests with a mocked login page state machine.
+- Scope: `git diff --stat` vs brief; no secrets/`.env*`/data dirs committed; no debug prints/TODO stubs; files
+  < 800 lines. Code-review subagent every session (Opus for core, Sonnet for routine).
+
+## 9. Session plan
+| # | Goal & deliverables | Worker (where, model, flag) | Done when |
+|---|---|---|---|
+| S0 | **Setup** (supervisor): create private repo, `git init`, commit PLAN/PROGRESS/briefs, generate synthetic fixtures spec, push. | supervisor (local) | repo pushed; S1 brief in `docs/briefs/` |
+| S1 | **Foundation + design**: monorepo scaffold; Next.js 16/Tailwind 4/shadcn; Drizzle schema + migrations for all entities; session/roles middleware, **invite system** (create/redeem/revoke, login gate refusing un-invited identities,
+bootstrap admin seed) with a **dev-login stub** standing in for Uni-ID; `/design` + `/ui-ux-pro-max` → `design-system/rosgrader/MASTER.md` tokens; app shell; **clickable mockup** of queue, review workspace, admin overview (static data) for user approval. | cloud `rosgrader-s1-foundation` (opus, core) | DoD green; mockup approved by user |
+| S2 | **Integrations (TS)**: Moodle WS client + sync + file cache; late/extension flags; Google Form parser (all item types, fixtures of the 3 real public forms' structure); Sheets append/read (mocked SA); weights reader; xlsx import/export. | cloud `rosgrader-s2-integrations` (sonnet, routine) | tests against fixtures; round-trip xlsx |
+| S3 | **Checker service (Py)**: safe unpack; static checks for tasks 1, 2, 3.1, 3.2 (+ generic spec engine); bwrap sandbox runner (skips gracefully where bwrap/ROS absent); similarity; report JSON + markdown; synthetic fixtures (good/broken). | cloud `rosgrader-s3-checker` (opus, core) | pytest green; reports correct on every fixture variant |
+| S4 | **UI build**: grader queue, review workspace (file tree, code/image viewer, report, pre-filled rubric, save), admin overview matrix, task detail + allocation board (auto-assign, rotation confirm), graders workload, student timeline, users/roles, tasks config. | cloud `rosgrader-s4-ui` (sonnet high, routine+design) | e2e flows pass on fixtures; screenshots at 1440/1024/768 |
+| S5 | **AI + publish**: BYOK vault + guided key setup/test (Groq/Gemini/OpenRouter), redaction, AI suggestions for "needs human" rows + narrative report (vision for screenshots); admin Publish to Moodle; audit log view. | cloud `rosgrader-s5-ai-publish` (sonnet, routine) | tests with mocked providers; no PII in prompts (test) |
+| S6 | **Uni-ID relay + real integration** (needs you present for MFA): relay service against the live Microsoft login; real Moodle token; verify `idnumber`; GCP service account setup (guided) + share folder; Apps Script review; real Excel import; one real task end-to-end in a local run. | local `rosgrader-s6-integration` (opus, core) | you log in with Uni-ID+MFA; Task 3.2 list + one analysed student shown |
+| S7 | **Deploy on newpc**: `~/Projects/rosgrader`, venv, `npm ci && npm run build`, systemd user units (web, checker, relay), bwrap sandbox verified with ROS Jazzy, Tailscale Funnel :8443, SQLite backup timer, runbook; security review. | local `rosgrader-s7-deploy` (sonnet, routine) + security-reviewer | https URL works from phone off-LAN; graders can log in |
+Parallel: S2 ∥ S3 (disjoint: `apps/web/src/lib/{moodle,google,excel}` vs `services/checker`). S4 after S1 mockup
+approval (can overlap S3). S5 after S2+S4. S6 relay part may start right after S1 (disjoint `services/relay`).
+Target: S1–S3 within ~3 days, S4–S5 ~2 days, S6–S7 ~1–2 days → MVP live ≈ 7 Oct (before Task 4.1 grading).
+
+## 10. Orchestration protocol (project-specific)
+- Workers are **cloud sessions** started by you at claude.ai/code on repo `Tayyab-Tahir1/rosgrader` with the
+  one-line prompt the supervisor gives ("Execute docs/briefs/S<N>-<role>.md; work on branch s<N>-<role>; open a
+  draft PR; do not merge"). Cloud sessions cannot message back → supervisor verifies by fetching the branch/PR.
+- Briefs state: allowed paths, no real data, tests first, DoD commands, module size ≤ 800 lines, no commits to
+  `main`, subagents report only to the worker.
+- S6/S7 are local sessions (need newpc, Moodle, MFA). Nothing on newpc is changed before S7 and each install/
+  service/Funnel change there is confirmed with you first.
+- Commits/merges only when you ask; the supervisor merges PRs after verification + review.
+
+## 11. Risks & mitigations
+| Risk | Mitigation |
+|---|---|
+| Microsoft login automation breaks / bot-detected / against TalTech IT policy | Relay uses real Chrome (not bundled Chromium), human-paced; fallback built in S6: manual "browser SSO + paste token link" flow. Tokens last weeks, so logins are rare. |
+| `mod_assign_*` not in the mobile-app service for TAs' role | Verify in S6 with your token; fallback: admin token for sync, grader token for identity only. |
+| Apps Script relies on `onFormSubmit` trigger (sheet-append bypasses it) | Read script in S6; if needed call its function via a time-driven trigger or submit via pre-filled form link fallback. |
+| Student code not in Moodle | Excel import is the primary source; mismatch flags vs package name. |
+| bwrap blocked by AppArmor userns restriction | Verify in S7; fallback: dedicated low-priv user + `systemd-run --user` scope with `PrivateNetwork`, or skip build check (static checks still run). |
+| Malicious/huge submissions | Safe unpack limits, sandbox, timeouts, localhost-only services. |
+| Cloud workers need data they can't have | Rich synthetic fixtures (S0/S3) mirroring real rubric rows; real-data check only in S6. |
+| Schedule slip | MVP cut line: login + sync + queue + review + static checks + sheet save; AI/publish/timeline can trail. |
+
+## 12. First action after approval
+1. `git init` in `/Volumes/PortableSSD/Projects/IAS0220_grading`, create private repo `Tayyab-Tahir1/rosgrader`
+   (`gh repo create --private`), add `.gitignore` (data/, .env*, node_modules, .venv).
+2. Write `docs/PLAN.md` (this file), `docs/PROGRESS.md`, `docs/briefs/S1-foundation.md` (+ S2, S3 briefs so
+   they can start in parallel right after S1 lands), fixture spec (rubrics of tasks 1/2/3.1 already extracted).
+3. Push, then hand you the exact cloud-session prompt for S1 and stop.
+4. Save a project memory (roles, hosting, decisions pointer).

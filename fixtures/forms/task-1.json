@@ -1,0 +1,247 @@
+{
+ "task": "task-1",
+ "formId": "1FAIpQLScZgc_oAC7Xi33abKmW5bZPrjhFv-lpQ7IrVaE1daPvwPxpJw",
+ "viewformUrl": "https://docs.google.com/forms/d/e/1FAIpQLScZgc_oAC7Xi33abKmW5bZPrjhFv-lpQ7IrVaE1daPvwPxpJw/viewform",
+ "fbPublicLoadData": [
+  null,
+  [
+   "You need to fill all the fields in the following form in order to grade other students. You need to fill this form twice: once for each student code you have been provided. \n\n\nPlease, provide you university email. ",
+   [
+    [
+     725730520,
+     "Code of the student grading (your student code)",
+     null,
+     0,
+     [
+      [
+       1773063385,
+       null,
+       1
+      ]
+     ],
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      null,
+      "Code of the student grading (your student code)"
+     ]
+    ],
+    [
+     1765224946,
+     "Code of the student to grade",
+     null,
+     0,
+     [
+      [
+       570641246,
+       null,
+       1
+      ]
+     ],
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      null,
+      "Code of the student to grade"
+     ]
+    ],
+    [
+     1306536647,
+     "Task 1. Grading",
+     "There has to be clear image of working ROS environment",
+     8,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      null,
+      "Task 1. Grading"
+     ],
+     [
+      null,
+      "<div><span><span>There has to be clear image of working ROS environment</span></span></div>"
+     ]
+    ],
+    [
+     1427774768,
+     "Criterion 1. Screenshot",
+     null,
+     2,
+     [
+      [
+       566752015,
+       [
+        [
+         "Shows terminal with package being built",
+         null,
+         null,
+         null,
+         0
+        ],
+        [
+         "Has some image",
+         null,
+         null,
+         null,
+         0
+        ]
+       ],
+       1,
+       null,
+       null,
+       null,
+       null,
+       null,
+       0
+      ]
+     ],
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      null,
+      "Criterion 1. Screenshot<br>"
+     ]
+    ],
+    [
+     1839667473,
+     "Comments to the student: Reasons for losing points or congratulations if everything is correct",
+     null,
+     1,
+     [
+      [
+       950885606,
+       null,
+       1
+      ]
+     ],
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      null,
+      "Comments to the student: Reasons for losing points or congratulations if everything is correct"
+     ]
+    ],
+    [
+     1400498444,
+     "Comments to the teachers if any (suggestions for improving the grading sheet, comments about the grading of the student...) ",
+     null,
+     1,
+     [
+      [
+       1913805141,
+       null,
+       0
+      ]
+     ],
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      null,
+      "Comments to the teachers if any (suggestions for improving the grading sheet, comments about the grading of the student...) "
+     ]
+    ]
+   ],
+   [
+    "",
+    1,
+    0,
+    1,
+    0
+   ],
+   null,
+   null,
+   null,
+   null,
+   [
+    null,
+    ""
+   ],
+   "Grading_form_task_1",
+   76,
+   [
+    1,
+    0,
+    null,
+    1,
+    null,
+    null,
+    3
+   ],
+   null,
+   null,
+   null,
+   null,
+   [
+    2
+   ],
+   [
+    [
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    1
+   ],
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   [
+    null,
+    "You need to fill all the fields in the following form in order to grade other students. You need to fill this form twice: once for each student code you have been provided. <br><br><br>Please, provide you university email. "
+   ],
+   [
+    null,
+    "Grading_form_task_1<span></span>"
+   ]
+  ],
+  "/forms",
+  "Grading_form_task_1",
+  null,
+  null,
+  null,
+  "",
+  null,
+  0,
+  0,
+  null,
+  "",
+  0,
+  "e/1FAIpQLScZgc_oAC7Xi33abKmW5bZPrjhFv-lpQ7IrVaE1daPvwPxpJw",
+  0,
+  "[]",
+  0,
+  0,
+  1
+ ],
+ "_note": "Structure of the real public Google Form. Personal data (student numbers, grader names in dropdowns) replaced with synthetic values."
+}

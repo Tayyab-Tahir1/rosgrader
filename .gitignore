@@ -1,0 +1,29 @@
+# secrets & local config
+.env
+.env.*
+!.env.example
+*.pem
+google-sa*.json
+
+# runtime data (SQLite, submission cache, real student files) — never commit
+.data/
+data/
+DATA_DIR/
+
+# deps / builds
+node_modules/
+.next/
+out/
+dist/
+coverage/
+playwright-report/
+test-results/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
