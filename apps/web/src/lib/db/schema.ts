@@ -86,7 +86,26 @@ export const invites = sqliteTable(
   (t) => [uniqueIndex("invites_token_hash_unique").on(t.tokenHash)],
 );
 
-export const CODE_SOURCES = ["moodle", "excel", "manual"] as const;
+export const COURSE_STATUSES = ["active", "archived"] as const;
+export type CourseStatus = (typeof COURSE_STATUSES)[number];
+
+export const courses = sqliteTable(
+  "courses",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    moodleCourseId: integer("moodle_course_id").notNull(),
+    name: text("name").notNull(),
+    term: text("term"),
+    status: text("status", { enum: COURSE_STATUSES }).notNull().default("active"),
+    createdBy: integer("created_by").references(() => users.id),
+    createdAt: timestamp("created_at").notNull(),
+    lastSyncedAt: timestamp("last_synced_at"),
+  },
+  (t) => [uniqueIndex("courses_moodle_course_id_unique").on(t.moodleCourseId)],
+);
+
+export const CODE_SOURCES = ["moodle", "excel", "package", "manual"] as const;
+export type CodeSource = (typeof CODE_SOURCES)[number];
 
 export const students = sqliteTable(
   "students",
@@ -94,9 +113,14 @@ export const students = sqliteTable(
     id: integer("id").primaryKey({ autoIncrement: true }),
     moodleUserId: integer("moodle_user_id"),
     fullName: text("full_name").notNull(),
+    /** Given / family name as Moodle reports them (the Excel layout has separate Eesnimi / Perekonnanimi columns). */
+    firstName: text("first_name"),
+    lastName: text("last_name"),
     email: text("email"),
     code: text("code"),
     codeSource: text("code_source", { enum: CODE_SOURCES }),
+    /** Human-readable note when two code sources disagree (or a code is already taken); null when consistent. */
+    codeConflict: text("code_conflict"),
     createdAt: timestamp("created_at").notNull(),
   },
   (t) => [
@@ -105,10 +129,31 @@ export const students = sqliteTable(
   ],
 );
 
+/** Enrolment of a student in a course (a student can be enrolled in several courses). */
+export const courseStudents = sqliteTable(
+  "course_students",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    courseId: integer("course_id")
+      .notNull()
+      .references(() => courses.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    enrolledAt: timestamp("enrolled_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("course_students_unique").on(t.courseId, t.studentId),
+    index("course_students_student_idx").on(t.studentId),
+  ],
+);
+
 export const tasks = sqliteTable(
   "tasks",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    /** Owning course; every task belongs to exactly one course (null only for pre-multi-course rows). */
+    courseId: integer("course_id").references(() => courses.id),
     slug: text("slug").notNull(),
     title: text("title").notNull(),
     moodleCmid: integer("moodle_cmid"),
@@ -120,14 +165,26 @@ export const tasks = sqliteTable(
     dueAt: timestamp("due_at"),
     cutoffAt: timestamp("cutoff_at"),
     sortOrder: integer("sort_order").notNull().default(0),
+    /** Last successful Moodle submission sync for this task (drives the 5-minute staleness rule). */
+    syncedAt: timestamp("synced_at"),
     createdAt: timestamp("created_at").notNull(),
   },
-  (t) => [uniqueIndex("tasks_slug_unique").on(t.slug)],
+  (t) => [
+    uniqueIndex("tasks_course_slug_unique").on(t.courseId, t.slug),
+    index("tasks_course_idx").on(t.courseId),
+  ],
 );
 
 export const SUBMISSION_STATUSES = ["new", "draft", "submitted", "reopened"] as const;
 
-export type SubmissionFile = { name: string; size: number; url?: string; mime?: string };
+export type SubmissionFile = {
+  name: string;
+  size: number;
+  url?: string;
+  mime?: string;
+  /** Unix seconds, as reported by Moodle; part of the version hash. */
+  timemodified?: number;
+};
 
 export const submissions = sqliteTable(
   "submissions",
@@ -205,6 +262,25 @@ export const grades = sqliteTable(
   ],
 );
 
+/** Done flag / comment carried over from the course's grading spreadsheet (source of the Excel export). */
+export const gradingMarks = sqliteTable(
+  "grading_marks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    done: integer("done", { mode: "boolean" }).notNull().default(false),
+    comments: text("comments"),
+    source: text("source", { enum: ["excel", "manual"] }).notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (t) => [uniqueIndex("grading_marks_task_student_unique").on(t.taskId, t.studentId)],
+);
+
 export const ANALYSIS_STATUSES = ["queued", "running", "done", "failed"] as const;
 
 export const analysisRuns = sqliteTable(
@@ -240,3 +316,7 @@ export const auditLog = sqliteTable(
 export type User = typeof users.$inferSelect;
 export type Invite = typeof invites.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
+export type Course = typeof courses.$inferSelect;
+export type Task = typeof tasks.$inferSelect;
+export type Student = typeof students.$inferSelect;
+export type Submission = typeof submissions.$inferSelect;
