@@ -12,23 +12,17 @@ import shlex
 import shutil
 import signal
 import subprocess
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import IO, Callable
 
 from .models import BuildResult
 
 GIB = 1024 ** 3
-SANDBOX_MARKERS = (
-    "bwrap: setting up uid map",
-    "bwrap: No permissions to creating new namespace",
-    "bwrap: Creating new namespace failed",
-    "bwrap: loopback: Failed RTM_NEWADDR",
-    "bwrap: Can't mount proc",
-    "bwrap: unshare failed",
-    "Operation not permitted",
-)
+OUTPUT_CAP = 1024 * 1024  # bytes of build output kept (the tail); the rest is discarded while streaming
 RO_BINDS = ("/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
             "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/localtime", "/etc/ssl", "/etc/ros")
 USR_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
@@ -43,6 +37,7 @@ class SandboxConfig:
     address_space: int = 4 * GIB
     nproc: int = 512
     file_size: int = 512 * 1024 * 1024
+    tmpfs_bytes: int = 1024 * 1024 * 1024
     log_lines: int = 200
 
     @property
@@ -91,7 +86,8 @@ def build_command(cfg: SandboxConfig, package_dir: Path, package_name: str) -> l
         *_root_binds(),
         "--ro-bind", str(cfg.ros_dir), str(cfg.ros_dir),
         "--ro-bind", str(package_dir), "/submission",
-        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/ws",
+        "--proc", "/proc", "--dev", "/dev",
+        "--size", str(cfg.tmpfs_bytes), "--tmpfs", "/tmp", "--size", str(cfg.tmpfs_bytes), "--tmpfs", "/ws",
         "--setenv", "HOME", "/ws", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
         "--setenv", "LANG", "C.UTF-8", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
         "--chdir", "/ws",
@@ -111,16 +107,38 @@ def rlimits(cfg: SandboxConfig) -> Callable[[], None]:
     return apply
 
 
+def _drain(stream: IO[bytes], keep: deque[bytes]) -> None:
+    """Read until EOF keeping only the last OUTPUT_CAP bytes (student code can print without limit)."""
+    kept = 0
+    for chunk in iter(lambda: stream.read(65536), b""):
+        keep.append(chunk)
+        kept += len(chunk)
+        while kept > OUTPUT_CAP and len(keep) > 1:
+            kept -= len(keep.popleft())
+
+
 def subprocess_runner(argv: list[str], timeout: float, preexec: Callable[[], None] | None) -> RunResult:
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             start_new_session=True, preexec_fn=preexec)  # noqa: PLW1509 - rlimits only
+    keep: deque[bytes] = deque()
+    reader = threading.Thread(target=_drain, args=(proc.stdout, keep), daemon=True)
+    reader.start()
+    timed_out = False
     try:
-        out, _ = proc.communicate(timeout=timeout)
-        return RunResult(proc.returncode, out.decode("utf-8", errors="replace"))
+        proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        timed_out = True
         os.killpg(proc.pid, signal.SIGKILL)
-        out, _ = proc.communicate()
-        return RunResult(-9, out.decode("utf-8", errors="replace"), timed_out=True)
+        proc.wait()
+    reader.join(timeout=5)
+    out = b"".join(keep).decode("utf-8", errors="replace")
+    return RunResult(-9 if timed_out else proc.returncode, out, timed_out=timed_out)
+
+
+def sandbox_setup_failed(result: RunResult) -> bool:
+    """bwrap itself failed before colcon started (student code cannot fake this: colcon prints first)."""
+    lines = result.output.strip().splitlines()
+    return bool(lines) and lines[0].startswith("bwrap:") and "Starting >>>" not in result.output
 
 
 def tail(text: str, lines: int) -> str:
@@ -134,10 +152,10 @@ def interpret(result: RunResult, duration: float, cfg: SandboxConfig) -> BuildRe
         return BuildResult(status="timeout", reason=f"exceeded {cfg.timeout_s:.0f} s", **common)
     if result.returncode == 0:
         return BuildResult(status="ok", **common)
-    first = result.output.strip().splitlines()[:3]
-    if any(marker in line for line in first for marker in SANDBOX_MARKERS):
-        return BuildResult(status="skipped", reason="sandbox unavailable (user namespaces restricted?): "
-                                                    + " ".join(first)[:200], **common)
+    if sandbox_setup_failed(result):
+        first = result.output.strip().splitlines()[0]
+        return BuildResult(status="skipped", reason=f"sandbox unavailable (user namespaces restricted?): {first[:200]}",
+                           **common)
     return BuildResult(status="failed", reason=f"colcon exited with {result.returncode}", **common)
 
 

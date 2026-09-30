@@ -7,6 +7,7 @@ import operator
 from dataclasses import dataclass, field
 from typing import Any
 
+MAX_MAGNITUDE = 1e12  # constants beyond this are never timer periods/topics; stops 9**64**64 chains
 LOG_METHODS = {"info", "warn", "warning", "error", "debug", "fatal"}
 _BINOPS = {
     ast.Add: operator.add,
@@ -105,9 +106,12 @@ def safe_eval(node: ast.AST, env: dict[str, Any]) -> Any:
             if isinstance(node.op, ast.Pow) and abs(right) > 64:
                 raise ValueError("exponent too large")
             try:
-                return _BINOPS[type(node.op)](left, right)
-            except ZeroDivisionError as exc:
-                raise ValueError("division by zero") from exc
+                value = _BINOPS[type(node.op)](left, right)
+            except (ZeroDivisionError, OverflowError) as exc:
+                raise ValueError(f"not evaluable: {exc}") from exc
+            if isinstance(value, complex) or abs(value) > MAX_MAGNITUDE:
+                raise ValueError("value out of range")
+            return value
     raise ValueError(f"not a constant: {ast.dump(node)[:60]}")
 
 

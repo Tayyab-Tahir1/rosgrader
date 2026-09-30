@@ -13,6 +13,7 @@ import shutil
 import stat
 import tarfile
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Iterator
@@ -179,7 +180,11 @@ def _extract_tar(archive: Path, dest: Path, budget: _Budget, ignored: set[str]) 
     except (tarfile.TarError, OSError) as exc:
         raise UnpackError(f"not a valid tar archive: {exc}") from exc
     with tf:
-        members = tf.getmembers()
+        members: list[tarfile.TarInfo] = []
+        for member in tf:  # lazy: stop at the file limit before a million-entry index is built
+            members.append(member)
+            if len(members) > budget.limits.max_files:
+                raise UnpackError(f"too many files (> {budget.limits.max_files})")
         declared = sum(m.size for m in members if m.isfile())
         _check_ratio(archive.name, declared, archive.stat().st_size, budget.limits)
         for member in members:
@@ -230,6 +235,8 @@ def _scan_directory(root: Path, limits: Limits) -> tuple[list[str], set[str], li
         for dname in sorted(dirnames):
             if dname in IGNORED_DIRS:
                 ignored.add((rel_dir / dname).as_posix() + "/")
+            elif (Path(dirpath) / dname).is_symlink():
+                flags.append(f"skipped symlinked directory: {(rel_dir / dname).as_posix()}")
         dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS)
         for fname in sorted(filenames):
             rel_str = (rel_dir / fname).as_posix()
@@ -246,30 +253,39 @@ def _scan_directory(root: Path, limits: Limits) -> tuple[list[str], set[str], li
     return sorted(files), ignored, flags
 
 
-def _extract(archive: Path, dest: Path, limits: Limits, ignored: set[str]) -> None:
+CORRUPT_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError,
+                  tarfile.TarError, ValueError)
+
+
+def _extract(archive: Path, dest: Path, budget: _Budget, ignored: set[str]) -> None:
+    """Extract one archive; corrupt/encrypted/inconsistent archives become an UnpackError."""
     kind = archive_kind(archive)
-    budget = _Budget(limits)
-    if kind == "zip":
-        _extract_zip(archive, dest, budget, ignored)
-    elif kind == "tar":
-        _extract_tar(archive, dest, budget, ignored)
-    else:
+    if kind is None:
         raise UnpackError(f"unsupported submission format: {archive.name}")
+    if archive.stat().st_size > budget.limits.max_total_bytes:
+        raise UnpackError(f"archive too large (> {budget.limits.max_total_bytes // MB} MB)")
+    try:
+        if kind == "zip":
+            _extract_zip(archive, dest, budget, ignored)
+        else:
+            _extract_tar(archive, dest, budget, ignored)
+    except UnpackError:
+        raise
+    except CORRUPT_ERRORS as exc:
+        raise UnpackError(f"corrupt archive: {type(exc).__name__}: {str(exc)[:120]}") from exc
 
 
-def _maybe_nested(dest: Path, limits: Limits, ignored: set[str], flags: list[str]) -> None:
-    """If the archive held exactly one inner archive (and nothing else), unpack it once."""
+def _maybe_nested(dest: Path, budget: _Budget, ignored: set[str], flags: list[str]) -> None:
+    """If the archive held exactly one inner archive (and nothing else), unpack it once (same budget)."""
     entries = list(_walk_dir(dest))
     if len(entries) != 1 or archive_kind(Path(entries[0])) is None:
         return
-    inner = dest / entries[0]
-    staging = dest.parent / (dest.name + ".inner")
-    staging.mkdir()
-    _extract(inner, staging, limits, ignored)
+    inner = dest.parent / f"{dest.name}.inner-{Path(entries[0]).name}"
+    shutil.move(str(dest / entries[0]), str(inner))
+    shutil.rmtree(dest)
+    dest.mkdir()
+    _extract(inner, dest, budget, ignored)
     inner.unlink()
-    for child in staging.iterdir():
-        shutil.move(str(child), str(dest / child.name))
-    staging.rmdir()
     flags.append(f"nested archive unpacked: {entries[0]}")
 
 
@@ -286,8 +302,9 @@ def unpack(source: Path, workdir: Path, limits: Limits | None = None) -> Unpacke
     else:
         root = workdir / "src"
         root.mkdir(parents=True, exist_ok=True)
-        _extract(source, root, limits, ignored)
-        _maybe_nested(root, limits, ignored, flags)
+        budget = _Budget(limits)
+        _extract(source, root, budget, ignored)
+        _maybe_nested(root, budget, ignored, flags)
     files, more_ignored, dir_flags = _scan_directory(root, limits)
     ignored |= more_ignored
     result = Unpacked(

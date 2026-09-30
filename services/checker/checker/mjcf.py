@@ -13,8 +13,11 @@ from dataclasses import dataclass, field
 
 import defusedxml.ElementTree as SafeET
 
+from .xmltext import strip_xml_comments
+
 Vec = tuple[float, float, float]
 Quat = tuple[float, float, float, float]
+MAX_DEPTH = 64
 IDENTITY: Quat = (1.0, 0.0, 0.0, 0.0)
 GEOM_DEFAULTS = {"type": "sphere", "contype": "1", "conaffinity": "1", "group": "0"}
 JOINT_DEFAULTS = {"type": "hinge", "axis": "0 0 1"}
@@ -90,7 +93,7 @@ class Model:
     def parent_chain(self, name: str) -> list[str]:
         chain = []
         cur = self.bodies.get(name)
-        while cur is not None and cur.parent is not None:
+        while cur is not None and cur.parent is not None and cur.parent not in chain:
             chain.append(cur.parent)
             cur = self.bodies.get(cur.parent)
         return chain
@@ -156,9 +159,15 @@ def _floats(text: str | None) -> list[float]:
     if not text:
         return []
     try:
-        return [float(t) for t in text.split()]
+        values = [float(t) for t in text.split()[:12]]
     except ValueError:
         return []
+    return values if all(math.isfinite(v) and abs(v) < 1e9 for v in values) else []
+
+
+def _num(text: str | None, default: float) -> float:
+    vals = _floats(text)
+    return vals[0] if vals else default
 
 
 def _vec(text: str | None, default: Vec = (0.0, 0.0, 0.0)) -> Vec:
@@ -269,9 +278,10 @@ class _Parser:
             pos = ((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2)
             quat = quat_between((0.0, 0.0, 1.0), axis)
             size = [size[0] if size else 0.0, math.sqrt(sum(c * c for c in axis)) / 2]
-        return Geom(a.get("name"), a.get("type", "sphere"), size, pos, quat, int(float(a.get("contype", 1))),
-                    int(float(a.get("conaffinity", 1))), int(float(a.get("group", 0))),
-                    float(a["mass"]) if "mass" in a else None, a.get("rgba"), self.line(el), fromto)
+        mass = _floats(a.get("mass"))
+        return Geom(a.get("name"), a.get("type", "sphere"), size, pos, quat, int(_num(a.get("contype"), 1)),
+                    int(_num(a.get("conaffinity"), 1)), int(_num(a.get("group"), 0)),
+                    mass[0] if mass else None, a.get("rgba"), self.line(el), fromto)
 
     def joint(self, el: ET.Element, cls: str | None) -> Joint:
         if el.tag == "freejoint":
@@ -290,11 +300,16 @@ class _Parser:
                         _floats(a.get("fullinertia")) or None, _vec(a.get("pos")), orientation(a, self.comp),
                         self.line(el))
 
-    def body(self, el: ET.Element, parent: str | None, cls: str | None) -> None:
+    def body(self, el: ET.Element, parent: str | None, cls: str | None, depth: int = 0) -> None:
+        if depth > MAX_DEPTH:
+            self.warnings.append(f"bodies nested deeper than {MAX_DEPTH} levels ignored")
+            return
         name = el.get("name")
-        if not name:
+        if not name or name in self.bodies:
             self._anon += 1
-            name = f"<unnamed body {self._anon}>"
+            if name:
+                self.warnings.append(f"duplicate body name {name!r} at line {self.line(el)}")
+            name = f"<{'duplicate ' + name if name else 'unnamed body'} {self._anon}>"
         cls = el.get("childclass") or cls
         body = Body(name, parent, _vec(el.get("pos")), orientation(el.attrib, self.comp), self.line(el))
         self.bodies[name] = body
@@ -309,19 +324,24 @@ class _Parser:
             elif child.tag == "inertial":
                 body.inertial = self.inertial(child)
             elif child.tag == "body":
-                self.body(child, name, cls)
+                self.body(child, name, cls, depth + 1)
             elif child.tag in ("frame", "include"):
                 self.warnings.append(f"<{child.tag}> at line {self.line(child)} is not supported")
 
 
 def _annotate_lines(text: str, root: ET.Element) -> dict[int, int]:
-    """ElementTree has no line numbers; approximate by locating each start tag in document order."""
+    """ElementTree has no line numbers; approximate by locating each start tag in document order.
+
+    Comments are blanked first (newlines kept) and newlines are counted incrementally: linear time.
+    """
+    text = strip_xml_comments(text, keep_newlines=True)
     lines: dict[int, int] = {}
-    pos = 0
+    pos, line = 0, 1
     for el in root.iter():
         idx = text.find(f"<{el.tag}", pos)
         if idx >= 0:
-            lines[id(el)] = text.count("\n", 0, idx) + 1
+            line += text.count("\n", pos, idx)
+            lines[id(el)] = line
             pos = idx + 1
     return lines
 
@@ -335,12 +355,15 @@ def parse_mjcf(path: str, text: str) -> Model | None:
     if root.tag != "mujoco":
         return None
     parser = _Parser(path, root, _annotate_lines(text, root))
-    for world in root.findall("worldbody"):
-        for el in world:
-            if el.tag == "body":
-                parser.body(el, None, None)
-            elif el.tag in ("frame", "include"):
-                parser.warnings.append(f"<{el.tag}> in worldbody is not supported")
+    try:
+        for world in root.findall("worldbody"):
+            for el in world:
+                if el.tag == "body":
+                    parser.body(el, None, None)
+                elif el.tag in ("frame", "include"):
+                    parser.warnings.append(f"<{el.tag}> in worldbody is not supported")
+    except (ValueError, OverflowError, RecursionError):
+        return None
     for inc in root.iter("include"):
         parser.warnings.append(f"<include file={inc.get('file')!r}> not followed")
     return Model(path, root.get("model"), parser.bodies, parser.order, text.count("\n") + 1,

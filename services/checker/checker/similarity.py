@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 
 from .models import SimilarityMatch
 from .unpack import open_text
+from .xmltext import strip_xml_comments
 
 SOURCE_SUFFIXES = (".py", ".xml", ".launch", ".yaml", ".yml", ".urdf", ".xacro", ".sdf")
 BOILERPLATE = {"package.xml", "setup.py", "setup.cfg", "test_copyright.py", "test_flake8.py", "test_pep257.py"}
@@ -75,7 +76,7 @@ def python_tokens(text: str) -> list[str]:
 
 
 def text_tokens(text: str) -> list[str]:
-    text = re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL)
+    text = strip_xml_comments(text)
     text = re.sub(r"(?m)#.*$", " ", text)
     return re.findall(r"[A-Za-z_][A-Za-z0-9_]*|-?\d+(?:\.\d+)?|\S", text.lower())
 

@@ -77,7 +77,9 @@ def pose_in(model: Model, body: str, ancestor: str | None) -> tuple[Vec, Quat]:
     pos: Vec = (0.0, 0.0, 0.0)
     quat: Quat = IDENTITY
     cur: Body | None = model.bodies.get(body)
-    while cur is not None and cur.name != ancestor:
+    seen: set[str] = set()
+    while cur is not None and cur.name != ancestor and cur.name not in seen:
+        seen.add(str(cur.name))
         rotated = qrot(cur.quat, pos)
         pos = (cur.pos[0] + rotated[0], cur.pos[1] + rotated[1], cur.pos[2] + rotated[2])
         quat = qmul(cur.quat, quat)
@@ -322,6 +324,8 @@ def inertial_defined(rel: str, model: Model, params: dict[str, Any]) -> Outcome:
 def _mass_verdict(body: Body, label: str, params: dict[str, Any]) -> tuple[bool | None, str]:
     inertial = body.inertial
     mass = inertial.mass if inertial else None
+    if mass is None and any(g.mass is not None for g in body.geoms):
+        mass = sum(g.mass or 0.0 for g in body.geoms)
     if mass is None:
         return False, f"{label}: no mass"
     expected = (params.get("expected_masses") or {}).get(label)

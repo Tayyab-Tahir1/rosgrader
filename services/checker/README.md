@@ -132,7 +132,9 @@ create. Relative topic names (`'velocity'`) count as `/velocity` (they resolve t
 
 - The analysed MJCF is the `<mujoco>` XML with the most bodies (`package.xml` excluded). `<default>` classes,
   `childclass`, `<compiler angle/eulerseq>`, `quat`/`euler`/`axisangle`/`zaxis`/`xyaxes` and `fromto` are
-  supported; `<include>` and `<frame>` are reported as warnings, meshes cannot be measured.
+  supported; `<include>` and `<frame>` are reported as warnings, meshes cannot be measured. Duplicate body names are renamed
+  (`<duplicate name N>`) with a warning, nesting deeper than 64 bodies is cut, and non-numeric / non-finite
+  attribute values count as missing.
 - Link names accept `name|alternative|*glob*` (e.g. `head|*head*`).
 - **Visual geom**: group 0–2 (rendered by default). **Collision geom**: `contype | conaffinity != 0` after
   defaults (MuJoCo's default is 1/1, so a geom collides unless both are set to 0).
@@ -148,8 +150,10 @@ create. Relative topic names (`'velocity'`) count as `/velocity` (they resolve t
 
 `.zip`, `.tar`, `.tar.gz`/`.tgz` or a directory (analysed in place). One nested archive level is unpacked when
 the archive contains nothing else. The whole archive is **rejected** on: absolute paths, `..` traversal,
-symlinks, hardlinks, device/FIFO members, > 5 000 entries, > 200 MB uncompressed, a file > 50 MB, or a member
-(≥ 1 MB) compressed more than 100:1. Sizes are enforced while streaming, not trusted from headers.
+symlinks, hardlinks, device/FIFO members, > 5 000 entries (tar members are counted lazily), an archive file
+> 200 MB, > 200 MB uncompressed, a file > 50 MB, or a member (≥ 1 MB) compressed more than 100:1, and on any
+corrupt/encrypted/inconsistent archive. Sizes are enforced while streaming, not trusted from headers; a nested
+archive shares the outer archive's budget. Symlinks in directory input are skipped and flagged.
 `__MACOSX/`, `.DS_Store`, `build/`, `install/`, `log/` are skipped but reported (they feed "only desired files").
 Package roots = dirs with `package.xml`; the student code comes from `ias0220_(\d{6})` in the package name,
 folder or archive name.
@@ -157,11 +161,13 @@ folder or archive name.
 ## Sandbox build (`checker/sandbox.py`)
 
 `bwrap --unshare-all --die-with-parent --new-session --clearenv`, read-only `/usr` (+ `/bin`, `/lib*` links),
-a small `/etc` subset and `/opt/ros/jazzy`; the package is bound read-only at `/submission` and copied into a
+a small `/etc` subset and `/opt/ros/jazzy`; `/tmp` and `/ws` are tmpfs capped at 1 GiB (`--size`); the package is bound read-only at `/submission` and copied into a
 tmpfs `/ws/src/<pkg>` before `source setup.bash && colcon build`. Limits via `setrlimit` in the child: CPU 300 s,
 address space 4 GiB, nproc 512, file size 512 MB, no core dumps; wall timeout 120 s (process group killed).
-The last 200 log lines are returned. Missing `bwrap` / ROS, or a user-namespace restriction (AppArmor on
-Ubuntu 24.04), gives `status: "skipped"` with a reason — never an exception.
+Output is streamed and only the last 1 MB is kept; the last 200 lines are returned. Missing `bwrap` / ROS, or
+bwrap failing before colcon starts (first line `bwrap: …`, e.g. the AppArmor user-namespace restriction on
+Ubuntu 24.04), gives `status: "skipped"` with a reason — never an exception. Output after colcon's first
+`Starting >>>` line can't turn a failed build into `skipped`.
 
 ## Similarity (`checker/similarity.py`)
 

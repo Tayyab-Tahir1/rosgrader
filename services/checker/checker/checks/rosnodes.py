@@ -180,11 +180,13 @@ def _resolved_call(facts: ModuleFacts, name: str) -> str:
     return f"{base}.{rest}" if rest else base
 
 
-def _list_values(facts: ModuleFacts, node: ast.AST) -> list[Any] | None:
+def _list_values(facts: ModuleFacts, node: ast.AST, depth: int = 0) -> list[Any] | None:
     if isinstance(node, ast.Name) and facts.tree is not None:
+        if depth > 5:
+            return None
         for assign in ast.walk(facts.tree):
             if isinstance(assign, ast.Assign) and any(dotted(t) == node.id for t in assign.targets):
-                return _list_values(facts, assign.value)
+                return _list_values(facts, assign.value, depth + 1)
         return None
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         try:
