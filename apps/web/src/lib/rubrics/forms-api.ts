@@ -124,11 +124,15 @@ export function formImages(form: FormsApiForm): FormImage[] {
   });
 }
 
-/** Image download URLs must be Google-hosted https — never fetch an arbitrary host from API data. */
+/**
+ * Image download URLs must be Google's user-content CDN over https — the only host the Forms API hands out
+ * for `Image.contentUri` (`lh*.googleusercontent.com`, `lh7-rt.googleusercontent.com`). Other Google
+ * properties (sites, script, docs, redirectors) are refused: they can serve user-controlled content.
+ */
 export function isGoogleContentUrl(uri: string): boolean {
   try {
     const url = new URL(uri);
-    return url.protocol === "https:" && (url.hostname.endsWith(".googleusercontent.com") || url.hostname.endsWith(".google.com"));
+    return url.protocol === "https:" && url.hostname.endsWith(".googleusercontent.com") && url.port === "";
   } catch {
     return false;
   }

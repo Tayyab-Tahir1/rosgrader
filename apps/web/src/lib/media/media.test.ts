@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -262,6 +262,24 @@ describe("storage and serving", () => {
       const headers = Object.fromEntries(req.headers);
       const oversized = new Request("http://localhost/api/media", { method: "POST", headers, body: big, duplex: "half" } as RequestInit);
       expect((await uploadMedia(oversized, ctx(admin))).status).toBe(413);
+    });
+
+    it("fix 6 — caps unfinished uploads per user at 3 and purges parts older than an hour on every call", async () => {
+      const bytes = padTo(webm(), CHUNK_BYTES + 10);
+      const first = (id: string) => upload(admin, bytes, { uploadId: id.repeat(20) })[0];
+      for (const id of ["a", "b", "c"]) expect((await uploadMedia(first(id), ctx(admin))).status).toBe(202);
+      const fourth = await uploadMedia(first("d"), ctx(admin));
+      expect(fourth.status).toBe(429);
+      // Another admin is not affected by this admin's unfinished uploads.
+      const other = insertUser(db, "admin");
+      expect((await uploadMedia(upload(other, bytes, { uploadId: "e".repeat(20) })[0], ctx(other))).status).toBe(202);
+      // Age the three parts past an hour: any upload call (even a later chunk of another upload) purges them.
+      const stage = path.join(dir, ".uploads");
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      for (const f of readdirSync(stage)) if (f.startsWith(`${admin.id}-`)) utimesSync(path.join(stage, f), old, old);
+      expect((await uploadMedia(upload(other, bytes, { uploadId: "e".repeat(20) })[1], ctx(other))).status).toBe(201);
+      expect(readdirSync(stage)).toEqual([]);
+      expect((await uploadMedia(first("d"), ctx(admin))).status).toBe(202);
     });
 
     it("aborts on an out-of-order chunk", async () => {

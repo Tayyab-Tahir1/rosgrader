@@ -14,7 +14,7 @@ export const MEDIA_ID_RE = /^[a-f0-9]{64}$/;
 
 export class MediaRejectedError extends Error {
   constructor(
-    readonly reason: RejectReason | "bad_upload",
+    readonly reason: RejectReason | "bad_upload" | "too_many_uploads",
     message: string,
   ) {
     super(message);
@@ -107,6 +107,8 @@ export function saveMedia(
 export const CHUNK_BYTES = 4 * 1024 * 1024;
 const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const STALE_MS = 60 * 60 * 1000;
+/** Unfinished uploads one user may have at a time (each can hold up to 50 MB of parts). */
+export const MAX_ACTIVE_UPLOADS = 3;
 
 export interface ChunkMeta {
   uploadId: string;
@@ -147,9 +149,14 @@ export function stageChunk(dir: string, userId: number, meta: ChunkMeta, chunk: 
   const stage = path.join(/*turbopackIgnore: true*/ dir, ".uploads");
   mkdirSync(stage, { recursive: true, mode: 0o750 });
   const part = path.join(/*turbopackIgnore: true*/ stage, `${userId}-${meta.uploadId}.part`);
+  // Every upload call purges parts abandoned for more than an hour, whoever left them.
+  sweepStale(stage, now);
   if (meta.index === 0) {
-    sweepStale(stage, now);
     rmSync(part, { force: true });
+    const mine = readdirSync(stage).filter((f) => f.startsWith(`${userId}-`) && f.endsWith(".part"));
+    if (mine.length >= MAX_ACTIVE_UPLOADS) {
+      throw new MediaRejectedError("too_many_uploads", `At most ${MAX_ACTIVE_UPLOADS} uploads at a time — wait for one to finish.`);
+    }
   }
   const have = existsSync(part) ? statSync(part).size : 0;
   const expectedSize = meta.index === meta.count - 1 ? meta.total - meta.index * CHUNK_BYTES : CHUNK_BYTES;

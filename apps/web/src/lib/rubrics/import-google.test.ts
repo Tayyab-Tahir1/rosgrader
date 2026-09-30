@@ -293,6 +293,13 @@ describe("forms-api helpers", () => {
     expect(() => editFormId("https://evil.example/forms/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit")).toThrow(FormsApiError);
   });
 
+  it("fix 7 — only googleusercontent.com hosts, never other Google properties", () => {
+    for (const bad of ["https://sites.google.com/x.png", "https://script.google.com/macros/s/x/exec", "https://docs.google.com/x", "https://www.google.com/url?q=http://evil"]) {
+      expect(isGoogleContentUrl(bad), bad).toBe(false);
+    }
+    expect(isGoogleContentUrl("https://lh3.googleusercontent.com/x")).toBe(true);
+  });
+
   it("only trusts Google-hosted https content URLs", () => {
     expect(isGoogleContentUrl("https://lh7-rt.googleusercontent.com/formsz/abc")).toBe(true);
     expect(isGoogleContentUrl("http://lh7-rt.googleusercontent.com/formsz/abc")).toBe(false);

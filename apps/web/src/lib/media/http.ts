@@ -137,6 +137,7 @@ const STATUS_BY_REASON: Record<string, number> = {
   too_long: 413,
   empty: 400,
   bad_upload: 400,
+  too_many_uploads: 429,
 };
 
 /**
