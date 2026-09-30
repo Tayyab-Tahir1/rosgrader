@@ -38,6 +38,19 @@ export/audit screens — all backed by the DB and the S2/S3 modules, tested end-
    **rotation dialog** when the grader graded this student before (confirm → `overrideConfirmed`); Save → DB
    grade + S2 `appendRow` to the responses sheet (idempotent: re-save updates DB and appends a correction row
    only after confirmation — describe behaviour in PR) → next student.
+2b. **Similarity (possible copying) made prominent** (user request 2026-09-30):
+   - Queue: a "Similar to …" warning chip on any analysed student whose top similarity ≥ 0.5 (red ≥ 0.8).
+   - Review: a Similarity panel listing matched students (name + code + score + shared files) with a
+     **side-by-side diff** of each shared file (theirs vs this student's), highlights on matching regions.
+   - Admin: `/admin/similarity` per task — all pairs ≥ threshold, sortable, with who graded each side; threshold
+     configurable per task (default 0.5 flag / 0.8 strong).
+   - Wording is neutral ("high similarity — review"), never "plagiarism"; the checker never changes a grade for it.
+2c. **Editing auto answers before saving** (user request 2026-09-30): every auto answer is only a suggestion —
+   any option can be changed with one click (keyboard too); a changed row shows **"edited · auto said X"** with an
+   undo-to-auto control; an "Accept all auto" button exists but still requires Save; Save shows a summary
+   ("27 auto kept · 3 edited · 2 answered manually"). Store both the auto answer and the final answer per row in
+   the grade record (analysis run id + overrides), so admins can later measure checker accuracy
+   (`/admin/overview` → per-task "auto agreement %").
 3. **Allocation** `src/lib/allocation/` (pure, tested) + `/admin/tasks/[task]/allocation`: auto-assign
    (balance + minimise repeat pairs using prior grades/allocations), manual reassign with rotation warning,
    "unassigned" pool.
