@@ -23,6 +23,7 @@ import {
   saveDraft,
   saveImportedRubric,
 } from "@/lib/rubrics/repo";
+import { applyRescore, previewRescore, type RescorePreview, type RescorePreviewRow } from "@/lib/rubrics/rescore";
 import { RubricInvalidError, RubricLockedError } from "@/lib/rubrics/versioning";
 
 function toId(value: unknown): number {
@@ -223,6 +224,36 @@ export async function retryImagesAction(_prev: RetryState, formData: FormData): 
     return { done: { attached, missing: out.missingImages.length, warnings: out.warnings } };
   } catch (error) {
     if (error instanceof Error && error.name === "FormsApiError") return { error: error.message };
+    const message = refusal(error);
+    if (message) return { error: message };
+    throw error;
+  }
+}
+
+export type RescoreRowView = Omit<RescorePreviewRow, "answers"> & { answers?: undefined };
+export type RescorePreviewState = { error: string } | { preview: Omit<RescorePreview, "rows"> & { rows: RescoreRowView[] } };
+
+/** "Re-score existing grades with version n" — preview only, nothing written. */
+export async function previewRescoreAction(versionId: number, taskId: number): Promise<RescorePreviewState> {
+  const admin = await requireAdmin();
+  try {
+    const preview = previewRescore(getDb(), actorOf(admin), { versionId: toId(versionId), taskId: toId(taskId) });
+    // Answers stay on the server; the dialog only needs names and scores.
+    return { preview: { ...preview, rows: preview.rows.map((row) => ({ ...row, answers: undefined })) } };
+  } catch (error) {
+    const message = refusal(error);
+    if (message) return { error: message };
+    throw error;
+  }
+}
+
+export async function applyRescoreAction(versionId: number, taskId: number): Promise<{ error: string } | { applied: number; changed: number; skipped: number }> {
+  const admin = await requireAdmin();
+  try {
+    const result = applyRescore(getDb(), actorOf(admin), { versionId: toId(versionId), taskId: toId(taskId) });
+    revalidatePath("/admin/rubrics");
+    return result;
+  } catch (error) {
     const message = refusal(error);
     if (message) return { error: message };
     throw error;

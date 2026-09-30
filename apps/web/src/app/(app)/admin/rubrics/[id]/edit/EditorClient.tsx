@@ -15,6 +15,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { uploadMedia } from "@/lib/media/upload-client";
 import type { Rubric, RubricStatus } from "@/lib/rubrics/model";
 import type { RetryState } from "../../actions";
+import { type RescoreActions, RescoreDialog } from "./RescoreDialog";
 
 export interface EditorActions {
   save: (versionId: number, content: Rubric) => Promise<SaveResult>;
@@ -24,6 +25,7 @@ export interface EditorActions {
   duplicate: (fd: FormData) => Promise<void>;
   deleteDraft: (fd: FormData) => Promise<void>;
   retryImages: (prev: RetryState, fd: FormData) => Promise<RetryState>;
+  rescore: RescoreActions;
 }
 
 export interface EditorClientProps {
@@ -37,6 +39,8 @@ export interface EditorClientProps {
   openDraftId: number | null;
   tasks: { id: number; title: string; courseName: string | null }[];
   assignedTask: string | null;
+  /** Tasks graded with this version (the ones whose older grades can be re-scored). */
+  assignedTasks: { id: number; title: string }[];
   missingImages: number;
   notice: string | null;
   actions: EditorActions;
@@ -168,6 +172,7 @@ export function EditorClient(props: EditorClientProps) {
           </DialogContent>
         </Dialog>
       )}
+      {!editable && props.assignedTasks.length > 0 && <RescoreDialog versionId={versionId} version={current?.version ?? 0} tasks={props.assignedTasks} actions={actions.rescore} />}
       {editable && content.source === "google_form" && props.missingImages > 0 && (
         <Dialog>
           <DialogTrigger asChild>

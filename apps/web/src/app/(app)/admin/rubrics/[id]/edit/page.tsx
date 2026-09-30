@@ -6,10 +6,12 @@ import { getDb } from "@/lib/db/db";
 import { missingImagesOf } from "@/lib/rubrics/import-google";
 import { getRubricDetail, getVersion, listTaskBriefs, tasksGradedWith } from "@/lib/rubrics/repo";
 import {
+  applyRescoreAction,
   assignAction,
   deleteDraftAction,
   duplicateAction,
   newVersionAction,
+  previewRescoreAction,
   publishAction,
   retryImagesAction,
   saveDraftAction,
@@ -48,6 +50,7 @@ export default async function EditRubricPage({ params, searchParams }: PageProps
       openDraftId={openDraft && openDraft.id !== version.id ? openDraft.id : null}
       tasks={listTaskBriefs(db, actor)}
       assignedTask={graded.map((t) => t.title).join(", ") || null}
+      assignedTasks={graded}
       missingImages={missingImagesOf(content).length}
       notice={typeof query.notice === "string" ? query.notice : null}
       actions={{
@@ -58,6 +61,7 @@ export default async function EditRubricPage({ params, searchParams }: PageProps
         duplicate: duplicateAction,
         deleteDraft: deleteDraftAction,
         retryImages: retryImagesAction,
+        rescore: { preview: previewRescoreAction, apply: applyRescoreAction },
       }}
     />
   );
