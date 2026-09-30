@@ -269,7 +269,7 @@ def analyse_source(path: str, text: str) -> ModuleFacts:
     lines = text.splitlines()
     try:
         tree = ast.parse(text, filename=path)
-    except (SyntaxError, ValueError) as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:  # hostile nesting
         return ModuleFacts(path, lines, None, error=f"syntax error: {exc}")
     facts = ModuleFacts(path, lines, tree)
     for _ in range(2):  # two passes resolve simple chains (A = 2; B = 1 / A)

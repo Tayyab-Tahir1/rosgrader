@@ -111,7 +111,7 @@ def entry_points(sub: Submission, params: dict[str, Any]) -> Outcome:
             continue
         try:
             points = parser(sub.text(rel))
-        except (SyntaxError, ValueError, configparser.Error):
+        except (SyntaxError, ValueError, RecursionError, MemoryError, configparser.Error):
             continue
         found += points
         evidence += [ev(rel, _line_of(sub.text(rel), p), p) for p in points]

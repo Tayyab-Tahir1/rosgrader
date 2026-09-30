@@ -39,7 +39,7 @@ class Fingerprinted:
 def _defined_names(text: str) -> set[str]:
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return set()
     names: set[str] = set()
     for node in ast.walk(tree):

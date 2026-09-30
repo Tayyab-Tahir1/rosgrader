@@ -55,3 +55,8 @@ def test_unrelated_peers_below_threshold(tmp_path: Path) -> None:
     subject = fp(fixture("task-3.1", "good"), tmp_path / "s", "submission")
     peer_fps, templates = peers(tmp_path)
     assert compare(subject, peer_fps, templates) == []
+
+
+def test_pathological_python_does_not_crash() -> None:
+    tokens = python_tokens("x = " + "-" * 200000 + "1\n")
+    assert tokens  # falls back to text tokens instead of raising

@@ -76,3 +76,8 @@ def test_normalise_msg_type() -> None:
     assert normalise_msg_type("geometry_msgs.msg.Vector3") == "geometry_msgs/Vector3"
     assert normalise_msg_type("geometry_msgs/msg/Pose") == "geometry_msgs/Pose"
     assert normalise_msg_type("Vector3") == "Vector3"
+
+
+def test_pathological_nesting_is_reported_not_raised() -> None:
+    facts = analyse_source("deep.py", "x = " + "-" * 200000 + "1\n")
+    assert facts.tree is None and facts.error
