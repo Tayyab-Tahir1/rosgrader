@@ -213,11 +213,10 @@ describe("buildResponseRow", () => {
     expect(built.row.at(-1)).toBe("");
   });
 
-  it("fills only the first of duplicated headers and says so", () => {
-    const dup = [...header, header[2]];
-    const built = buildResponseRow(dup, input(), map2);
-    expect(built.duplicateHeaders).toEqual([normKey(header[2])]);
-    expect(built.row.at(-1)).toBe("");
+  it("refuses a duplicated header for any key it writes (see fix 4) but reports unrelated duplicates", () => {
+    expect(() => buildResponseRow([...header, header[2]], input(), map2)).toThrow(/duplicate columns/);
+    const built = buildResponseRow([...header, "Manual", "Manual"], input(), map2);
+    expect(built.duplicateHeaders).toEqual(["Manual"]);
   });
 
   it("works for a form without an email column (Task 3.2 style)", () => {

@@ -73,13 +73,26 @@ export function formatTimestamp(date: Date, timeZone = "Europe/Tallinn"): string
   return `${parts.day}/${parts.month}/${parts.year} ${pad(Number(parts.hour))}:${parts.minute}:${parts.second}`;
 }
 
+const COERCED = [
+  /^0\d+$/, // leading zeros would be dropped
+  /^[+-]?\d+(?:[.,]\d+)?e[+-]?\d+$/i, // 1e3 → 1000
+  /^\d{1,4}[/-]\d{1,4}$/, // 1/2, 3-4 → dates
+  /^\d{1,4}[/.-]\d{1,4}[/.-]\d{1,4}$/, // 12/05/2026, 3.4.2026 → dates
+  /^\d{1,2}:\d{2}(?::\d{2})?$/, // 12:30 → time
+  /^[\d.,]+%$/, // 50% → 0.5
+  /^(?:true|false)$/i, // → boolean
+];
+
 /**
- * Cell text for `valueInputOption=USER_ENTERED`: neutralise formula injection (`= + - @`) and keep
- * leading-zero codes as text.
+ * Cell text for `valueInputOption=USER_ENTERED`, where Sheets parses what it is given. A leading `'` keeps the
+ * value literal text: it neutralises formula injection (`= + - @`, also after leading whitespace / a newline)
+ * and stops lossy coercion (dates, ranges, exponents, times, percentages, booleans, leading zeros). Plain
+ * words and plain integers/decimals (option strings, 6-digit codes) pass through unchanged. The timestamp
+ * column deliberately bypasses this so it stays a real date.
  */
 export function safeCell(value: string): string {
-  if (/^[=+\-@\t\r]/.test(value)) return `'${value}`;
-  if (/^0\d+$/.test(value)) return `'${value}`;
+  if (/^\s*[=+\-@]/.test(value)) return `'${value}`;
+  if (COERCED.some((re) => re.test(value))) return `'${value}`;
   return value;
 }
 
@@ -87,7 +100,7 @@ export interface BuiltRow {
   row: string[];
   /** Header columns nothing was written to and that are not a rubric key (e.g. added by hand to the sheet). */
   extraColumns: string[];
-  /** Header texts that occur more than once; only the first occurrence is filled. */
+  /** Header texts that occur more than once. Only ones the grade or rubric never touches can appear here. */
   duplicateHeaders: string[];
   emailColumn: boolean;
 }
@@ -143,6 +156,14 @@ export function buildResponseRow(
     filled.add(emailIndex);
   }
 
+  if (input.commentStudent && input.commentTeachers && map.commentStudent && map.commentTeachers &&
+    normKey(map.commentStudent) === normKey(map.commentTeachers)) {
+    throw new SheetMappingError(
+      `Student and teacher comments resolve to the same column "${normKey(map.commentStudent)}"; the form has two items with that title`,
+      [map.commentStudent],
+    );
+  }
+
   put(map.graderCode, input.graderCode);
   put(map.studentCode, input.studentCode);
   if (input.commentStudent) {
@@ -155,6 +176,16 @@ export function buildResponseRow(
   }
   for (const [key, answer] of Object.entries(input.answers)) put(key, answer);
 
+  const written = [map.graderCode, map.studentCode, ...(input.commentStudent && map.commentStudent ? [map.commentStudent] : []),
+    ...(input.commentTeachers && map.commentTeachers ? [map.commentTeachers] : []), ...Object.keys(input.answers)];
+  // A duplicated header makes the target column ambiguous: refuse rather than silently fill the first one.
+  const ambiguous = [...new Set([...written, ...(opts.knownKeys ?? [])].map(normKey))].filter((k) => duplicates.has(k));
+  if (ambiguous.length > 0) {
+    throw new SheetMappingError(
+      `Responses sheet has duplicate columns for: ${ambiguous.map((m) => `"${m}"`).join(", ")}`,
+      ambiguous,
+    );
+  }
   if (missing.length > 0) {
     throw new SheetMappingError(
       `Responses sheet has no column for: ${missing.map((m) => `"${normKey(m)}"`).join(", ")}`,
