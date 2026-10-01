@@ -15,7 +15,7 @@ import { loadScores, scoreKey } from "./repo";
 import { updateTaskSettings } from "./settings";
 import { SheetsApiError } from "@/lib/google/sheets";
 import { appendGradeToSheet, findGradeRow, SENDING_STALE_MS, type SheetsPort, sheetRetryable } from "./sheet-append";
-import { currentGrade, loadGradeDraft, saveGrade, saveGradeDraft } from "./save";
+import { currentGrade, loadGradeDraft, olderSheetNotice, saveGrade, saveGradeDraft } from "./save";
 import { assignFixtureRubric } from "./testing/rubric";
 
 const HEADER = (JSON.parse(readFileSync(path.resolve(process.cwd(), "../../fixtures/google/task-2-header.json"), "utf8")) as { values: string[][] }).values[0];
@@ -200,6 +200,16 @@ describe("grade save", () => {
     expect(moved.grade.rubricVersionId).toBe(newer);
     // the old version is no longer allowed once the grade moved on
     expect(() => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true })).toThrow(/sheet changed/);
+  });
+
+  it("a grade made with an older sheet version gets a notice (resubmitting keeps that version deliberately)", () => {
+    const first = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+    expect(olderSheetNotice(db, first.grade)).toBeNull();
+    const rubricId = db.select().from(rubricVersions).where(eq(rubricVersions.id, w.versionId)).get()!.rubricId;
+    const newer = editRubric(db, A(), rubricId).versionId;
+    publishVersion(db, A(), newer);
+    assignToTask(db, A(), newer, w.taskId);
+    expect(olderSheetNotice(db, first.grade)).toEqual({ graded: 1, current: 2, text: "Graded with sheet v1; the task now uses v2 — ask an admin to re-score." });
   });
 
   it("identity codes are never taken from the client: a student without a code cannot be graded", () => {

@@ -1,7 +1,8 @@
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { and, eq } from "drizzle-orm";
-import { gradeDrafts, grades, users } from "@/lib/db/schema";
+import { gradeDrafts, grades, rubricVersions, users } from "@/lib/db/schema";
+import { assignToTask, editRubric, getTaskRubricVersionId, publishVersion } from "@/lib/rubrics/repo";
 import { e2eDb, prepareReview, seedCourse } from "./support/seed";
 import { closeContexts, newContext } from "./support/contexts";
 
@@ -198,4 +199,22 @@ test("graders cannot open files or peers of students who are not theirs", async 
   expect(original.status()).toBe(403);
   const peer = await page.request.get(`/review/${demo.tasks.t2.id}/${theirs}/peer?peer=${demo.students[18].id}&file=random_walker.py`);
   expect(peer.status()).toBe(403);
+});
+
+test("a grade made with an older sheet version says so (resubmitting keeps that version)", async ({ browser }) => {
+  // the admin edits the task's sheet after Student 01 was graded: v2 is published and assigned
+  const db = e2eDb();
+  const admin = { id: demo.admin.id, role: "admin" as const };
+  const assigned = getTaskRubricVersionId(db, demo.tasks.t2.id)!;
+  const rubricId = db.select().from(rubricVersions).where(eq(rubricVersions.id, assigned)).get()!.rubricId;
+  const v2 = editRubric(db, admin, rubricId).versionId;
+  publishVersion(db, admin, v2);
+  assignToTask(db, admin, v2, demo.tasks.t2.id);
+
+  const page = await signIn(browser, "grader.alpha@example.test");
+  await page.goto(`/review/${demo.tasks.t2.id}/${demo.students[0].id}`);
+  await expect(page.getByTestId("older-sheet-notice")).toHaveText(/Graded with sheet v1; the task now uses v2 — ask an admin to re-score\./);
+  await page.getByRole("button", { name: "Edit & resubmit" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Edit & resubmit" }).click();
+  await expect(page.getByTestId("older-sheet-notice")).toBeVisible();
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCheck, CircleCheckBig, FilePenLine, MessageSquarePlus, Send } from "lucide-react";
+import { CheckCheck, CircleCheckBig, FilePenLine, History, MessageSquarePlus, Send } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -24,6 +24,8 @@ export interface SheetHostProps {
   /** View (submitted / someone else's grade) or complete. */
   mode: "view" | "complete";
   submittedInfo?: ReactNode;
+  /** Shown above the sheet in both modes (e.g. "Graded with sheet v1; the task now uses v2 — …"). */
+  notice?: string | null;
   /** Admin or the grader who submitted: "Edit & resubmit" is offered in view mode. */
   canResubmit: boolean;
   /** The task appends to a Google responses sheet (Submit label and summary say so). */
@@ -211,9 +213,20 @@ export function SheetHost(props: SheetHostProps) {
     />
   );
 
+  const withNotice = props.notice ? (
+    <>
+      <p role="note" className="mx-4 mt-3 flex items-start gap-1.5 rounded-[var(--p-radius-2)] border border-warn/30 bg-warn-bg px-3 py-2 text-xs text-warn" data-testid="older-sheet-notice">
+        <History className="mt-px size-3.5 shrink-0" aria-hidden /> {props.notice}
+      </p>
+      {sheet}
+    </>
+  ) : (
+    sheet
+  );
+
   return (
     <>
-      {props.children ? props.children(sheet, mode === "view" ? "panel" : layout) : sheet}
+      {props.children ? props.children(withNotice, mode === "view" ? "panel" : layout) : withNotice}
       <Dialog open={summaryOpen} onOpenChange={setSummaryOpen}>
         <DialogContent className="max-w-lg" data-testid="submit-summary">
           <DialogHeader>

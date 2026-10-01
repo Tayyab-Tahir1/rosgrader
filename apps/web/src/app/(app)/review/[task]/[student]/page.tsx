@@ -26,7 +26,7 @@ import { allocations, analysisRuns, grades, rubricVersions, students, submission
 import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
-import { currentGrade, identityAnswers, loadGradeDraft, sheetUnits } from "@/lib/grades/save";
+import { currentGrade, identityAnswers, loadGradeDraft, olderSheetNotice, sheetUnits } from "@/lib/grades/save";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { listSubmission } from "@/lib/grades/submission-view";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
@@ -190,6 +190,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           )}
         </span>
       ) : undefined,
+      notice: current ? (olderSheetNotice(db, current)?.text ?? null) : null,
       canResubmit: Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id),
       toSheet: settings.appendToSheet && Boolean(task.responsesSheetId),
       nextHref: null,

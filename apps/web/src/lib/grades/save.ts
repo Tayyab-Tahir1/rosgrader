@@ -5,7 +5,7 @@ import { audit } from "@/lib/audit";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { autoAnswersFor, preselected } from "@/lib/checker-client/auto-answers";
 import type { Db } from "@/lib/db/db";
-import { gradeDrafts, grades, type Grade, students, tasks, users } from "@/lib/db/schema";
+import { gradeDrafts, grades, type Grade, rubricVersions, students, tasks, users } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { type Answers, own, type Rubric, type Unit, unitsOf } from "@/lib/rubrics/model";
 import { getTaskRubricVersionId, getVersionForGrading, markVersionGraded } from "@/lib/rubrics/repo";
@@ -235,6 +235,24 @@ export function currentGrade(db: Reader, taskId: number, studentId: number) {
     .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
     .orderBy(desc(grades.id))
     .get();
+}
+
+/**
+ * A grade made with an older sheet version than the task's assigned one. Resubmitting keeps the grade's own
+ * version on purpose (moving grades between versions is the admin's re-score), so the page says so.
+ */
+export function olderSheetNotice(db: Reader, grade: Pick<Grade, "taskId" | "rubricVersionId">): { graded: number; current: number; text: string } | null {
+  const assigned = getTaskRubricVersionId(db, grade.taskId);
+  if (!grade.rubricVersionId || !assigned || assigned === grade.rubricVersionId) return null;
+  const versionOf = (id: number) => db.select({ version: rubricVersions.version, rubricId: rubricVersions.rubricId }).from(rubricVersions).where(eq(rubricVersions.id, id)).get();
+  const graded = versionOf(grade.rubricVersionId);
+  const current = versionOf(assigned);
+  if (!graded || !current) return null;
+  const text =
+    graded.rubricId === current.rubricId
+      ? `Graded with sheet v${graded.version}; the task now uses v${current.version} — ask an admin to re-score.`
+      : `Graded with a different grading sheet (v${graded.version}); the task now uses another one (v${current.version}) — ask an admin to re-score.`;
+  return { graded: graded.version, current: current.version, text };
 }
 
 /** Rubric units in the shape the checker mapping expects (option labels only). */

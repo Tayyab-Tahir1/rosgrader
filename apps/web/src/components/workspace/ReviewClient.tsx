@@ -18,6 +18,8 @@ export interface ReviewSheet {
   lockedKeys: string[];
   mode: "view" | "complete";
   submittedInfo?: ReactNode;
+  /** The grade was made with an older sheet version than the task's assigned one. */
+  notice?: string | null;
   canResubmit: boolean;
   toSheet: boolean;
   nextHref: string | null;
