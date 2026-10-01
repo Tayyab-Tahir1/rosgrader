@@ -88,6 +88,8 @@ export default defineConfig({
         // in-memory responses sheet (app/(app)/_lib/sheets.ts), never in production
         // the "custom" AI provider may point at the loopback fake (an admin opt-in, like the HPC server)
         ROSGRADER_AI_ALLOWED_HOSTS: "127.0.0.1",
+        // dev mail capture keeps invite links readable only because the e2e specs redeem them (default: redacted)
+        MAIL_DEV_KEEP_TOKENS: "1",
         E2E_FAKE_SHEETS: "1",
         // in-memory Moodle for Publish (e2e/zz-go-live.spec.ts); never in production
         E2E_FAKE_MOODLE_PUBLISH: "1",

@@ -8,6 +8,7 @@ import { grades, publishLog, tasks, users } from "@/lib/db/schema";
 import { closeContexts, newContext } from "./support/contexts";
 import { e2eDb, seedCourse } from "./support/seed";
 import { makeGrade } from "@/lib/allocation/testing/synthetic";
+import { setOverride } from "@/lib/grades/adjustments";
 
 /**
  * Runs last (file name) because it flips the whole e2e server to live and back. Env is "0" in this suite, so the
@@ -24,6 +25,9 @@ test.beforeAll(() => {
   process.env.ROSGRADER_SECRET_KEY = process.env.E2E_SECRET_KEY;
   db.update(users).set({ encMoodleToken: encrypt("synthetic-moodle-token") }).where(eq(users.id, demo.admin.id)).run();
   db.update(tasks).set({ assignId: 7_000_000 + demo.tasks.t1.id }).where(eq(tasks.id, demo.tasks.t1.id)).run();
+  db.update(tasks).set({ assignId: 7_000_000 + demo.tasks.t31.id }).where(eq(tasks.id, demo.tasks.t31.id)).run();
+  // an override entered while testing (safe mode): it must not survive Go live (fix round 1, item 1)
+  setOverride(db, { id: demo.admin.id, role: "admin" }, demo.tasks.t31.id, demo.students[5].id, 3, "test: appeal decision");
   // a test grade saved "in safe mode"
   const g = makeGrade(db, demo.tasks.t31.id, demo.students[3].id, demo.graders[0].id, 5);
   db.update(grades).set({ isTest: true }).where(eq(grades.id, g.id)).run();
@@ -63,6 +67,8 @@ test("go live needs the typed word; it discards test grades, removes the banner 
   await admin.getByRole("button", { name: /Go live/ }).click();
   const dialog = admin.getByTestId("go-live-dialog");
   await expect(dialog.getByTestId("live-test-grades")).not.toHaveText("0");
+  await expect(dialog.getByTestId("live-test-adjustments")).not.toHaveText("0");
+  await expect(dialog.getByTestId("live-queued-mails")).toBeVisible();
   const discard = dialog.getByLabel(/Discard all test grades/);
   await expect(discard).toBeChecked();
 
@@ -83,6 +89,12 @@ test("go live needs the typed word; it discards test grades, removes the banner 
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ isCurrent: false });
   expect(rows[0].discardedAt).not.toBeNull();
+
+  // the test override is gone: that student shows no grade instead of a "ready 3"
+  await admin.goto(`/admin/tasks/${demo.tasks.t31.id}/publish`);
+  const ghost = admin.locator(`[data-testid=publish-row][data-student="${demo.students[5].fullName}"]`);
+  await expect(ghost.getByTestId("publish-status")).toContainText("No grade");
+  await expect(ghost.getByTestId("publish-score")).toHaveText("—");
 
   // live: Publish applies for real. One student's save fails; the others go out; the retry sends only that one.
   const failing = demo.students[1];

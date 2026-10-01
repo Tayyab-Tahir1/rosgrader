@@ -1,6 +1,5 @@
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import path from "node:path";
-import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { closeContexts, newContext } from "./support/contexts";
 import { seedCourse } from "./support/seed";
 
@@ -13,9 +12,8 @@ test.describe.configure({ mode: "serial" });
 test.afterEach(closeContexts);
 const OUT = path.resolve(__dirname, "../../../docs/screens");
 
-let demo: DemoCourse;
 test.beforeAll(() => {
-  demo = seedCourse();
+  seedCourse();
 });
 
 async function signIn(browser: Browser, email: string): Promise<Page> {
