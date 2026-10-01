@@ -275,11 +275,15 @@ export const grades = sqliteTable(
     /** The analysis run the auto answers came from. */
     analysisRunId: integer("analysis_run_id").references((): AnySQLiteColumn => analysisRuns.id),
     /** Optional append to the task's Google responses sheet: none (toggle off) · pending · appended · failed. */
-    sheetStatus: text("sheet_status", { enum: ["none", "pending", "sending", "appended", "failed", "unknown"] }).notNull().default("none"),
+    sheetStatus: text("sheet_status", { enum: ["none", "pending", "sending", "appended", "failed", "unknown", "skipped_safe_mode"] }).notNull().default("none"),
     sheetError: text("sheet_error"),
     sheetAttempts: integer("sheet_attempts").notNull().default(0),
     sheetRow: integer("sheet_row"),
     isCurrent: integer("is_current", { mode: "boolean" }).notNull().default(true),
+    /** Saved while safe mode was on: never published to Moodle in live mode, never appended to a real sheet. */
+    isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
+    /** Soft delete (Go live → discard test grades); a discarded grade is also no longer current. */
+    discardedAt: timestamp("discarded_at"),
     publishedAt: timestamp("published_at"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
@@ -630,7 +634,7 @@ export const gradeDrafts = sqliteTable(
   (t) => [uniqueIndex("grade_drafts_unique").on(t.taskId, t.studentId, t.graderId)],
 );
 
-export const MAIL_STATUSES = ["queued", "sent", "failed"] as const;
+export const MAIL_STATUSES = ["queued", "sent", "failed", "suppressed"] as const;
 export type MailStatus = (typeof MAIL_STATUSES)[number];
 
 /**
@@ -655,7 +659,7 @@ export const mailOutbox = sqliteTable(
     dedupeKey: text("dedupe_key"),
     /** "smtp" or "dev" (captured, not delivered). */
     transport: text("transport"),
-    /** Dev transport only: the rendered message, so local runs and e2e tests can read it. Always null for smtp. */
+    /** The rendered message kept for dev-transport captures and for mails suppressed by safe mode (invite tokens redacted there). Null for smtp. */
     devMessage: text("dev_message"),
     createdAt: timestamp("created_at").notNull(),
   },

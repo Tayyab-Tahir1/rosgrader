@@ -35,6 +35,8 @@ export interface QueueRow {
   others: PriorGrading[];
   /** Drop is allowed until grading has started (no draft, no grade). */
   canDrop: boolean;
+  /** The current grade was saved in safe mode: never published or appended. */
+  testGrade: boolean;
 }
 
 /** Rows the viewer grades on this task: their own allocations only (admins are graders too). */
@@ -66,11 +68,11 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
   );
   const current = new Map(
     db
-      .select({ studentId: grades.studentId })
+      .select({ studentId: grades.studentId, isTest: grades.isTest })
       .from(grades)
       .where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true), inArray(grades.studentId, ids)))
       .all()
-      .map((g) => [g.studentId, true]),
+      .map((g) => [g.studentId, g.isTest]),
   );
   const drafts = new Set(
     db
@@ -124,6 +126,7 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
       mine: history.filter((p) => p.graderId === user.id),
       others: history.filter((p) => p.graderId !== user.id),
       canDrop: !graded && !drafts.has(studentId),
+      testGrade: current.get(studentId) === true,
     } satisfies QueueRow;
   });
 }

@@ -82,7 +82,9 @@ export async function submitGradeAction(taskId: number, studentId: number, answe
           ? `failed: ${outcome.error}`
           : outcome.status === "unknown"
             ? `may already be in the sheet: ${outcome.error}`
-            : "skipped";
+            : outcome.reason === "safe mode" || outcome.reason === "test grade"
+              ? `not sent — ${outcome.reason}`
+              : "skipped";
   }
   revalidatePath(`/review/${taskId}/${studentId}`);
   revalidatePath(`/queue/${taskId}`);

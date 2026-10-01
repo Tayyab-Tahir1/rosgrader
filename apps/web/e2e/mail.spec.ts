@@ -99,8 +99,9 @@ test("resend: a new mail with a new link; the previous link stops working", asyn
   const second = linkIn((await capturedMail(email, 1)).text);
   expect(second).not.toBe(first);
 
-  const stale = await redeem(browser, first, email);
-  await expect(stale).toHaveURL(/\/not-invited\?reason=invite_revoked/);
+  const stale = await (await newContext(browser)).newPage();
+  await stale.goto(first);
+  await expect(stale.getByText("This invitation was withdrawn")).toBeVisible();
   const fresh = await redeem(browser, second, email);
   await expect(fresh).toHaveURL(/\/queue$/);
 });
@@ -114,6 +115,27 @@ test("emailing requires an address; 'I'll send the link myself' keeps the copy-l
   await expect(admin.getByLabel(/Their TalTech email/)).not.toHaveAttribute("required", "");
   await admin.getByRole("button", { name: "Create grader invite link" }).click();
   await expect(admin.getByTestId("invite-link")).toHaveValue(/\/invite\/[\w-]{43}$/);
+});
+
+test("safe mode: mail to anyone outside the allowlist is suppressed and shown, with no token", async ({ browser }) => {
+  const admin = await signInAs(browser, "admin.bootstrap@example.test");
+  const email = "real.student@example.test"; // not in ROSGRADER_SAFE_MAIL_TO
+  await sendInvitation(admin, "Grader", email);
+  await admin.keyboard.press("Escape");
+  await admin.goto("/admin/outbox");
+  const row = admin.getByTestId("outbox-row").filter({ hasText: email });
+  await expect(row).toContainText("Suppressed — safe mode", { timeout: 20_000 });
+  await expect(admin.getByTestId("outbox-safe-note")).toBeVisible();
+  await row.getByText("What would have been sent").click();
+  const shown = row.getByTestId("suppressed-message");
+  await expect(shown).toContainText("invited");
+  await expect(shown).toContainText("[token hidden]");
+  await expect(shown).not.toContainText(/\/invite\/[A-Za-z0-9_-]{20,}/);
+  // never sent: no Retry offered
+  await expect(row.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  const stored = e2eDb().select().from(mailOutbox).where(eq(mailOutbox.toAddress, email)).get()!;
+  expect(stored.status).toBe("suppressed");
+  expect(stored.devMessage).not.toMatch(/\/invite\/[A-Za-z0-9_-]{20,}/);
 });
 
 test.describe("reminders and notifications", () => {

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { SafeModeBlocked } from "@/lib/safety/guard";
+import { defaultSafetyProbe, type SafetyProbe } from "@/lib/safety/runtime";
 import { weightsFromRows, type WeightMap } from "./weights";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -34,11 +36,21 @@ export function tabRange(tab: string, cells: string): string {
 
 export class SheetsClient {
   private readonly doFetch: FetchLike;
+  private readonly safety: SafetyProbe;
   constructor(
     private readonly auth: SheetsAuth,
     fetchImpl?: FetchLike,
+    safety?: SafetyProbe,
   ) {
     this.doFetch = fetchImpl ?? ((i, init) => fetch(i, init));
+    this.safety = safety ?? defaultSafetyProbe;
+  }
+
+  /** Every write goes through this: in safe mode only a sandbox spreadsheet (a copy) may be written. */
+  private assertWritable(sheetId: string): void {
+    const safety = this.safety();
+    if (!safety.safe || safety.sandboxSheets.has(sheetId)) return;
+    throw new SafeModeBlocked("sheet_write", sheetId, "Safe mode is on — the Google Sheet was not changed. Only spreadsheets listed in ROSGRADER_SAFE_SHEET_IDS receive rows while safe mode is on.");
   }
 
   private async request<S extends z.ZodType>(
@@ -75,6 +87,7 @@ export class SheetsClient {
 
   /** Append one row (USER_ENTERED so dates and numbers behave like form submissions). Never retried: a retry could duplicate the row. */
   async appendValues(sheetId: string, tab: string, row: string[]): Promise<{ sheetRow: number }> {
+    this.assertWritable(sheetId);
     const range = encodeURIComponent(tabRange(tab, "A1"));
     const data = await this.request(
       sheetId,

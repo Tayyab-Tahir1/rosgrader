@@ -182,6 +182,11 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       submittedInfo: current ? (
         <span key="submitted">
           Submitted by <strong className="font-medium">{graderName}</strong> · {shortDateTime(current.createdAt)}
+          {current.isTest && (
+            <span data-testid="test-grade-chip" title="Saved in safe mode — never published to Moodle or a real sheet" className="ml-1.5 inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-warn/40 bg-warn-bg px-1.5 text-xs text-warn">
+              Test grade
+            </span>
+          )}
           {current.sheetStatus !== "none" && (
             <span key="sheet">
               {" · "}

@@ -125,6 +125,11 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
                       name
                     )}{" "}
                     <span className="font-mono text-xs font-normal text-ink-3">{person?.code}</span>
+                    {current.get(sid)?.isTest && (
+                      <span data-testid="test-grade-chip" className="ml-1.5 inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-warn/40 bg-warn-bg px-1.5 text-xs font-normal text-warn">
+                        Test grade
+                      </span>
+                    )}
                   </Td>
                   <Td className="text-ink-2">{g ? names.get(g) : "—"}</Td>
                   <Td className="text-right font-mono">{formatPoints(score?.rubricScore)}</Td>

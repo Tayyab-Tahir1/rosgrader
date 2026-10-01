@@ -1,0 +1,83 @@
+import { ShieldCheck } from "lucide-react";
+import type { Metadata } from "next";
+import { Section } from "@/components/admin/UserTables";
+import { GoLiveDialog } from "@/components/safety/GoLiveDialog";
+import { PageHeader } from "@/components/shell/AppShell";
+import { Button } from "@/components/ui/button";
+import { requireAdmin } from "@/lib/auth/server";
+import { getDb } from "@/lib/db/db";
+import { formatDateTime } from "@/lib/format";
+import { maskEmail, maskValue, safeMailTo, safeMoodleCourses, safeSheetIds } from "@/lib/safety/config";
+import { safetyOverview } from "@/lib/safety/mode";
+import { goLiveAction, goSafeAction } from "./actions";
+
+export const metadata: Metadata = { title: "Settings" };
+
+function Allowlist({ label, env, values, testId }: { label: string; env: string; values: string[]; testId: string }) {
+  return (
+    <div className="grid gap-0.5 text-[0.8125rem]" data-testid={testId}>
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <strong className="font-medium">{label}</strong>
+        <span className="text-ink-2">{values.length} {values.length === 1 ? "entry" : "entries"}</span>
+        <code className="text-xs text-ink-3">{env}</code>
+      </div>
+      {values.length > 0 && <p className="font-mono text-xs text-ink-2">{values.join(" · ")}</p>}
+    </div>
+  );
+}
+
+export default async function SettingsPage({ searchParams }: PageProps<"/admin/settings">) {
+  await requireAdmin();
+  const { switched } = await searchParams;
+  const o = safetyOverview(getDb());
+  const live = o.mode === "live";
+  return (
+    <>
+      <PageHeader title="Settings" description="Safe mode keeps testing away from real students. The server configuration decides whether it can be switched off here." />
+      {typeof switched === "string" && (
+        <p role="status" data-testid="mode-switched" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-pass/40 bg-pass-bg px-3 py-2 text-[0.8125rem] text-pass">
+          {switched === "live" ? "The app is live." : "Back in safe mode."}
+        </p>
+      )}
+      <Section title="Safe mode" description="While it is on, ROSGrader reads Moodle but never writes to it, never writes to Google Sheets and emails only the allowlist.">
+        <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]">
+          <p data-testid="mode-status" className="flex flex-wrap items-center gap-2">
+            <ShieldCheck className="size-4 text-ink-3" aria-hidden />
+            Mode: <strong>{live ? "Live" : "Safe"}</strong>
+            {o.forcedByEnv && <span className="text-ink-2">— forced by server config (ROSGRADER_SAFE_MODE is not 0)</span>}
+          </p>
+          <p className="text-ink-2" data-testid="mode-last-switch">
+            {o.lastSwitch ? (
+              <>
+                Last switched to <strong>{o.lastSwitch.to}</strong> by {o.lastSwitch.by ?? "an admin"}, {formatDateTime(o.lastSwitch.at)}.
+              </>
+            ) : (
+              "Never switched; safe by default."
+            )}
+          </p>
+          <p className="text-ink-2">
+            {o.testGrades} test grade{o.testGrades === 1 ? "" : "s"} · {o.suppressedMails} suppressed email{o.suppressedMails === 1 ? "" : "s"}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {o.forcedByEnv ? (
+              <p className="text-xs text-ink-3">Going live needs the server&apos;s ROSGRADER_SAFE_MODE=0 (see docs/runbooks/safe-mode.md); nothing in the app can override it.</p>
+            ) : live ? (
+              <form action={goSafeAction}>
+                <Button variant="outline">Back to safe mode</Button>
+              </form>
+            ) : (
+              <GoLiveDialog testGrades={o.testGrades} suppressedMails={o.suppressedMails} action={goLiveAction} />
+            )}
+          </div>
+        </div>
+      </Section>
+      <Section title="Sandbox allowlists" description="The only targets that receive real writes while safe mode is on. Values are shortened here; set them in the server environment.">
+        <div className="grid gap-3 px-5 pb-5">
+          <Allowlist label="Moodle courses" env="ROSGRADER_SAFE_MOODLE_COURSES" values={[...safeMoodleCourses()].map((c) => maskValue(String(c)))} testId="allow-moodle" />
+          <Allowlist label="Google spreadsheets" env="ROSGRADER_SAFE_SHEET_IDS" values={[...safeSheetIds()].map(maskValue)} testId="allow-sheets" />
+          <Allowlist label="Email recipients" env="ROSGRADER_SAFE_MAIL_TO" values={[...safeMailTo()].map(maskEmail)} testId="allow-mail" />
+        </div>
+      </Section>
+    </>
+  );
+}

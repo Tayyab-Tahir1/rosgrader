@@ -2,9 +2,9 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, mailOutbox } from "@/lib/db/schema";
+import { appSettings, auditLog, mailOutbox } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { backoffMs, enqueueMail, listOutbox, MAX_ATTEMPTS, outboxSummary, processOutbox, renderQueued, retryMail, sanitizeError } from "./outbox";
+import { backoffMs, capturedMessage, enqueueMail, listOutbox, MAX_ATTEMPTS, outboxSummary, processOutbox, renderQueued, retryMail, sanitizeError } from "./outbox";
 import type { MailTransport, OutgoingMail } from "./transport";
 
 const t0 = new Date("2026-10-01T08:00:00Z");
@@ -110,7 +110,7 @@ describe("outbox", () => {
 
   it("stops at the daily cap and resumes when sent mails age out", async () => {
     for (let i = 0; i < 4; i++) enqueueMail(db, `g${i}@example.test`, "grading_reminder", reminder, {}, t0);
-    const env = { MAIL_DAILY_CAP: "3" };
+    const env = { MAIL_DAILY_CAP: "3", ROSGRADER_SAFE_MODE: "0" };
     const transport = fakeTransport();
     const first = await processOutbox(db, t0, transport, env);
     expect(first).toMatchObject({ sent: 3 });
@@ -123,7 +123,7 @@ describe("outbox", () => {
 
   it("dev transport captures the rendered message instead of delivering", async () => {
     const id = enqueueMail(db, "grader@example.test", "grading_reminder", reminder, {}, t0)!;
-    await processOutbox(db, t0, undefined, { NODE_ENV: "test" });
+    await processOutbox(db, t0, undefined, { NODE_ENV: "test", ROSGRADER_SAFE_MODE: "0" });
     const row = db.select().from(mailOutbox).where(eq(mailOutbox.id, id)).get()!;
     expect(row.transport).toBe("dev");
     expect(JSON.parse(row.devMessage!).subject).toContain("Task 2");
@@ -131,7 +131,7 @@ describe("outbox", () => {
 
   it("leaves mail queued when production has no SMTP configured", async () => {
     enqueueMail(db, "grader@example.test", "grading_reminder", reminder, {}, t0);
-    const r = await processOutbox(db, t0, undefined, { NODE_ENV: "production" });
+    const r = await processOutbox(db, t0, undefined, { NODE_ENV: "production", ROSGRADER_SAFE_MODE: "0" });
     expect(r.notConfigured).toBe(true);
     expect(db.select().from(mailOutbox).get()?.status).toBe("queued");
   });
@@ -170,5 +170,68 @@ describe("outbox", () => {
     expect(() => retryMail(db, admin, id, t0)).toThrow(/already sent/);
     const grader = insertUser(db, "grader");
     expect(() => retryMail(db, { id: grader.id, role: "grader" }, id)).toThrow(AccessDeniedError);
+  });
+});
+
+describe("outbox in safe mode", () => {
+  let db: Db;
+  let admin: Actor;
+  const env = { ROSGRADER_SAFE_MODE: "0", ROSGRADER_SAFE_MAIL_TO: "Tester@Example.test, other.tester@example.test" };
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb({ safe: true });
+    const u = insertUser(db, "admin");
+    admin = { id: u.id, role: u.role };
+  });
+
+  it("delivers only to allowlisted addresses; everything else is suppressed and never sent later", async () => {
+    const ok = enqueueMail(db, "tester@example.test", "grading_reminder", reminder, {}, t0)!;
+    const student = enqueueMail(db, "student@example.test", "grading_reminder", reminder, {}, t0)!;
+    const transport = fakeTransport();
+    const r = await processOutbox(db, t0, transport, env);
+    expect(r).toMatchObject({ sent: 1, suppressed: 1 });
+    expect(transport.sent.map((m) => m.to)).toEqual(["tester@example.test"]);
+    expect(db.select().from(mailOutbox).where(eq(mailOutbox.id, ok)).get()?.status).toBe("sent");
+    const row = db.select().from(mailOutbox).where(eq(mailOutbox.id, student)).get()!;
+    expect(row).toMatchObject({ status: "suppressed", payload: "", nextAttemptAt: null });
+    expect(row.lastError).toMatch(/safe mode/);
+    expect(JSON.parse(row.devMessage!).subject).toContain("Task 2");
+    // later passes — even in live mode — leave it alone
+    const live = { ROSGRADER_SAFE_MODE: "0" };
+    db.update(appSettings).set({ value: "live" }).where(eq(appSettings.key, "safety.mode")).run();
+    db.insert(appSettings).values({ key: "safety.mode", value: "live", updatedAt: t0 }).onConflictDoNothing().run();
+    await processOutbox(db, new Date(t0.getTime() + 60 * MIN), transport, live);
+    expect(transport.sent).toHaveLength(1);
+    expect(db.select().from(mailOutbox).where(eq(mailOutbox.id, student)).get()?.status).toBe("suppressed");
+    expect(() => retryMail(db, admin, student, t0)).toThrow(/suppressed/);
+  });
+
+  it("an env that forces safe mode suppresses even when the setting says live", async () => {
+    db.insert(appSettings).values({ key: "safety.mode", value: "live", updatedAt: t0 }).run();
+    enqueueMail(db, "student@example.test", "grading_reminder", reminder, {}, t0);
+    const r = await processOutbox(db, t0, fakeTransport(), { ROSGRADER_SAFE_MAIL_TO: "tester@example.test" });
+    expect(r.suppressed).toBe(1);
+  });
+
+  it("keeps the rendered message for the tester but never an invite token", async () => {
+    const link = "https://rosgrader.example.test/invite/SECRETTOKEN_abc-123";
+    const id = enqueueMail(db, "student@example.test", "invite", { link, courseName: "IAS0220", inviterName: "Admin", role: "grader", expiresAt: t0.toISOString() }, {}, t0)!;
+    await processOutbox(db, t0, fakeTransport(), env);
+    const row = db.select().from(mailOutbox).where(eq(mailOutbox.id, id)).get()!;
+    expect(row.devMessage).not.toContain("SECRETTOKEN");
+    const shown = capturedMessage(db, admin, id)!;
+    expect(shown.text).toContain("IAS0220");
+    expect(shown.text).toContain("/invite/[token hidden]");
+    expect(shown.html).toContain("/invite/[token hidden]");
+    expect(JSON.stringify(db.select().from(mailOutbox).all())).not.toContain("SECRETTOKEN");
+  });
+
+  it("suppressed mail does not use up the daily cap and counts in the summary", async () => {
+    for (let i = 0; i < 3; i++) enqueueMail(db, `s${i}@example.test`, "grading_reminder", reminder, {}, t0);
+    enqueueMail(db, "tester@example.test", "grading_reminder", reminder, {}, t0);
+    const e = { ...env, MAIL_DAILY_CAP: "1" };
+    const r = await processOutbox(db, t0, fakeTransport(), e);
+    expect(r).toMatchObject({ suppressed: 3, sent: 1 });
+    expect(outboxSummary(db, admin, t0, e)).toMatchObject({ suppressed: 3, sent: 1, queued: 0 });
   });
 });

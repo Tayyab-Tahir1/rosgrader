@@ -10,6 +10,7 @@ import {
   type LucideIcon,
   ScanSearch,
   ScrollText,
+  Settings,
   Shuffle,
   UserRound,
   UsersRound,
@@ -36,6 +37,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
   "import-export": ArrowDownUp,
   audit: ScrollText,
   outbox: Mail,
+  settings: Settings,
   similarity: ScanSearch,
 };
 
@@ -58,6 +60,7 @@ export const ADMIN_NAV: NavItem[] = [
   { key: "import-export", label: "Import/Export", href: "/admin/import-export" },
   { key: "outbox", label: "Outbox", href: "/admin/outbox" },
   { key: "audit", label: "Audit log", href: "/admin/audit" },
+  { key: "settings", label: "Settings", href: "/admin/settings" },
 ];
 
 export function navFor(role: Role): NavItem[] {

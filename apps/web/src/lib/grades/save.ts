@@ -8,6 +8,7 @@ import type { Db } from "@/lib/db/db";
 import { gradeDrafts, grades, type Grade, rubricVersions, students, tasks, users } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { type Answers, own, type Rubric, type Unit, unitsOf } from "@/lib/rubrics/model";
+import { getSafetyMode } from "@/lib/safety/mode";
 import { getTaskRubricVersionId, getVersionForGrading, markVersionGraded } from "@/lib/rubrics/repo";
 import { scoreRubric, validateAnswers } from "@/lib/rubrics/scoring";
 import { sameAnswer } from "@/lib/rubrics/sheet";
@@ -173,6 +174,8 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
         points: score.points,
         rubricVersionId: versionId,
         sheetStatus: appendPending ? "pending" : "none",
+        // saved while safe mode is on = a test grade: never published, never appended to a real sheet
+        isTest: getSafetyMode(tx).mode === "safe",
         createdAt: now,
         updatedAt: now,
       })

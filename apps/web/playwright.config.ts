@@ -77,6 +77,12 @@ export default defineConfig({
         CHECKER_URL: `http://127.0.0.1:${FAKE_CHECKER_PORT}`,
         // in-memory responses sheet (app/(app)/_lib/sheets.ts), never in production
         E2E_FAKE_SHEETS: "1",
+        // Safe mode (S5): "0" leaves the decision to the admin setting, which starts as safe — so the whole suite runs
+        // in safe mode (grades are test grades) with only the synthetic sandbox targets allowlisted.
+        ROSGRADER_SAFE_MODE: "0",
+        ROSGRADER_SAFE_SHEET_IDS: "1SyntheticResponsesSheet0123456789",
+        ROSGRADER_SAFE_MOODLE_COURSES: "",
+        ROSGRADER_SAFE_MAIL_TO: ["emailed.grader", "resent.grader", "grader.bravo", "grader.charlie"].map((n) => `${n}@example.test`).join(","),
         NEXT_TELEMETRY_DISABLED: "1",
       },
     },

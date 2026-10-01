@@ -11,6 +11,13 @@ type Action = () => Promise<{ ok?: boolean; error?: string }>;
  */
 export function SheetSyncState({ grade, action }: { grade: Pick<Grade, "isCurrent" | "sheetStatus" | "sheetRow" | "sheetError" | "updatedAt">; action?: Action }) {
   if (grade.sheetStatus === "none") return null;
+  if (grade.sheetStatus === "skipped_safe_mode") {
+    return (
+      <span data-testid="sheet-skipped" className="text-warn" title="Safe mode keeps this grade out of Google Sheets">
+        Not sent — {grade.sheetError === "test_grade" ? "test grade" : "safe mode"}
+      </span>
+    );
+  }
   if (grade.sheetStatus === "appended") return <span className="font-mono text-ink-2">sheet row {grade.sheetRow}</span>;
   const next = sheetRetryable(grade);
   const button = action && next && <RetrySheetButton action={action} label={next === "reconcile" ? "Check & reconcile" : "Retry sheet"} />;

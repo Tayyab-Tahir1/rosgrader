@@ -6,6 +6,8 @@ import { decrypt, encrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { type MailOutboxRow, type MailStatus, mailOutbox } from "@/lib/db/schema";
 import { isTemplateName, parsePayload, renderTemplate, type RenderedMail, type TemplateData, type TemplateName } from "./templates";
+import { getSafetyMode } from "@/lib/safety/mode";
+import { isAllowlisted } from "@/lib/safety/guard";
 import { chooseTransport, type Env, type MailTransport } from "./transport";
 
 export const MAX_ATTEMPTS = 5;
@@ -68,7 +70,14 @@ export function cancelQueuedMail(db: Pick<Db, "delete">, id: number): void {
   db.delete(mailOutbox).where(and(eq(mailOutbox.id, id), eq(mailOutbox.status, "queued"))).run();
 }
 
+/** The rendered message as kept for suppressed mail: one-time invite tokens are never stored in readable form. */
+export function redactTokens(rendered: RenderedMail): RenderedMail {
+  const strip = (text: string) => text.replace(/(\/invite\/)[A-Za-z0-9_-]+/g, "$1[token hidden]");
+  return { subject: strip(rendered.subject), text: strip(rendered.text), html: strip(rendered.html) };
+}
+
 export interface ProcessResult {
+  suppressed: number;
   sent: number;
   failed: number;
   retrying: number;
@@ -99,7 +108,7 @@ function sentInLast24h(db: Pick<Db, "select">, now: Date): number {
  * `MAX_ATTEMPTS`. Never throws for a delivery problem — that is recorded on the row.
  */
 export async function processOutbox(db: Db, now: Date = new Date(), transportOverride?: MailTransport, env: Env = process.env): Promise<ProcessResult> {
-  const result: ProcessResult = { sent: 0, failed: 0, retrying: 0, skippedByCap: 0, notConfigured: false };
+  const result: ProcessResult = { suppressed: 0, sent: 0, failed: 0, retrying: 0, skippedByCap: 0, notConfigured: false };
   let transport = transportOverride;
   if (!transport) {
     const choice = chooseTransport(env);
@@ -117,7 +126,24 @@ export async function processOutbox(db: Db, now: Date = new Date(), transportOve
     .limit(BATCH)
     .all();
   let budget = dailyCap(env) - sentInLast24h(db, now);
+  const safe = getSafetyMode(db, env).mode === "safe";
   for (const row of due) {
+    // Safe mode: only allowlisted addresses are delivered; everything else is kept as "suppressed" (never sent later).
+    if (safe && !isAllowlisted("mail", row.toAddress, env)) {
+      try {
+        if (!isTemplateName(row.template)) throw new Error(`Unknown template "${row.template}"`);
+        const rendered = redactTokens(renderTemplate(row.template, JSON.parse(decrypt(row.payload))));
+        db.update(mailOutbox)
+          .set({ status: "suppressed", lastError: "Not sent — safe mode (address not in ROSGRADER_SAFE_MAIL_TO)", nextAttemptAt: null, payload: "", devMessage: JSON.stringify(rendered), transport: "suppressed" })
+          .where(eq(mailOutbox.id, row.id))
+          .run();
+        result.suppressed += 1;
+      } catch (error) {
+        db.update(mailOutbox).set({ status: "failed", attempts: row.attempts + 1, lastError: sanitizeError(error, env), nextAttemptAt: null }).where(eq(mailOutbox.id, row.id)).run();
+        result.failed += 1;
+      }
+      continue;
+    }
     if (budget <= 0) {
       result.skippedByCap += 1;
       continue;
@@ -177,6 +203,7 @@ export interface OutboxSummary {
   queued: number;
   sent: number;
   failed: number;
+  suppressed: number;
   sentLast24h: number;
   cap: number;
 }
@@ -216,6 +243,7 @@ export function outboxSummary(db: Db, actor: Actor, now: Date = new Date(), env:
   return {
     queued: byStatus.get("queued") ?? 0,
     sent: byStatus.get("sent") ?? 0,
+    suppressed: byStatus.get("suppressed") ?? 0,
     failed: byStatus.get("failed") ?? 0,
     sentLast24h: sentInLast24h(db, now),
     cap: dailyCap(env),
@@ -230,11 +258,19 @@ export function retryMail(db: Db, actor: Actor, id: number, now: Date = new Date
       const row = tx.select().from(mailOutbox).where(eq(mailOutbox.id, id)).get();
       if (!row) throw new DomainError("not_found", "That mail is no longer in the outbox.");
       if (row.status === "sent") throw new DomainError("already_sent", "That mail was already sent.");
+      if (row.status === "suppressed") throw new DomainError("suppressed", "That mail was suppressed by safe mode and is never sent later.");
       tx.update(mailOutbox).set({ status: "queued", attempts: 0, nextAttemptAt: null }).where(eq(mailOutbox.id, id)).run();
       audit(tx, { actorId: actor.id, action: "mail.retry", target: `mail:${id}`, meta: { template: row.template } }, now);
     },
     { behavior: "immediate" },
   );
+}
+
+/** The rendered message kept for a suppressed (or dev-captured) mail. */
+export function capturedMessage(db: Pick<Db, "select">, actor: Actor, id: number): RenderedMail | null {
+  assertAdmin(db, actor);
+  const row = db.select({ m: mailOutbox.devMessage }).from(mailOutbox).where(eq(mailOutbox.id, id)).get();
+  return row?.m ? (JSON.parse(row.m) as RenderedMail) : null;
 }
 
 /** The rendered content of a still-queued/failed mail, for tests and debugging — never exposed in the UI. */
