@@ -80,7 +80,7 @@ export interface SaveGradeResult {
   points: number;
   counts: SaveCounts;
   resubmitted: boolean;
-  /** The Google responses sheet should get a row (per-task toggle on and a sheet linked). */
+  /** The task appends to the Google responses sheet: the row goes out once the reviewing admin approves this grade. */
   appendPending: boolean;
 }
 

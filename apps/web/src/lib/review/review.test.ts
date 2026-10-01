@@ -1,19 +1,23 @@
+import fs from "node:fs";
+import path from "node:path";
 import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { makeAllocation, makeAnalysis, makeCourse, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocations, auditLog, courses, gradeAdjustments, grades, mailOutbox, submissions, users } from "@/lib/db/schema";
+import { allocations, auditLog, courses, gradeAdjustments, grades, mailOutbox, submissions, tasks, users } from "@/lib/db/schema";
 import { addAdjustment, setOverride } from "@/lib/grades/adjustments";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { saveGrade } from "@/lib/grades/save";
+import { updateTaskSettings } from "@/lib/grades/settings";
+import { appendGradeToSheet, type SheetsPort } from "@/lib/grades/sheet-append";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { renderQueued } from "@/lib/mail/outbox";
 import { type Answers, type Rubric, unitsOf } from "@/lib/rubrics/model";
 import { getVersionForGrading } from "@/lib/rubrics/repo";
 import { goSafe } from "@/lib/safety/mode";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { approveAll, approveGrade, editAndApprove, listReview, previewApproveAll, remindMe, returnGrade, reviewCount } from "./review";
+import { appendApproved, approveAll, approveGrade, editAndApprove, listReview, previewApproveAll, remindMe, returnGrade, reviewCount } from "./review";
 import { setReviewer } from "./reviewer";
 
 const T0 = new Date("2026-10-01T10:00:00Z");
@@ -301,14 +305,14 @@ describe("approve all", () => {
       ["901004", ["more than half of the checker's rows edited"]],
     ]);
     const done = approveAll(db, first, taskId, T1);
-    expect(done).toEqual({ approved: 1, held: 3 });
+    expect(done).toMatchObject({ approved: 1, held: 3 });
     expect(current(0).reviewStatus).toBe("approved");
     for (const i of [1, 2, 3]) expect(current(i).reviewStatus).toBe("submitted");
     // each approval has its own audit entry, plus one for the batch
     expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve")).all()).toHaveLength(1);
     expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve_all")).all()).toHaveLength(1);
     // idempotent
-    expect(approveAll(db, first, taskId, T1)).toEqual({ approved: 0, held: 3 });
+    expect(approveAll(db, first, taskId, T1)).toMatchObject({ approved: 0, held: 3 });
     // held ones are approved one by one
     expect(approveGrade(db, first, current(1).id, T1)).toMatchObject({ approved: true });
   });
@@ -331,7 +335,7 @@ describe("approve all", () => {
     submit(0);
     db.update(grades).set({ isTest: true }).where(eq(grades.id, current(0).id)).run();
     expect(previewApproveAll(db, first, taskId).held.map((h) => h.reasons)).toEqual([["test grade in live mode"]]);
-    expect(approveAll(db, first, taskId, T1)).toEqual({ approved: 0, held: 1 });
+    expect(approveAll(db, first, taskId, T1)).toMatchObject({ approved: 0, held: 1 });
   });
 
   it("only the reviewer may confirm it", () => {
@@ -384,9 +388,99 @@ describe("safe mode: the whole flow works on test grades", () => {
     submit(1);
     editAndApprove(db, first, { taskId, studentId: studentIds[1], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true }, T1);
     submit(2);
-    expect(approveAll(db, first, taskId, T1)).toEqual({ approved: 1, held: 0 });
+    expect(approveAll(db, first, taskId, T1)).toMatchObject({ approved: 1, held: 0 });
     expect(listReview(db, first, courseId).counts.approved).toBe(3);
     goSafe(db, first, { ROSGRADER_SAFE_MODE: "0" }, T1); // no-op: already safe
     expect(loadScores(db, [taskId]).get(scoreKey(taskId, studentIds[0]))?.final).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("responses sheet: the row goes out on approval, once", () => {
+  const SHEET = "1SyntheticResponsesSheet0123456789";
+  const header = (JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "../../fixtures/google/task-2-header.json"), "utf8")) as { values: string[][] }).values[0];
+  function fakeSheet() {
+    const rows: string[][] = [];
+    const port: SheetsPort = {
+      header: async () => header,
+      rows: async () => [header, ...rows],
+      append: async (_id, row) => (rows.push(row), { sheetRow: rows.length + 1 }),
+    };
+    return { port, rows };
+  }
+  beforeEach(() => {
+    updateTaskSettings(db, first, taskId, { appendToSheet: true });
+    db.update(tasks).set({ responsesSheetId: SHEET }).where(eq(tasks.id, taskId)).run();
+  });
+
+  it("a grader's Submit sends nothing, not even when someone asks the sheet layer to retry", async () => {
+    const sheet = fakeSheet();
+    const r = submit(0);
+    expect(r.appendPending).toBe(true);
+    expect(await appendGradeToSheet(db, r.grade.id, sheet.port)).toMatchObject({ status: "skipped", reason: "waiting for approval" });
+    expect(sheet.rows).toHaveLength(0);
+  });
+
+  it("approval appends the approved version exactly once; approving again or flushing again adds nothing", async () => {
+    const sheet = fakeSheet();
+    const r = submit(0);
+    const out = approveGrade(db, first, r.grade.id, T1);
+    expect(out).toMatchObject({ approved: true, appendPending: true });
+    await appendApproved(db, [out.gradeId], sheet.port, T1);
+    await appendApproved(db, [out.gradeId], sheet.port, T1);
+    expect(sheet.rows).toHaveLength(1);
+    expect(db.select().from(grades).where(eq(grades.id, r.grade.id)).get()).toMatchObject({ sheetStatus: "appended", sheetRow: 2 });
+    expect(approveGrade(db, first, r.grade.id, T1)).toMatchObject({ approved: false, appendPending: false });
+    // changed after approval and approved again: the row is already in the sheet
+    addAdjustment(db, second, taskId, studentIds[0], 1, "bonus", T1);
+    const again = approveGrade(db, first, r.grade.id, T1);
+    expect(again).toMatchObject({ approved: true, appendPending: false });
+    await appendApproved(db, [r.grade.id], sheet.port, T1);
+    expect(sheet.rows).toHaveLength(1);
+  });
+
+  it("Edit and approve appends only the final version: the grader's unapproved version never reaches the sheet", async () => {
+    const sheet = fakeSheet();
+    const r = submit(0);
+    const out = editAndApprove(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true }, T1);
+    expect(out.appendPending).toBe(true);
+    await appendApproved(db, [out.grade.id], sheet.port, T1);
+    expect(await appendGradeToSheet(db, r.grade.id, sheet.port, T1)).toMatchObject({ status: "skipped" });
+    expect(sheet.rows).toHaveLength(1);
+    expect(db.select().from(grades).where(eq(grades.id, out.grade.id)).get()).toMatchObject({ sheetStatus: "appended" });
+    expect(db.select().from(grades).where(eq(grades.id, r.grade.id)).get()?.sheetStatus).toBe("pending");
+  });
+
+  it("approve all appends every approved grade once; a returned grade never goes", async () => {
+    const sheet = fakeSheet();
+    const a = submit(0);
+    submit(1);
+    submit(2);
+    returnGrade(db, first, a.grade.id, "check", T1);
+    const done = approveAll(db, first, taskId, T1);
+    expect(done.appendIds).toHaveLength(2);
+    await appendApproved(db, done.appendIds, sheet.port, T1);
+    expect(sheet.rows).toHaveLength(2);
+    expect(await appendGradeToSheet(db, a.grade.id, sheet.port, T1)).toMatchObject({ status: "skipped" });
+    expect(sheet.rows).toHaveLength(2);
+  });
+
+  it("a grade that changed after approval waits for the reviewer before it goes out", async () => {
+    const sheet = fakeSheet();
+    const r = submit(0);
+    approveGrade(db, first, r.grade.id, T1);
+    addAdjustment(db, second, taskId, studentIds[0], -1, "style", T1);
+    expect(await appendGradeToSheet(db, r.grade.id, sheet.port, T1)).toMatchObject({ status: "skipped", reason: "waiting for approval" });
+    expect(sheet.rows).toHaveLength(0);
+  });
+
+  it("safe mode rules stay: an approved test grade is held back from a real sheet", async () => {
+    setup({ safe: true });
+    updateTaskSettings(db, first, taskId, { appendToSheet: true });
+    db.update(tasks).set({ responsesSheetId: SHEET }).where(eq(tasks.id, taskId)).run();
+    const sheet = fakeSheet();
+    const r = submit(0);
+    approveGrade(db, first, r.grade.id, T1);
+    expect(await appendGradeToSheet(db, r.grade.id, sheet.port, T1)).toMatchObject({ status: "skipped", reason: "safe mode" });
+    expect(sheet.rows).toHaveLength(0);
   });
 });

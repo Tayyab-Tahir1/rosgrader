@@ -210,7 +210,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           {current.sheetStatus !== "none" && (
             <span key="sheet">
               {" · "}
-              <SheetSyncState live={getSafetyMode(db).mode === "live"} grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
+              <SheetSyncState live={getSafetyMode(db).mode === "live"} approved={bucket === "approved"} grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
             </span>
           )}
           {bucket && (

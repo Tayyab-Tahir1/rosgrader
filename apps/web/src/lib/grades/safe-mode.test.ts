@@ -14,6 +14,7 @@ import { saveGrade } from "./save";
 import { SafeModeBlocked } from "@/lib/safety/guard";
 import { appendGradeToSheet, sheetRetryable, type SheetsPort, sweepSkippedSheetRows } from "./sheet-append";
 import { assignFixtureRubric } from "./testing/rubric";
+import { markApproved } from "@/lib/review/testing";
 
 const SHEET = "1SyntheticResponsesSheet0123456789";
 
@@ -52,7 +53,12 @@ function world(db: Db) {
   updateTaskSettings(db, { id: admin.id, role: "admin" }, t.id, { appendToSheet: true });
   db.update(tasks).set({ responsesSheetId: SHEET }).where(eq(tasks.id, t.id)).run();
   const rubric = getVersionForGrading(db, { id: admin.id, role: "admin" }, versionId);
-  const save = () => saveGrade(db, { id: g.id, role: "grader" }, { taskId: t.id, studentId: s.id, answers: complete(rubric), rubricVersionId: versionId, confirmResubmit: true });
+  // the responses-sheet row only goes out for an approved grade (S9): `save` leaves the grade as the reviewer's approval would
+  const save = (approve = true) => {
+    const r = saveGrade(db, { id: g.id, role: "grader" }, { taskId: t.id, studentId: s.id, answers: complete(rubric), rubricVersionId: versionId, confirmResubmit: true });
+    if (approve) markApproved(db, r.grade.id, admin.id);
+    return r;
+  };
   return { save, taskId: t.id };
 }
 

@@ -5,7 +5,8 @@ import type { SubmitResult } from "@/components/workspace/SheetHost";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
-import { approveAll, approveGrade, editAndApprove, remindMe, returnGrade } from "@/lib/review/review";
+import { appendApproved, approveAll, approveGrade, editAndApprove, remindMe, returnGrade } from "@/lib/review/review";
+import { responsesSheet } from "../../_lib/sheets";
 import type { Answers } from "@/lib/rubrics/model";
 
 export type ReviewActionResult = { ok?: true; error?: string; message?: string };
@@ -29,7 +30,8 @@ function refresh(taskId?: number) {
 export async function approveAction(gradeId: number): Promise<ReviewActionResult> {
   const user = await requireUser();
   try {
-    approveGrade(getDb(), actorOf(user), Number(gradeId));
+    const r = approveGrade(getDb(), actorOf(user), Number(gradeId));
+    if (r.appendPending) await appendApproved(getDb(), [r.gradeId], responsesSheet);
   } catch (error) {
     return refusal(error);
   }
@@ -57,6 +59,7 @@ export async function editApproveAction(taskId: number, studentId: number, answe
   } catch (error) {
     return refusal(error);
   }
+  if (result.appendPending) await appendApproved(getDb(), [result.grade.id], responsesSheet);
   revalidatePath(`/review/${taskId}/${studentId}`);
   refresh(Number(taskId));
   return { ok: true, points: result.points };
@@ -66,6 +69,7 @@ export async function approveAllAction(taskId: number): Promise<ReviewActionResu
   const user = await requireUser();
   try {
     const r = approveAll(getDb(), actorOf(user), Number(taskId));
+    await appendApproved(getDb(), r.appendIds, responsesSheet);
     refresh(Number(taskId));
     return { ok: true, message: `Approved ${r.approved} grade${r.approved === 1 ? "" : "s"}; ${r.held} need${r.held === 1 ? "s" : ""} a look.` };
   } catch (error) {

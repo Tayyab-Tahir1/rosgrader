@@ -17,6 +17,7 @@ import { SheetsApiError } from "@/lib/google/sheets";
 import { appendGradeToSheet, findGradeRow, SENDING_STALE_MS, type SheetsPort, sheetRetryable } from "./sheet-append";
 import { currentGrade, loadGradeDraft, olderSheetNotice, saveGrade, saveGradeDraft } from "./save";
 import { assignFixtureRubric } from "./testing/rubric";
+import { markApproved } from "@/lib/review/testing";
 
 const HEADER = (JSON.parse(readFileSync(path.resolve(process.cwd(), "../../fixtures/google/task-2-header.json"), "utf8")) as { values: string[][] }).values[0];
 const SHEET = "1SyntheticResponsesSheet0123456789";
@@ -289,18 +290,24 @@ describe("grade save", () => {
       };
       return { p, rows, calls, setMode: (m: Mode) => (mode = m) };
     }
+    /** A grade the reviewing admin has approved (only approved grades go to the sheet). */
+    const save = (input: Parameters<typeof saveGrade>[2]) => {
+      const r = saveGrade(db, G(), input);
+      markApproved(db, r.grade.id, w.admin.id);
+      return r;
+    };
     const enable = () => {
       updateTaskSettings(db, A(), w.taskId, { appendToSheet: true });
       db.update(tasks).set({ responsesSheetId: SHEET }).where(eq(tasks.id, w.taskId)).run();
     };
 
     it("is off by default; when on, appends one row matching the header, once", async () => {
-      const off = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const off = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       expect(off.appendPending).toBe(false);
       expect(await appendGradeToSheet(db, off.grade.id, port().p)).toMatchObject({ status: "skipped" });
 
       enable();
-      const on = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
+      const on = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
       expect(on.appendPending).toBe(true);
       const { p, rows } = port();
       expect(await appendGradeToSheet(db, on.grade.id, p)).toEqual({ status: "appended", sheetRow: 2 });
@@ -315,7 +322,7 @@ describe("grade save", () => {
 
     it("a definite 4xx is a plain failure: the retry appends without reading the sheet first", async () => {
       enable();
-      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const r = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       const sheet = port({ mode: "4xx" });
       expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "failed" });
       const g = db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
@@ -329,7 +336,7 @@ describe("grade save", () => {
 
     it("written then timed out: the grade is 'unknown', and the retry finds the row instead of appending again", async () => {
       enable();
-      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const r = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       const sheet = port({ mode: "write-then-timeout" });
       expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "unknown" });
       const g = db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
@@ -344,7 +351,7 @@ describe("grade save", () => {
 
     it("5xx and network errors are ambiguous too; a reconcile that finds nothing appends once", async () => {
       enable();
-      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const r = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       const sheet = port({ mode: "5xx" });
       expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "unknown" });
       sheet.setMode("network");
@@ -357,7 +364,7 @@ describe("grade save", () => {
 
     it("an ambiguous grade is never appended blind: if the sheet cannot be read, it stays 'unknown'", async () => {
       enable();
-      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const r = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       expect(await appendGradeToSheet(db, r.grade.id, port({ mode: "write-then-timeout" }).p)).toMatchObject({ status: "unknown" });
       const unreadable = port({ readFails: true });
       expect(await appendGradeToSheet(db, r.grade.id, unreadable.p)).toMatchObject({ status: "unknown" });
@@ -387,7 +394,7 @@ describe("grade save", () => {
 
     it("a connector that cannot even connect is recorded as failed (not left pending)", async () => {
       enable();
-      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const r = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       const outcome = await appendGradeToSheet(db, r.grade.id, async () => {
         throw new Error("GOOGLE_SA_JSON is not set");
       });
@@ -399,14 +406,14 @@ describe("grade save", () => {
 
     it("two concurrent sends append one row; a replaced grade is never sent", async () => {
       enable();
-      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const r = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       const { p, rows } = port();
       const [a, b] = await Promise.all([appendGradeToSheet(db, r.grade.id, p), appendGradeToSheet(db, r.grade.id, p)]);
       expect(rows).toHaveLength(1);
       expect([a.status, b.status].sort()).toEqual(["appended", "skipped"]);
 
-      const second = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
-      const third = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
+      const second = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
+      const third = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
       expect(await appendGradeToSheet(db, second.grade.id, p)).toMatchObject({ status: "skipped", reason: /newer grade/ });
       expect(await appendGradeToSheet(db, third.grade.id, p)).toMatchObject({ status: "appended" });
       expect(rows).toHaveLength(2);
@@ -414,7 +421,7 @@ describe("grade save", () => {
 
     it("a send that died mid-way can be retried once it is stale", async () => {
       enable();
-      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const r = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       const t0 = new Date();
       db.update(grades).set({ sheetStatus: "sending", updatedAt: t0 }).where(eq(grades.id, r.grade.id)).run();
       const g = () => db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
@@ -430,7 +437,7 @@ describe("grade save", () => {
 
     it("a stale send whose row did reach the sheet is reconciled, not appended again", async () => {
       enable();
-      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const r = save({ taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
       // the first attempt wrote the row and the process died before recording it
       const sheet = port({ mode: "write-then-timeout" });
       await appendGradeToSheet(db, r.grade.id, sheet.p);

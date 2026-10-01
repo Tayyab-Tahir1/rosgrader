@@ -8,6 +8,8 @@ import { appendRow, readHeader, RESPONSES_TAB, type SheetsClient, SheetsApiError
 import { own, type Rubric, rubricSchema, unitsOf } from "@/lib/rubrics/model";
 import { isAllowlisted, SafeModeBlocked } from "@/lib/safety/guard";
 import { getSafetyMode } from "@/lib/safety/mode";
+import { reviewBucket } from "@/lib/review/state";
+import { loadScores, scoreKey } from "./repo";
 
 /** What the append needs from Google Sheets (the real client, or a fake in tests). */
 export interface SheetsPort {
@@ -117,7 +119,8 @@ export function findGradeRow(header: string[], rows: string[][], ours: string[],
  * - anything that may have reached the sheet (timeout, 5xx, network error, a send that died) is `unknown`, and
  *   its retry first reads the tab back: a row with this grade's timestamp and codes is recorded as appended
  *   instead of sending it again. If the tab cannot be read, the grade stays `unknown`.
- * Only the current grade goes out: a resubmitted grade is a new grade row, i.e. a correction row. `sheets` may be a
+ * Only the current, **approved** grade goes out (the reviewing admin's approval triggers it): a resubmitted grade is
+ * a new grade row, i.e. a correction row once its predecessor was approved and appended. `sheets` may be a
  * connector, so a failure to connect is recorded like any other.
  */
 export async function appendGradeToSheet(db: Db, gradeId: number, sheets: SheetsPort | (() => Promise<SheetsPort>), now = new Date()): Promise<AppendOutcome> {
@@ -126,6 +129,10 @@ export async function appendGradeToSheet(db: Db, gradeId: number, sheets: Sheets
   if (g.sheetStatus === "appended" && g.sheetRow) return { status: "appended", sheetRow: g.sheetRow };
   if (g.sheetStatus === "none") return { status: "skipped", reason: "sheet output is off for this task" };
   if (!g.isCurrent) return { status: "skipped", reason: "a newer grade replaced this one" };
+  // Only an approved version goes to the sheet (S9): the grader's Submit alone never does, and a grade that changed
+  // after its approval waits for the reviewer again.
+  const final = loadScores(db, [g.taskId]).get(scoreKey(g.taskId, g.studentId))?.final ?? null;
+  if (reviewBucket(g, final) !== "approved") return { status: "skipped", reason: "waiting for approval" };
   const task = db.select().from(tasks).where(eq(tasks.id, g.taskId)).get();
   if (!task?.responsesSheetId || !g.rubricVersionId) return { status: "skipped", reason: "no responses sheet linked" };
   // Safe mode (PLAN §3): nothing reaches a real sheet. A test grade never goes to a real sheet in live mode either;

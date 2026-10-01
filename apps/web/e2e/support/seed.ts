@@ -7,6 +7,7 @@ import { type DemoCourse, seedDemoCourse } from "@/lib/allocation/testing/demo-c
 import { allocations, analysisRuns, grades, submissions, tasks, users } from "@/lib/db/schema";
 import { submissionDir } from "@/lib/files/paths";
 import { saveGrade } from "@/lib/grades/save";
+import { markApproved } from "@/lib/review/testing";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { unitsOf } from "@/lib/rubrics/model";
 import { getTaskRubricVersionId, getVersionForGrading } from "@/lib/rubrics/repo";
@@ -109,4 +110,15 @@ export function gradeForScreens(demo: DemoCourse, studentIndex: number): void {
     else if (u.required) answers[u.key] = u.role === "student_comment" ? "Clean package and correct topics. The publish rate is 1 Hz instead of 2 Hz (−1)." : "—";
   }
   saveGrade(db, actor, { taskId: t2, studentId: student.id, answers, rubricVersionId: versionId });
+}
+
+/**
+ * Approve every current grade of a task the way the reviewing admin's Approve leaves them (final score and comment hash
+ * at this moment) — for specs that exercise what comes after the review (Publish). The review flow itself has its own spec.
+ */
+export function approveTaskGrades(taskId: number, reviewerId: number): number {
+  const db = openDb(path.join(process.env.E2E_DATA_DIR!, "rosgrader.sqlite"));
+  const current = db.select().from(grades).where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true))).all();
+  for (const g of current) markApproved(db, g.id, reviewerId);
+  return current.length;
 }

@@ -8,6 +8,7 @@ import { parseReport, similarityHits, similarityLevel } from "@/lib/checker-clie
 import type { Db } from "@/lib/db/db";
 import { allocations, analysisRuns, type Grade, grades, students, submissions, tasks, users } from "@/lib/db/schema";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
+import { appendGradeToSheet } from "@/lib/grades/sheet-append";
 import { saveCounts, type SaveCounts, type SaveGradeInput, type SaveGradeResult, saveGradeIn } from "@/lib/grades/save";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { enqueueMail } from "@/lib/mail/outbox";
@@ -205,7 +206,7 @@ export function approveGrade(db: Db, actor: Actor, gradeId: number, now: Date = 
       if (reviewBucket(grade, final) === "approved") return { gradeId, approved: false, appendPending: false };
       stamp(tx, grade, reviewer.id, final, now);
       audit(tx, { actorId: reviewer.id, action: "review.approve", target: `grade:${gradeId}`, meta: { gradeId, taskId: grade.taskId, studentId: grade.studentId, final } }, now);
-      return { gradeId, approved: true, appendPending: false };
+      return { gradeId, approved: true, appendPending: grade.sheetStatus === "pending" };
     },
     { behavior: "immediate" },
   );
@@ -314,6 +315,14 @@ export function editAndApprove(db: Db, actor: Actor, input: SaveGradeInput, now:
   );
 }
 
+/**
+ * Send the responses-sheet rows of just-approved grades (per-task toggle, safe-mode rules and retry logic live in
+ * `appendGradeToSheet`, which itself refuses anything not approved). A failure is recorded on the grade, never thrown.
+ */
+export async function appendApproved(db: Db, gradeIds: number[], sheets: Parameters<typeof appendGradeToSheet>[2], now: Date = new Date()): Promise<void> {
+  for (const id of gradeIds) await appendGradeToSheet(db, id, sheets, now);
+}
+
 export interface HeldGrade {
   row: ReviewRow;
   reasons: string[];
@@ -356,7 +365,7 @@ export function previewApproveAll(db: Db, actor: Actor, taskId: number): Approve
 }
 
 /** Reviewer: approve every plain submitted grade of a task (see `previewApproveAll`). Idempotent; one audit entry per grade. */
-export function approveAll(db: Db, actor: Actor, taskId: number, now: Date = new Date()): { approved: number; held: number } {
+export function approveAll(db: Db, actor: Actor, taskId: number, now: Date = new Date()): { approved: number; held: number; appendIds: number[] } {
   return db.transaction(
     (tx) => {
       const task = tx.select({ courseId: tasks.courseId }).from(tasks).where(eq(tasks.id, taskId)).get();
@@ -366,6 +375,7 @@ export function approveAll(db: Db, actor: Actor, taskId: number, now: Date = new
       const preview = previewApproveAll(tx as Db, actor, taskId);
       const finals = loadScores(tx, [taskId]);
       let approved = 0;
+      const appendIds: number[] = [];
       for (const row of preview.approvable) {
         const grade = tx.select().from(grades).where(eq(grades.id, row.gradeId)).get()!;
         const final = finals.get(scoreKey(taskId, row.studentId))?.final;
@@ -373,9 +383,10 @@ export function approveAll(db: Db, actor: Actor, taskId: number, now: Date = new
         stamp(tx, grade, reviewer.id, final, now);
         audit(tx, { actorId: reviewer.id, action: "review.approve", target: `grade:${grade.id}`, meta: { gradeId: grade.id, taskId, studentId: row.studentId, final, via: "approve_all" } }, now);
         approved += 1;
+        if (grade.sheetStatus === "pending") appendIds.push(grade.id);
       }
       audit(tx, { actorId: reviewer.id, action: "review.approve_all", target: `task:${taskId}`, meta: { approved, held: preview.held.length } }, now);
-      return { approved, held: preview.held.length };
+      return { approved, held: preview.held.length, appendIds };
     },
     { behavior: "immediate" },
   );

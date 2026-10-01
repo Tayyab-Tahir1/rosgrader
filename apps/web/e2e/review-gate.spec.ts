@@ -1,8 +1,11 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { makeUser } from "@/lib/allocation/testing/synthetic";
-import { courses, grades, users } from "@/lib/db/schema";
+import { encrypt } from "@/lib/crypto";
+import { courses, grades, publishLog, tasks, users } from "@/lib/db/schema";
 import { closeContexts, newContext } from "./support/contexts";
 import { e2eDb, gradeForScreens, prepareReview, seedCourse } from "./support/seed";
 
@@ -23,6 +26,12 @@ test.beforeAll(() => {
   // a second admin who joined after the bootstrap admin (the first admin = the reviewer by default)
   const bravo = makeUser(db, "admin", "Admin Second", SECOND_ADMIN, new Date(Date.now() + 60_000));
   db.update(users).set({ graderCode: "900777" }).where(eq(users.id, bravo.id)).run();
+  // Publish reads the assignment through the admin's own Moodle token (the Moodle itself is faked in the app)
+  process.env.ROSGRADER_SECRET_KEY = process.env.E2E_SECRET_KEY;
+  for (const u of [demo.admin.id, bravo.id]) db.update(users).set({ encMoodleToken: encrypt("synthetic-moodle-token") }).where(eq(users.id, u)).run();
+  db.update(tasks).set({ assignId: 7_100_000 + demo.tasks.t2.id }).where(eq(tasks.id, demo.tasks.t2.id)).run();
+  // the synthetic Task 2 sheet is worth more than the fake Moodle's default maximum of 10
+  writeFileSync(path.join(process.env.E2E_DATA_DIR!, "e2e-publish-max.json"), "100");
   // Student 01 is Grader Alpha's, to do on Task 2 and never opened
   studentIndex = 0;
 });
@@ -143,6 +152,49 @@ test("the grader sees the note on the queue and the sheet, resubmits, and the re
   const g = db.select().from(grades).where(and(eq(grades.studentId, student.id), eq(grades.taskId, demo.tasks.t2.id), eq(grades.isCurrent, true))).get()!;
   expect(g).toMatchObject({ reviewStatus: "approved", graderId: demo.graders[0].id });
   expect(g.editedBy).not.toBeNull();
+});
+
+test("Publish: only the approved grade is ready; admin B sees it read-only; the reviewer's Dry run works in safe mode", async ({ browser }) => {
+  const student = demo.students[studentIndex];
+  const t2 = demo.tasks.t2.id;
+  const bravo = await signIn(browser, SECOND_ADMIN);
+  await bravo.goto(`/admin/tasks/${t2}/publish`);
+  await expect(bravo.getByTestId("publish-reviewer-only")).toContainText("Only Admin Bootstrap can publish");
+  await expect(bravo.getByTestId("publish-dry-run")).toBeDisabled();
+  const bRow = bravo.locator(`[data-testid=publish-row][data-student="${student.fullName}"]`);
+  await expect(bRow.getByTestId("publish-status")).toContainText("Ready");
+
+  const reviewer = await signIn(browser, "admin.bootstrap@example.test");
+  await reviewer.goto(`/admin/tasks/${t2}/publish`);
+  await expect(reviewer.getByTestId("publish-reviewer-only")).toHaveCount(0);
+  await expect(reviewer.getByTestId("publish-dry-run-note")).toContainText("Dry run");
+  await expect(reviewer.locator(`[data-testid=publish-row][data-student="${student.fullName}"]`).getByTestId("publish-status")).toContainText("Ready");
+  // every other graded student of Task 2 is still waiting for review
+  await expect(reviewer.getByTestId("publish-summary")).toContainText("1 ready");
+  await expect(reviewer.getByTestId("publish-summary")).toContainText(/\d+ awaiting review/);
+  await reviewer.getByTestId("publish-dry-run").click();
+  await expect(reviewer.getByTestId("publish-result")).toContainText("Dry run: 1 grade recorded");
+  const logs = e2eDb().select().from(publishLog).where(eq(publishLog.taskId, t2)).all();
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toMatchObject({ dryRun: true, status: "dry_run", studentId: student.id });
+
+  // an adjustment by admin B after approval makes it "changed after approval": not ready any more
+  await bravo.goto(`/admin/tasks/${t2}/grades`);
+  await bravo.getByRole("button", { name: `Adjust points for ${student.fullName}` }).click();
+  const dialog = bravo.getByTestId("adjust-dialog");
+  await dialog.getByLabel(/Points/).fill("-1");
+  await dialog.getByLabel("Reason").fill("style: unused imports");
+  await dialog.getByRole("button", { name: "Add adjustment" }).click();
+  await expect(dialog).toBeHidden();
+  await reviewer.goto(`/admin/tasks/${t2}/publish`);
+  await expect(reviewer.locator(`[data-testid=publish-row][data-student="${student.fullName}"]`).getByTestId("publish-status")).toContainText("Changed after approval");
+  await reviewer.goto(`/admin/review?tab=changed&task=${t2}`);
+  await expect(reviewer.locator(`[data-testid=review-row][data-student="${student.fullName}"]`)).toBeVisible();
+  // the reviewer approves it again and it is ready once more
+  await reviewer.locator(`[data-testid=review-row][data-student="${student.fullName}"]`).getByRole("link", { name: student.fullName }).click();
+  await reviewer.getByTestId("approve-button").click();
+  await reviewer.goto(`/admin/tasks/${t2}/publish`);
+  await expect(reviewer.locator(`[data-testid=publish-row][data-student="${student.fullName}"]`).getByTestId("publish-status")).toContainText("Ready");
 });
 
 test("the first admin changes the reviewer: the old reviewer loses the buttons, the new one has them", async ({ browser }) => {

@@ -78,20 +78,8 @@ export async function submitGradeAction(taskId: number, studentId: number, answe
   } catch (error) {
     return refusal(error);
   }
-  let sheet = "not sent";
-  if (result.appendPending) {
-    const outcome = await appendGradeToSheet(getDb(), result.grade.id, responsesSheet);
-    sheet =
-      outcome.status === "appended"
-        ? `row ${outcome.sheetRow}`
-        : outcome.status === "failed"
-          ? `failed: ${outcome.error}`
-          : outcome.status === "unknown"
-            ? `may already be in the sheet: ${outcome.error}`
-            : outcome.reason === "safe mode" || outcome.reason === "test grade"
-              ? `not sent — ${outcome.reason}`
-              : "skipped";
-  }
+  // the responses-sheet row goes out when the reviewing admin approves the grade, not now
+  const sheet = result.appendPending ? "after approval" : "not sent";
   revalidatePath(`/review/${taskId}/${studentId}`);
   revalidatePath(`/queue/${taskId}`);
   return { ok: true, points: result.points, sheet };

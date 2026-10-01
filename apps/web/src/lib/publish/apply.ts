@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gt } from "drizzle-orm";
 import { audit } from "@/lib/audit";
-import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import { sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { grades, publishLog } from "@/lib/db/schema";
-import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { loadTask } from "@/lib/allocation/access";
+import { assertReviewer } from "@/lib/review/reviewer";
 import { assertOutboundAllowed, SafeModeBlocked } from "@/lib/safety/guard";
 import { buildPublishPreview, type PublishMode, type PublishRow, SENDABLE } from "./preview";
 import type { AssignmentInfo, PublishPort, WorkflowState } from "./types";
@@ -58,8 +58,10 @@ function errorText(error: unknown): string {
  * Every attempt is logged per student; the run is audited.
  */
 export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now: Date = new Date()): Promise<ApplyResult> {
-  assertAdmin(db, actor);
-  assertTaskWritable(db, input.taskId);
+  // Only the course's reviewing admin publishes (Apply and Dry run alike); everyone else gets the preview read-only.
+  const task = loadTask(db, input.taskId);
+  if (task.courseId === null) throw new DomainError("task_without_course", "Task is not attached to a course");
+  assertReviewer(db, actor, task.courseId);
   const preview = buildPublishPreview(db, actor, input.taskId, input.assignment, { includeAdjustments: input.includeAdjustments });
   if (preview.readOnly) throw new DomainError("course_archived", "This course is archived or the assignment was removed: publishing is read-only.");
   const workflow = input.assignment.markingWorkflow ? (input.workflowState ?? "") : "";

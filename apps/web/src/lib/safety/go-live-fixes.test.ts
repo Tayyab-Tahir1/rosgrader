@@ -8,6 +8,7 @@ import { addAdjustment, setOverride } from "@/lib/grades/adjustments";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { buildPublishPreview } from "@/lib/publish/preview";
 import type { AssignmentInfo } from "@/lib/publish/types";
+import { markApproved } from "@/lib/review/testing";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { countTestAdjustments, goLive } from "./mode";
 
@@ -39,7 +40,12 @@ beforeEach(() => {
   });
 });
 
-const preview = () => buildPublishPreview(db, admin, taskId, POINTS).rows;
+/** What the reviewer's approval leaves behind: publishing needs approved current grades. */
+const approveCurrent = () => db.select().from(grades).where(and(eq(grades.isCurrent, true), eq(grades.isTest, false))).all().forEach((g) => markApproved(db, g.id, admin.id));
+const preview = () => {
+  approveCurrent();
+  return buildPublishPreview(db, admin, taskId, POINTS).rows;
+};
 const live = (discard: boolean) => goLive(db, admin, { confirm: "LIVE", discardTestGrades: discard }, ENV, T0);
 
 describe("fix 1: overrides and adjustments entered in safe mode never leak into live", () => {
