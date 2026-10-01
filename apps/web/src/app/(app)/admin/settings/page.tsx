@@ -9,7 +9,11 @@ import { getDb } from "@/lib/db/db";
 import { formatDateTime } from "@/lib/format";
 import { maskEmail, maskValue, safeMailTo, safeMoodleCourses, safeSheetIds } from "@/lib/safety/config";
 import { safetyOverview } from "@/lib/safety/mode";
-import { goLiveAction, goSafeAction } from "./actions";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Input } from "@/components/ui/input";
+import { PRESETS } from "@/lib/ai/providers";
+import { getAiDefaults } from "@/lib/ai/vault";
+import { goLiveAction, goSafeAction, setAiDefaultsAction } from "./actions";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -28,7 +32,8 @@ function Allowlist({ label, env, values, testId }: { label: string; env: string;
 
 export default async function SettingsPage({ searchParams }: PageProps<"/admin/settings">) {
   await requireAdmin();
-  const { switched } = await searchParams;
+  const { switched, ai, aierror } = await searchParams;
+  const defaults = getAiDefaults(getDb());
   const o = safetyOverview(getDb());
   const live = o.mode === "live";
   return (
@@ -77,6 +82,28 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
           <Allowlist label="Google spreadsheets" env="ROSGRADER_SAFE_SHEET_IDS" values={[...safeSheetIds()].map(maskValue)} testId="allow-sheets" />
           <Allowlist label="Email recipients" env="ROSGRADER_SAFE_MAIL_TO" values={[...safeMailTo()].map(maskEmail)} testId="allow-mail" />
         </div>
+      </Section>
+      <Section title="AI assistant" description="A default provider and model for the suggestions. Graders add their own free key under Profile; nobody else can see or use it.">
+        <form action={setAiDefaultsAction} className="flex flex-wrap items-end gap-3 px-5 pb-5 text-[0.8125rem]" data-testid="ai-defaults">
+          <label className="grid gap-1">
+            Default provider
+            <NativeSelect name="provider" defaultValue={defaults.provider ?? ""} className="w-56">
+              <option value="">None</option>
+              {PRESETS.filter((p) => !p.disabled).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </NativeSelect>
+          </label>
+          <label className="grid gap-1">
+            Default model
+            <Input name="model" defaultValue={defaults.model ?? ""} placeholder="preset default" className="w-64" autoComplete="off" />
+          </label>
+          <Button variant="outline">Save default</Button>
+          {ai === "saved" && <span role="status" className="text-pass">Saved.</span>}
+          {typeof aierror === "string" && <span role="alert" className="text-danger">{aierror}</span>}
+        </form>
       </Section>
     </>
   );

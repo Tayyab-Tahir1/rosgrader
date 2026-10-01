@@ -6,6 +6,7 @@ import type { GoLiveState } from "@/components/safety/GoLiveDialog";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
+import { setAiDefaults } from "@/lib/ai/vault";
 import { goLive, goSafe } from "@/lib/safety/mode";
 
 export async function goLiveAction(_prev: GoLiveState, formData: FormData): Promise<GoLiveState> {
@@ -29,4 +30,17 @@ export async function goSafeAction(): Promise<void> {
   }
   revalidatePath("/", "layout");
   redirect("/admin/settings?switched=safe");
+}
+
+/** Course-wide default AI provider/model (a preference; graders still use their own keys, which admins never see). */
+export async function setAiDefaultsAction(formData: FormData): Promise<void> {
+  const admin = await requireAdmin();
+  try {
+    setAiDefaults(getDb(), actorOf(admin), { provider: String(formData.get("provider") ?? "") || null, model: String(formData.get("model") ?? "") || null });
+  } catch (error) {
+    if (!(error instanceof DomainError)) throw error;
+    redirect(`/admin/settings?aierror=${encodeURIComponent(error.message)}`);
+  }
+  revalidatePath("/admin/settings");
+  redirect("/admin/settings?ai=saved");
 }

@@ -4,6 +4,8 @@ import { CheckCheck, CircleCheckBig, FilePenLine, History, MessageSquarePlus, Se
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { AiSuggestionsPanel } from "@/components/ai/AiSuggestionsPanel";
+import type { AiHostConfig } from "@/components/ai/types";
 import { GradingSheet, type SheetLayout } from "@/components/rubric/GradingSheet";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -37,6 +39,8 @@ export interface SheetHostProps {
   submit: (answers: Answers, versionId: number, confirmResubmit: boolean) => Promise<SubmitResult>;
   /** Evidence one-liner click → open the file in the code pane (panel layout). */
   onEvidence?: (key: string) => void;
+  /** Optional AI suggestions for the rows that need the grader (never automatic, never pre-selected). */
+  ai?: AiHostConfig;
   /** Rendered next to the sheet in the panel layout (the workspace passes the three panes). */
   children?: (sheet: ReactNode, layout: SheetLayout) => ReactNode;
 }
@@ -213,11 +217,36 @@ export function SheetHost(props: SheetHostProps) {
     />
   );
 
+  const aiAnswered = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const u of units) {
+      const v = own(answers, u.key);
+      if (typeof v === "string" && v) out[u.key] = v;
+    }
+    return out;
+  }, [answers, units]);
+  const useNarrative = (text: string) => {
+    if (!commentUnit) return;
+    const current = own(answers, commentUnit.key);
+    const existing = typeof current === "string" ? current.trim() : "";
+    onChange({ ...answers, [commentUnit.key]: existing ? `${existing}\n\n${text}` : text });
+  };
+  const aiPanel =
+    props.ai && mode === "complete" ? (
+      <AiSuggestionsPanel config={props.ai} answered={aiAnswered} onAccept={(key, option) => onChange({ ...answers, [key]: option })} onUseNarrative={useNarrative} />
+    ) : null;
+
   const withNotice = props.notice ? (
     <>
       <p role="note" className="mx-4 mt-3 flex items-start gap-1.5 rounded-[var(--p-radius-2)] border border-warn/30 bg-warn-bg px-3 py-2 text-xs text-warn" data-testid="older-sheet-notice">
         <History className="mt-px size-3.5 shrink-0" aria-hidden /> {props.notice}
       </p>
+      {aiPanel}
+      {sheet}
+    </>
+  ) : aiPanel ? (
+    <>
+      {aiPanel}
       {sheet}
     </>
   ) : (

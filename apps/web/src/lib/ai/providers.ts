@@ -1,0 +1,290 @@
+import { DomainError } from "@/lib/auth/types";
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  /** OpenAI-compatible base URL (`/chat/completions` and `/models` hang off it); null for "custom". */
+  baseUrl: string | null;
+  /** Where a grader gets a (free) key. */
+  keyUrl: string | null;
+  keyHint: string;
+  defaultModel: string | null;
+  /** Rough default; the grader can still switch screenshots off or on in the panel. */
+  vision: boolean;
+  /** Listed but not usable yet. */
+  disabled?: boolean;
+  note?: string;
+}
+
+/**
+ * Extension point for "Sign in with ChatGPT" (PLAN §3 "AI"): OpenAI's flow can't be used by a hosted site yet
+ * (commercial-partner approval, Plus/Pro only, desktop/CLI focus). The slot exists so the UI and settings already
+ * know the id; there is deliberately NO implementation — `createProvider("chatgpt-plan", …)` refuses. When OpenAI
+ * opens it to us, add an `AiProvider` here whose `chat()` goes through the plan's endpoint and drop `disabled`.
+ */
+export const CHATGPT_PLAN_ID = "chatgpt-plan";
+
+export const PRESETS: readonly ProviderPreset[] = [
+  {
+    id: "gemini",
+    label: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+    keyUrl: "https://aistudio.google.com/apikey",
+    keyHint: "Sign in with a Google account, choose “Create API key” and copy it. The free tier is enough for grading.",
+    defaultModel: "gemini-2.5-flash",
+    vision: true,
+  },
+  {
+    id: "groq",
+    label: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    keyUrl: "https://console.groq.com/keys",
+    keyHint: "Create a free account, open API Keys → Create API Key.",
+    defaultModel: "llama-3.3-70b-versatile",
+    vision: false,
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    keyUrl: "https://openrouter.ai/keys",
+    keyHint: "Create an account, then Keys → Create Key. Models whose name ends in “:free” cost nothing.",
+    defaultModel: "meta-llama/llama-3.3-70b-instruct:free",
+    vision: false,
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    keyUrl: "https://platform.openai.com/api-keys",
+    keyHint: "An OpenAI API key (billing required — this is not the ChatGPT subscription).",
+    defaultModel: "gpt-4o-mini",
+    vision: true,
+  },
+  {
+    id: "custom",
+    label: "Custom (base URL)",
+    baseUrl: null,
+    keyUrl: null,
+    keyHint: "Any OpenAI-compatible server — e.g. the TalTech HPC llama.cpp endpoint. Enter its base URL (ending in /v1) and its key.",
+    defaultModel: null,
+    vision: false,
+  },
+  {
+    id: CHATGPT_PLAN_ID,
+    label: "ChatGPT plan",
+    baseUrl: null,
+    keyUrl: null,
+    keyHint: "",
+    defaultModel: null,
+    vision: false,
+    disabled: true,
+    note: "Coming when OpenAI opens “Sign in with ChatGPT” to us.",
+  },
+];
+
+export function presetOf(id: string): ProviderPreset | undefined {
+  return PRESETS.find((p) => p.id === id);
+}
+
+/** Models that take images, by name — a hint only; the panel lets the grader override it. */
+export function modelSupportsVision(provider: string, model: string | null | undefined): boolean {
+  const m = (model ?? "").toLowerCase();
+  if (/vision|llava|pixtral|-vl|vl-|gpt-4o|gpt-4\.1|gpt-5|gemini|claude/.test(m)) return true;
+  return presetOf(provider)?.vision === true && m === "";
+}
+
+export class AiProviderError extends DomainError {
+  constructor(
+    readonly status: number | null,
+    message: string,
+  ) {
+    super("ai_provider_error", message);
+    this.name = "AiProviderError";
+  }
+}
+
+export interface ChatImage {
+  mime: string;
+  base64: string;
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatRequest {
+  system: string;
+  messages: ChatMessage[];
+  /** Attached to the last user message (vision models). */
+  images?: ChatImage[];
+  maxTokens?: number;
+}
+
+export interface ChatResponse {
+  text: string;
+  promptTokens: number;
+  completionTokens: number;
+}
+
+export interface AiProvider {
+  readonly id: string;
+  readonly label: string;
+  readonly model: string;
+  chat(request: ChatRequest): Promise<ChatResponse>;
+}
+
+/** Hostnames/IPs a grader may not aim the server at (loopback, private ranges, link-local, metadata). */
+function isInternalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    const [a, b] = h.split(".").map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (h.includes(":")) return h === "::1" || h === "::" || h.startsWith("fe80") || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("::ffff:");
+  return false;
+}
+
+/**
+ * Validate a custom base URL. The server will call it with a grader's key, so it must not be an internal address:
+ * https only, no credentials in the URL, no loopback/private/link-local host — unless the host is listed in
+ * `ROSGRADER_AI_ALLOWED_HOSTS` (an admin's explicit opt-in, e.g. the HPC llama.cpp server).
+ */
+export function checkCustomBaseUrl(raw: string, env: Record<string, string | undefined> = process.env): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new DomainError("invalid_base_url", "That doesn't look like a URL (use https://host/v1).");
+  }
+  const allowed = (env.ROSGRADER_AI_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  const listed = allowed.includes(url.hostname.toLowerCase());
+  if (url.username || url.password) throw new DomainError("invalid_base_url", "Don't put credentials in the URL.");
+  if (!listed) {
+    if (url.protocol !== "https:") throw new DomainError("invalid_base_url", "The base URL must use https.");
+    if (isInternalHost(url.hostname)) throw new DomainError("invalid_base_url", "That address is internal to the server and can't be used. Ask an admin to allow the host (ROSGRADER_AI_ALLOWED_HOSTS).");
+  } else if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new DomainError("invalid_base_url", "The base URL must use http or https.");
+  }
+  url.hash = "";
+  url.search = "";
+  return url.toString().replace(/\/+$/, "") + "/";
+}
+
+/** The base URL of a provider choice: the preset's, or the validated custom one. */
+export function resolveBaseUrl(provider: string, customBaseUrl: string | null, env: Record<string, string | undefined> = process.env): string {
+  if (provider === CHATGPT_PLAN_ID) throw new DomainError("provider_unavailable", "The ChatGPT plan isn't available yet.");
+  const preset = presetOf(provider);
+  if (!preset) throw new DomainError("unknown_provider", "Unknown AI provider.");
+  if (preset.baseUrl) return preset.baseUrl.replace(/\/+$/, "") + "/";
+  if (!customBaseUrl) throw new DomainError("invalid_base_url", "Enter the server's base URL.");
+  return checkCustomBaseUrl(customBaseUrl, env);
+}
+
+/** Make a provider's error text safe to show: single line, short, with the key removed. */
+export function scrubError(text: string, apiKey: string): string {
+  let t = text;
+  if (apiKey.length >= 6) t = t.split(apiKey).join("[key]");
+  return t.replace(/\s+/g, " ").trim().slice(0, 300);
+}
+
+const TIMEOUT_MS = 60_000;
+
+function httpFailure(status: number, body: string, apiKey: string): AiProviderError {
+  let detail = "";
+  try {
+    const j = JSON.parse(body) as { error?: { message?: string } | string; message?: string };
+    detail = typeof j.error === "string" ? j.error : (j.error?.message ?? j.message ?? "");
+  } catch {
+    detail = body;
+  }
+  detail = scrubError(detail, apiKey);
+  if (status === 401 || status === 403) return new AiProviderError(status, `The provider rejected the key (HTTP ${status}). Check that it is correct and still active.${detail ? ` Provider says: ${detail}` : ""}`);
+  if (status === 404) return new AiProviderError(status, `The provider doesn't know that model or address (HTTP 404).${detail ? ` Provider says: ${detail}` : ""}`);
+  if (status === 429) return new AiProviderError(status, `The provider's rate limit or free quota is used up (HTTP 429). Wait a bit or pick another model.${detail ? ` Provider says: ${detail}` : ""}`);
+  return new AiProviderError(status, `The provider returned HTTP ${status}.${detail ? ` ${detail}` : ""}`);
+}
+
+async function send(doFetch: FetchLike, url: string, init: RequestInit, apiKey: string): Promise<unknown> {
+  let res: Response;
+  try {
+    res = await doFetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (error) {
+    const timeout = error instanceof DOMException && error.name === "TimeoutError";
+    throw new AiProviderError(null, timeout ? "The provider didn't answer in time." : `Couldn't reach the provider: ${scrubError(error instanceof Error ? error.message : String(error), apiKey)}`);
+  }
+  const text = await res.text();
+  if (!res.ok) throw httpFailure(res.status, text, apiKey);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new AiProviderError(res.status, "The provider's answer wasn't JSON.");
+  }
+}
+
+interface ChatCompletion {
+  choices?: { message?: { content?: string | { type?: string; text?: string }[] | null } }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+}
+
+/** An OpenAI-compatible chat provider (plain `fetch`; no vendor SDK). */
+export function createProvider(opts: { id: string; apiKey: string; model: string; baseUrl?: string | null; fetch?: FetchLike; env?: Record<string, string | undefined> }): AiProvider {
+  const base = resolveBaseUrl(opts.id, opts.baseUrl ?? null, opts.env);
+  const preset = presetOf(opts.id)!;
+  const doFetch: FetchLike = opts.fetch ?? ((i, init) => fetch(i, init));
+  return {
+    id: opts.id,
+    label: preset.label,
+    model: opts.model,
+    async chat(req) {
+      const messages: Record<string, unknown>[] = [{ role: "system", content: req.system }];
+      req.messages.forEach((m, i) => {
+        const last = i === req.messages.length - 1;
+        if (last && m.role === "user" && req.images && req.images.length > 0) {
+          messages.push({
+            role: "user",
+            content: [{ type: "text", text: m.content }, ...req.images.map((img) => ({ type: "image_url", image_url: { url: `data:${img.mime};base64,${img.base64}` } }))],
+          });
+        } else {
+          messages.push({ role: m.role, content: m.content });
+        }
+      });
+      const json = (await send(
+        doFetch,
+        `${base}chat/completions`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${opts.apiKey}` },
+          body: JSON.stringify({ model: opts.model, messages, temperature: 0.2, max_tokens: req.maxTokens ?? 1500 }),
+        },
+        opts.apiKey,
+      )) as ChatCompletion;
+      const content = json.choices?.[0]?.message?.content;
+      const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((c) => c.text ?? "").join("") : "";
+      if (!text.trim()) throw new AiProviderError(200, "The provider returned an empty answer.");
+      return { text, promptTokens: json.usage?.prompt_tokens ?? 0, completionTokens: json.usage?.completion_tokens ?? 0 };
+    },
+  };
+}
+
+/** Models the provider offers (`GET {base}/models`); an empty list when it doesn't support listing. */
+export async function listModels(opts: { id: string; apiKey: string; baseUrl?: string | null; fetch?: FetchLike; env?: Record<string, string | undefined> }): Promise<string[]> {
+  const base = resolveBaseUrl(opts.id, opts.baseUrl ?? null, opts.env);
+  const doFetch: FetchLike = opts.fetch ?? ((i, init) => fetch(i, init));
+  try {
+    const json = (await send(doFetch, `${base}models`, { method: "GET", headers: { authorization: `Bearer ${opts.apiKey}` } }, opts.apiKey)) as {
+      data?: { id?: string }[];
+      models?: { id?: string; name?: string }[];
+    };
+    const raw = json.data ?? json.models ?? [];
+    const ids = raw.map((m) => ((m as { id?: string }).id ?? (m as { name?: string }).name ?? "").replace(/^models\//, "")).filter(Boolean);
+    return [...new Set(ids)].sort().slice(0, 300);
+  } catch (error) {
+    if (error instanceof AiProviderError && (error.status === 404 || error.status === 405 || error.status === null)) return [];
+    throw error;
+  }
+}

@@ -23,6 +23,8 @@ import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
 import { dataDir, getDb } from "@/lib/db/db";
 import { allocations, analysisRuns, grades, rubricVersions, students, submissions } from "@/lib/db/schema";
+import { modelSupportsVision } from "@/lib/ai/providers";
+import { activeKeyInfo } from "@/lib/ai/vault";
 import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
@@ -37,7 +39,7 @@ import { notFoundOn, taskIdParam } from "../../../_lib/context";
 import { flaggedEntries, workspaceAnalysis } from "../../../_lib/review-view";
 import { duration, rotationEntries, scoreView, shortDate, shortDateTime } from "../../../_lib/view";
 import { confirmRotationAction } from "../../../queue/[task]/actions";
-import { analyseAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
+import { aiSuggestAction, analyseAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
 
 export const metadata: Metadata = { title: "Review" };
 
@@ -206,6 +208,12 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
               .map((c) => `${c.title || c.id}${c.summary ? `: ${c.summary}` : ""}`)
               .slice(0, 20)
           : [],
+      ai: canGrade
+        ? (() => {
+            const active = activeKeyInfo(db, user.id);
+            return { hasKey: active !== null, vision: active ? modelSupportsVision(active.provider, active.model) : false, request: aiSuggestAction.bind(null, taskId, studentId) };
+          })()
+        : undefined,
       saveDraft: saveDraftAction.bind(null, taskId, studentId),
       submit: submitGradeAction.bind(null, taskId, studentId),
     };

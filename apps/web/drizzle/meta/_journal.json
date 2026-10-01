@@ -85,6 +85,13 @@
       "when": 1790851485224,
       "tag": "0011_s5_publish_log",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1790851931782,
+      "tag": "0012_s5_ai",
+      "breakpoints": true
     }
   ]
 }
