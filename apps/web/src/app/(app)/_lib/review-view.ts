@@ -7,7 +7,10 @@ import { students } from "@/lib/db/schema";
 import type { AnalysisState } from "@/lib/grades/analysis";
 import type { TreeEntry } from "@/lib/grades/submission-view";
 
-/** Report → serializable workspace model (names for similarity peers; the student never matches themself). */
+/**
+ * Report → serializable workspace model: names for the flagged similarity peers only (the student never matches
+ * themself; peers below the task's flag threshold are counted, not sent).
+ */
 export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, studentId: number, thresholds: { flag: number; strong: number }, finishedAt: Date | null): WsAnalysis {
   if (state.state !== "done") {
     return {
@@ -16,6 +19,7 @@ export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, 
       checks: [],
       build: null,
       similarity: [],
+      similarityBelow: 0,
       flags: [],
       packageName: null,
       detectedCode: null,
@@ -23,7 +27,9 @@ export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, 
     };
   }
   const r = state.report;
-  const hits = similarityHits(r).filter((h) => h.studentId !== studentId);
+  // Below the task's flag threshold a peer is nobody's business: only the count leaves the server.
+  const others = similarityHits(r).filter((h) => h.studentId !== studentId);
+  const hits = others.filter((h) => similarityLevel(h.score, thresholds) !== "none");
   const people = new Map(
     hits.length
       ? db
@@ -59,6 +65,7 @@ export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, 
       level: similarityLevel(h.score, thresholds),
       sharedFiles: h.sharedFiles,
     })),
+    similarityBelow: others.length - hits.length,
     flags: r.submission?.flags ?? [],
     packageName: r.submission?.package_name ?? null,
     detectedCode: r.submission?.detected_student_code ?? null,

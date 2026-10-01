@@ -189,7 +189,7 @@ export function ReviewShell(props: ReviewShellProps) {
               <BuildLog build={analysis.build} />
             </TabsContent>
             <TabsContent value="similarity" className="relative min-h-0 overflow-auto">
-              <SimilarityPanel base={props.base} hits={analysis.similarity} entries={entries} />
+              <SimilarityPanel base={props.base} hits={analysis.similarity} below={analysis.similarityBelow} entries={entries} />
             </TabsContent>
           </Tabs>
           <aside className="relative min-h-0 overflow-auto border-l border-rule bg-surface" aria-label="Report and grading sheet">

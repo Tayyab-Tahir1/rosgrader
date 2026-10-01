@@ -65,7 +65,7 @@ function Diff({ loaded, peerName }: { loaded: Loaded; peerName: string }) {
  * "High similarity — review": flagged students with their shared files; each file opens a side-by-side diff
  * (theirs vs this student's) with the matching regions highlighted. Neutral wording — never a verdict.
  */
-export function SimilarityPanel({ base, hits, entries }: { base: string; hits: WsSimilarity[]; entries: WsEntry[] }) {
+export function SimilarityPanel({ base, hits, below, entries }: { base: string; hits: WsSimilarity[]; below: number; entries: WsEntry[] }) {
   const [pair, setPair] = useState<Pair | null>(null);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const flagged = hits.filter((h) => h.level !== "none");
@@ -99,7 +99,7 @@ export function SimilarityPanel({ base, hits, entries }: { base: string; hits: W
         <ScanSearch className="size-4 text-ink-3" aria-hidden /> Similarity
       </h2>
       {flagged.length === 0 ? (
-        <p className="mt-1 text-[0.8125rem] text-ink-2">No other submission of this task is notably similar{hits.length ? " (all below the task's threshold)" : ""}.</p>
+        <p className="mt-1 text-[0.8125rem] text-ink-2">No other submission of this task is notably similar{below ? " (all below the task's threshold)" : ""}.</p>
       ) : (
         <>
           <p className="mt-1 text-xs text-ink-2">High similarity — review. The checker never changes a grade for this.</p>

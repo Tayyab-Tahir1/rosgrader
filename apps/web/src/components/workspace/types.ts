@@ -37,7 +37,10 @@ export interface WsAnalysis {
   message?: string;
   checks: WsCheck[];
   build: { status: string; reason: string; log: string; seconds: number } | null;
+  /** Flagged peers only (at or above the task's flag threshold). */
   similarity: WsSimilarity[];
+  /** How many other submissions matched below the threshold (not sent). */
+  similarityBelow: number;
   flags: string[];
   packageName: string | null;
   detectedCode: string | null;
