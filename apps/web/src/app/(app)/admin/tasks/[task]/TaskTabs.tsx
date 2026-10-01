@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 const TABS = [
   { key: "allocation", label: "Allocation", href: (id: number) => `/admin/tasks/${id}/allocation` },
   { key: "grades", label: "Grades & points", href: (id: number) => `/admin/tasks/${id}/grades` },
+  { key: "publish", label: "Publish", href: (id: number) => `/admin/tasks/${id}/publish` },
   { key: "settings", label: "Settings", href: (id: number) => `/admin/tasks/${id}/settings` },
   { key: "similarity", label: "Similarity", href: (id: number) => `/admin/similarity/${id}` },
 ] as const;

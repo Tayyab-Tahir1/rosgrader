@@ -78,6 +78,13 @@
       "when": 1790850565283,
       "tag": "0010_s5_safe_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1790851485224,
+      "tag": "0011_s5_publish_log",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,165 @@
+import { and, desc, eq, inArray } from "drizzle-orm";
+import { assertAdmin } from "@/lib/auth/authorize";
+import { type Actor, DomainError } from "@/lib/auth/types";
+import { sha256 } from "@/lib/crypto";
+import type { Db } from "@/lib/db/db";
+import { courses, grades, publishLog, students, submissions } from "@/lib/db/schema";
+import { loadTask } from "@/lib/allocation/access";
+import { loadScores, scoreKey } from "@/lib/grades/repo";
+import { olderSheetNotice } from "@/lib/grades/save";
+import { isAllowlisted } from "@/lib/safety/guard";
+import { getSafetyMode } from "@/lib/safety/mode";
+import { buildFeedback } from "./feedback";
+import type { AssignmentInfo } from "./types";
+
+export type PublishRowStatus =
+  | "ready"
+  | "changed"
+  | "published"
+  | "no_grade"
+  | "needs_rescore"
+  | "test_grade"
+  | "no_moodle_id"
+  | "out_of_range"
+  | "not_gradable";
+
+/** Statuses an Apply sends. */
+export const SENDABLE: readonly PublishRowStatus[] = ["ready", "changed"];
+
+export interface PublishRow {
+  studentId: number;
+  name: string;
+  code: string | null;
+  moodleUserId: number | null;
+  /** Final score (override ?? rubric + adjustments); null without a grade. */
+  score: number | null;
+  /** The comment-to-student as it would be sent. */
+  feedback: string;
+  status: PublishRowStatus;
+  /** Why a row is not sendable, or what changed. */
+  detail: string | null;
+  /** Last successful publish (score and when). */
+  lastPublished: { score: number; at: Date } | null;
+  /** The last attempt failed (it is retried by the next Apply). */
+  lastError: string | null;
+  gradeId: number | null;
+}
+
+/** "apply" sends to Moodle; "dry_run" (safe mode, no sandbox course) only records what would be sent. */
+export type PublishMode = "apply" | "dry_run";
+
+export interface PublishPreview {
+  taskId: number;
+  taskTitle: string;
+  courseName: string;
+  courseMoodleId: number;
+  assignId: number;
+  assignment: AssignmentInfo;
+  mode: PublishMode;
+  readOnly: boolean;
+  includeAdjustments: boolean;
+  rows: PublishRow[];
+}
+
+/** Safe mode turns Apply into a dry run unless the course is a sandbox course (live mode always applies). */
+export function publishMode(db: Pick<Db, "select">, courseMoodleId: number): PublishMode {
+  if (getSafetyMode(db).mode === "live") return "apply";
+  return isAllowlisted("moodle_write", courseMoodleId) ? "apply" : "dry_run";
+}
+
+/**
+ * The preview table: every student of the task with their final score, comment and what an Apply would do.
+ * Pure database read plus the already-fetched Moodle assignment info; nothing is sent.
+ */
+export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assignment: AssignmentInfo, opts: { includeAdjustments?: boolean } = {}): PublishPreview {
+  assertAdmin(db, actor);
+  const task = loadTask(db, taskId);
+  if (task.courseId === null || task.assignId === null) throw new DomainError("not_linked", "This task is not linked to a Moodle assignment yet.");
+  const course = db.select().from(courses).where(eq(courses.id, task.courseId)).get()!;
+  const includeAdjustments = opts.includeAdjustments ?? false;
+  const mode = publishMode(db, course.moodleCourseId);
+  const live = getSafetyMode(db).mode === "live";
+
+  const scores = loadScores(db, [taskId]);
+  const current = new Map(
+    db
+      .select()
+      .from(grades)
+      .where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true)))
+      .all()
+      .map((g) => [g.studentId, g] as const),
+  );
+  const submitted = db.select({ s: submissions.studentId }).from(submissions).where(and(eq(submissions.taskId, taskId), inArray(submissions.status, ["submitted", "reopened"]))).all();
+  const ids = [...new Set([...submitted.map((s) => s.s), ...[...scores.keys()].map((k) => Number(k.split(":")[1]))])];
+  const people = new Map(db.select().from(students).all().map((s) => [s.id, s]));
+
+  const logs = db.select().from(publishLog).where(eq(publishLog.taskId, taskId)).orderBy(desc(publishLog.id)).all();
+  const lastSent = new Map<number, (typeof logs)[number]>();
+  const lastAttempt = new Map<number, (typeof logs)[number]>();
+  for (const l of logs) {
+    if (l.dryRun) continue;
+    if (!lastAttempt.has(l.studentId)) lastAttempt.set(l.studentId, l);
+    if (l.status === "sent" && !lastSent.has(l.studentId)) lastSent.set(l.studentId, l);
+  }
+
+  const rows: PublishRow[] = ids.map((studentId) => {
+    const person = people.get(studentId);
+    const score = scores.get(scoreKey(taskId, studentId)) ?? null;
+    const grade = current.get(studentId) ?? null;
+    const final = score?.final ?? null;
+    const feedback = score
+      ? buildFeedback({ comment: grade?.commentStudent ?? null, adjustments: score.adjustments, override: score.override }, includeAdjustments)
+      : "";
+    const sent = lastSent.get(studentId);
+    const attempt = lastAttempt.get(studentId);
+    const base = {
+      studentId,
+      name: person?.fullName ?? `Student #${studentId}`,
+      code: person?.code ?? null,
+      moodleUserId: person?.moodleUserId ?? null,
+      score: final,
+      feedback,
+      lastPublished: sent ? { score: sent.score, at: sent.createdAt } : null,
+      lastError: attempt && attempt.status === "failed" ? attempt.error : null,
+      gradeId: grade?.id ?? null,
+    };
+    const row = (status: PublishRowStatus, detail: string | null = null): PublishRow => ({ ...base, status, detail });
+
+    if (final === null) return row("no_grade", "No grade yet");
+    if (person?.moodleUserId == null) return row("no_moodle_id", "The student has no Moodle user id (sync the course)");
+    if (assignment.kind !== "points") return row("not_gradable", assignment.kind === "scale" ? "The Moodle assignment grades with a scale, not points" : "The Moodle assignment has no grade");
+    if (assignment.maxGrade !== null && final > assignment.maxGrade) return row("out_of_range", `Above Moodle's maximum of ${assignment.maxGrade}`);
+    if (final < 0) return row("out_of_range", "Moodle can't take a negative grade");
+    if (grade) {
+      const notice = olderSheetNotice(db, grade);
+      if (notice) return row("needs_rescore", notice.text);
+    }
+    // a test grade never goes out for real: live mode excludes it (safe mode only reaches sandbox courses)
+    if (live && grade?.isTest) return row("test_grade", "Saved in safe mode — never published");
+    if (sent) {
+      if (sent.score === final && sent.feedbackHash === sha256(feedback)) return row("published", null);
+      return row("changed", `Changed since published (${sent.score} → ${final})`);
+    }
+    return row("ready");
+  });
+  rows.sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
+
+  return {
+    taskId,
+    taskTitle: task.title,
+    courseName: course.name,
+    courseMoodleId: course.moodleCourseId,
+    assignId: task.assignId,
+    assignment,
+    mode,
+    readOnly: course.status === "archived" || task.removedAt !== null,
+    includeAdjustments,
+    rows,
+  };
+}
+
+export function summarize(rows: readonly PublishRow[]): Record<PublishRowStatus, number> {
+  const out = { ready: 0, changed: 0, published: 0, no_grade: 0, needs_rescore: 0, test_grade: 0, no_moodle_id: 0, out_of_range: 0, not_gradable: 0 } as Record<PublishRowStatus, number>;
+  for (const r of rows) out[r.status] += 1;
+  return out;
+}

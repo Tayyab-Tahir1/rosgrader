@@ -77,6 +77,8 @@ export default defineConfig({
         CHECKER_URL: `http://127.0.0.1:${FAKE_CHECKER_PORT}`,
         // in-memory responses sheet (app/(app)/_lib/sheets.ts), never in production
         E2E_FAKE_SHEETS: "1",
+        // in-memory Moodle for Publish (e2e/zz-go-live.spec.ts); never in production
+        E2E_FAKE_MOODLE_PUBLISH: "1",
         // Safe mode (S5): "0" leaves the decision to the admin setting, which starts as safe — so the whole suite runs
         // in safe mode (grades are test grades) with only the synthetic sandbox targets allowlisted.
         ROSGRADER_SAFE_MODE: "0",

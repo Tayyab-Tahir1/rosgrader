@@ -1,0 +1,298 @@
+import { eq } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
+import { AccessDeniedError, type Actor } from "@/lib/auth/types";
+import type { Db } from "@/lib/db/db";
+import { appSettings, auditLog, courses, grades, publishLog, rubricVersions, students, tasks } from "@/lib/db/schema";
+import { addAdjustment, setOverride } from "@/lib/grades/adjustments";
+import { MoodleClient } from "@/lib/moodle/client";
+import { createFakeMoodle, FAKE_BASE_URL, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
+import { assignToTask, editRubric, publishVersion } from "@/lib/rubrics/repo";
+import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
+import { fixedSafety } from "@/lib/safety/runtime";
+import { MODE_KEY } from "@/lib/safety/mode";
+import { memoryDb, testEnv } from "@/test/helpers";
+import { applyPublish } from "./apply";
+import { assignmentInfo, moodlePort } from "./moodle-port";
+import { buildPublishPreview, summarize } from "./preview";
+import { buildFeedback } from "./feedback";
+import type { AssignmentInfo } from "./types";
+
+const POINTS: AssignmentInfo = { assignId: 502, maxGrade: 10, kind: "points", markingWorkflow: false };
+const T0 = new Date("2026-10-01T10:00:00Z");
+
+interface World {
+  db: Db;
+  admin: Actor;
+  taskId: number;
+  studentIds: number[];
+  graderId: number;
+  moodle: ReturnType<typeof moodleStack>;
+}
+
+/** Real MoodleClient + moodlePort over the in-memory fake Moodle; `failUsers` makes those saves fail. */
+function moodleStack(opts: { safe?: boolean; sandbox?: number[]; grade?: number; workflow?: boolean } = {}) {
+  const course = loadCourseFixture("course-37892-2026-autumn");
+  for (const a of course.assignments as unknown as Record<string, unknown>[]) {
+    a.grade = opts.grade ?? 10;
+    a.markingworkflow = opts.workflow ? 1 : 0;
+  }
+  const fake = createFakeMoodle([course]);
+  const failUsers = new Set<number>();
+  const saves: URLSearchParams[] = [];
+  const fetch: typeof fake.fetch = async (url, init) => {
+    const params = new URLSearchParams(String(init?.body ?? ""));
+    if (params.get("wsfunction") === "mod_assign_save_grade") {
+      saves.push(params);
+      if (failUsers.has(Number(params.get("userid")))) {
+        fake.calls.push({ fn: "mod_assign_save_grade", params });
+        return new Response(JSON.stringify({ exception: "moodle_exception", errorcode: "invalidparameter", message: "Invalid parameter value detected" }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+    }
+    return fake.fetch(url, init);
+  };
+  const client = new MoodleClient({ baseUrl: FAKE_BASE_URL, fetch, safety: fixedSafety(opts.safe ?? false, { courses: opts.sandbox ?? [] }) });
+  return { fake, client, port: moodlePort(client, GOOD_TOKEN), failUsers, saves, writes: () => fake.calls.filter((c) => c.fn === "mod_assign_save_grade").length };
+}
+
+function world(opts: { safe?: boolean; sandbox?: number[]; grade?: number; workflow?: boolean } = {}): World {
+  testEnv();
+  const db = memoryDb({ safe: opts.safe });
+  const admin = makeUser(db, "admin", "Admin", "a@example.test");
+  const g = makeUser(db, "grader", "Grader Alpha", "g@example.test");
+  const course = makeCourse(db, 37892);
+  const t = makeTask(db, course.id, "Task 2", 2, null, T0);
+  db.update(tasks).set({ assignId: 502 }).where(eq(tasks.id, t.id)).run();
+  const studs = makeStudents(db, course.id, 4, 1000, T0);
+  studs.forEach((s) => {
+    makeSubmission(db, t.id, s.id, { at: T0, late: false });
+    makeAllocation(db, t.id, s.id, g.id, T0);
+  });
+  // 1001..1004 graded 8, 7.5, 6, 9
+  [8, 7.5, 6, 9].forEach((p, i) => makeGrade(db, t.id, studs[i].id, g.id, p, { commentStudent: `Comment ${i + 1}` }));
+  return { db, admin: { id: admin.id, role: "admin" }, taskId: t.id, studentIds: studs.map((s) => s.id), graderId: g.id, moodle: moodleStack(opts) };
+}
+
+const statuses = (w: World, a: AssignmentInfo = POINTS) => buildPublishPreview(w.db, w.admin, w.taskId, a).rows.map((r) => [r.name, r.status]);
+
+describe("publish preview", () => {
+  it("lists every student with final score, comment and status", () => {
+    const w = world();
+    const extra = makeStudents(w.db, 1, 1, 2000, T0)[0];
+    w.db.update(students).set({ fullName: "Student Ungraded" }).where(eq(students.id, extra.id)).run();
+    makeSubmission(w.db, w.taskId, extra.id, { at: T0, late: false }); // submitted, never graded
+    addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], 1.5, "bonus: extra feature");
+    const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(p).toMatchObject({ mode: "apply", readOnly: false, courseMoodleId: 37892, assignId: 502 });
+    const by = new Map(p.rows.map((r) => [r.name, r]));
+    expect(by.get("Student 01")).toMatchObject({ score: 9.5, feedback: "Comment 1", status: "ready", moodleUserId: 1001 });
+    expect(by.get("Student 01")?.score).toBe(9.5);
+    expect(p.rows.find((r) => r.status === "no_grade")).toMatchObject({ detail: "No grade yet", score: null });
+    expect(summarize(p.rows)).toMatchObject({ ready: 4, no_grade: 1 });
+  });
+
+  it("blocks what Moodle would refuse: no Moodle id, above the maximum, scale or ungraded assignments", () => {
+    const w = world();
+    w.db.update(students).set({ moodleUserId: null }).where(eq(students.id, w.studentIds[1])).run();
+    w.db.update(grades).set({ points: 11 }).where(eq(grades.studentId, w.studentIds[2])).run(); // above max 10
+    const rows = new Map(statuses(w) as [string, string][]);
+    expect(rows.get("Student 02")).toBe("no_moodle_id");
+    expect(rows.get("Student 03")).toBe("out_of_range");
+    const others = (a: AssignmentInfo) => statuses(w, a).filter(([n]) => n !== "Student 02");
+    expect(others({ ...POINTS, kind: "scale", maxGrade: null }).every(([, s]) => s === "not_gradable")).toBe(true);
+    expect(others({ ...POINTS, kind: "none", maxGrade: null }).every(([, s]) => s === "not_gradable")).toBe(true);
+  });
+
+  it("flags grades made with an older sheet version as needing a re-score", () => {
+    const w = world();
+    const versionId = assignFixtureRubric(w.db, w.admin, w.taskId);
+    w.db.update(grades).set({ rubricVersionId: versionId }).where(eq(grades.studentId, w.studentIds[0])).run();
+    const rubricId = w.db.select().from(rubricVersions).where(eq(rubricVersions.id, versionId)).get()!.rubricId;
+    const newer = editRubric(w.db, w.admin, rubricId).versionId;
+    publishVersion(w.db, w.admin, newer);
+    assignToTask(w.db, w.admin, newer, w.taskId);
+    const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(p.rows.find((r) => r.name === "Student 01")).toMatchObject({ status: "needs_rescore", detail: expect.stringContaining("re-score") });
+  });
+
+  it("is admin-only", () => {
+    const w = world();
+    const grader = makeUser(w.db, "grader", "G2", "g2@example.test");
+    expect(() => buildPublishPreview(w.db, { id: grader.id, role: "grader" }, w.taskId, POINTS)).toThrow(AccessDeniedError);
+  });
+});
+
+describe("feedback", () => {
+  const parts = { comment: "Nice work.", adjustments: [{ points: 1.5, reason: "bonus: extra feature", kind: "manual" as const }, { points: -1, reason: "late penalty: 1 day late", kind: "late_penalty" as const }], override: null };
+  it("is just the comment unless adjustments are included", () => {
+    expect(buildFeedback(parts, false)).toBe("Nice work.");
+  });
+  it("lists the adjustments with their reasons when asked", () => {
+    expect(buildFeedback(parts, true)).toBe("Nice work.\n\nAdjustments:\n+1.5 — bonus: extra feature\n−1 — late penalty: 1 day late");
+    expect(buildFeedback({ ...parts, adjustments: [], override: { value: 7, reason: "appeal decision" } }, true)).toContain("Final score set to 7 — appeal decision");
+  });
+});
+
+describe("apply (live)", () => {
+  it("saves each ready student with applytoall=0 and the comment, records the log and publishedAt", async () => {
+    const w = world();
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r).toMatchObject({ mode: "apply", sent: 4, failed: 0, dryRun: 0 });
+    expect(w.moodle.saves).toHaveLength(4);
+    const first = w.moodle.saves.find((p) => p.get("userid") === "1001")!;
+    expect(first.get("assignmentid")).toBe("502");
+    expect(first.get("grade")).toBe("8");
+    expect(first.get("applytoall")).toBe("0");
+    expect(first.get("workflowstate")).toBe("");
+    expect(first.get("plugindata[assignfeedbackcomments_editor][text]")).toBe("Comment 1");
+    expect(w.db.select().from(grades).all().every((g) => g.publishedAt !== null)).toBe(true);
+    expect(w.db.select().from(publishLog).all().map((l) => l.status)).toEqual(["sent", "sent", "sent", "sent"]);
+    expect(w.db.select().from(auditLog).all().map((a) => a.action)).toContain("publish.apply");
+  });
+
+  it("one failing student does not stop the others; the retry sends only that one", async () => {
+    const w = world();
+    w.moodle.failUsers.add(1002);
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r).toMatchObject({ sent: 3, failed: 1 });
+    expect(r.results.find((x) => x.status === "failed")).toMatchObject({ name: "Student 02", error: expect.stringContaining("Invalid parameter") });
+    const afterFirst = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(afterFirst.rows.find((x) => x.name === "Student 02")).toMatchObject({ status: "ready", lastError: expect.stringContaining("Invalid parameter") });
+    expect(afterFirst.rows.filter((x) => x.status === "published")).toHaveLength(3);
+    expect(w.db.select().from(grades).where(eq(grades.studentId, w.studentIds[1])).get()?.publishedAt).toBeNull();
+
+    w.moodle.failUsers.clear();
+    const before = w.moodle.saves.length;
+    const retry = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, new Date(T0.getTime() + 1000));
+    expect(retry).toMatchObject({ sent: 1, failed: 0, skipped: 3 });
+    expect(w.moodle.saves.length - before).toBe(1);
+    expect(w.moodle.saves.at(-1)?.get("userid")).toBe("1002");
+  });
+
+  it("is idempotent and re-publishes only what changed", async () => {
+    const w = world();
+    await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    const again = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(again).toMatchObject({ sent: 0, skipped: 4 });
+    expect(w.moodle.saves).toHaveLength(4);
+    addAdjustment(w.db, w.admin, w.taskId, w.studentIds[2], -1, "late handing in of the report");
+    const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(p.rows.find((r) => r.name === "Student 03")).toMatchObject({ status: "changed", detail: "Changed since published (6 → 5)" });
+    const third = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(third).toMatchObject({ sent: 1 });
+    expect(w.moodle.saves.at(-1)?.get("grade")).toBe("5");
+  });
+
+  it("includes the adjustments in the comment only when ticked (a changed comment re-publishes)", async () => {
+    const w = world();
+    addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], 1, "bonus: extra feature");
+    await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(w.moodle.saves.find((p) => p.get("userid") === "1001")?.get("plugindata[assignfeedbackcomments_editor][text]")).toBe("Comment 1");
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, includeAdjustments: true }, T0);
+    expect(r.sent).toBe(1);
+    expect(w.moodle.saves.at(-1)?.get("plugindata[assignfeedbackcomments_editor][text]")).toBe("Comment 1\n\nAdjustments:\n+1 — bonus: extra feature");
+  });
+
+  it("uses an override as the score", async () => {
+    const w = world();
+    setOverride(w.db, w.admin, w.taskId, w.studentIds[3], 5, "appeal decision");
+    await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, studentIds: [w.studentIds[3]] }, T0);
+    expect(w.moodle.saves).toHaveLength(1);
+    expect(w.moodle.saves[0].get("grade")).toBe("5");
+  });
+
+  it("marking workflow: the state is only sent when the assignment uses it", async () => {
+    const plain = world();
+    await applyPublish(plain.db, plain.admin, { taskId: plain.taskId, assignment: POINTS, port: plain.moodle.port, workflowState: "released", studentIds: [plain.studentIds[0]] }, T0);
+    expect(plain.moodle.saves[0].get("workflowstate")).toBe("");
+    const wf = world({ workflow: true });
+    const info = await wf.moodle.port.assignment(37892, 502);
+    expect(info.markingWorkflow).toBe(true);
+    await applyPublish(wf.db, wf.admin, { taskId: wf.taskId, assignment: info, port: wf.moodle.port, studentIds: [wf.studentIds[0]] }, T0);
+    expect(wf.moodle.saves[0].get("workflowstate")).toBe("");
+    await applyPublish(wf.db, wf.admin, { taskId: wf.taskId, assignment: info, port: wf.moodle.port, workflowState: "released", studentIds: [wf.studentIds[1]] }, T0);
+    expect(wf.moodle.saves[1].get("workflowstate")).toBe("released");
+  });
+
+  it("reads the grade maximum and scale from the Moodle assignment", async () => {
+    expect(await world({ grade: 20 }).moodle.port.assignment(37892, 502)).toMatchObject({ kind: "points", maxGrade: 20 });
+    expect(await world({ grade: -3 }).moodle.port.assignment(37892, 502)).toMatchObject({ kind: "scale", maxGrade: null });
+    expect(await world({ grade: 0 }).moodle.port.assignment(37892, 502)).toMatchObject({ kind: "none" });
+    expect(() => assignmentInfo({ courses: [{ id: 37892, assignments: [] }] }, 37892, 502)).toThrow(/doesn't list/);
+  });
+
+  it("refuses archived courses and non-admins", async () => {
+    const w = world();
+    w.db.update(courses).set({ status: "archived" }).run();
+    await expect(applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port })).rejects.toThrow(/archived/);
+    expect(w.moodle.saves).toHaveLength(0);
+    const grader = makeUser(w.db, "grader", "G2", "g2@example.test");
+    await expect(applyPublish(w.db, { id: grader.id, role: "grader" }, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port })).rejects.toThrow(AccessDeniedError);
+  });
+});
+
+describe("safe mode: dry run", () => {
+  it("records what would be sent per student, sets no publishedAt and never contacts Moodle", async () => {
+    const w = world({ safe: true });
+    const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(p.mode).toBe("dry_run");
+    expect(p.rows.every((r) => r.status === "ready")).toBe(true); // the full preview is still shown
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r).toMatchObject({ mode: "dry_run", dryRun: 4, sent: 0, failed: 0 });
+    expect(w.moodle.fake.calls).toHaveLength(0);
+    expect(w.moodle.saves).toHaveLength(0);
+    expect(w.db.select().from(grades).all().every((g) => g.publishedAt === null)).toBe(true);
+    const logs = w.db.select().from(publishLog).all();
+    expect(logs).toHaveLength(4);
+    expect(logs.every((l) => l.dryRun && l.status === "dry_run")).toBe(true);
+    expect(logs.find((l) => l.studentId === w.studentIds[0])).toMatchObject({ score: 8, feedback: "Comment 1" });
+    expect(w.db.select().from(auditLog).all().map((a) => a.action)).toContain("publish.dry_run");
+    // a dry run can be repeated; it never "uses up" a student
+    expect((await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0)).dryRun).toBe(4);
+  });
+
+  it("a sandbox Moodle course receives the real writes, other courses never do", async () => {
+    process.env.ROSGRADER_SAFE_MOODLE_COURSES = "37892";
+    try {
+      const w = world({ safe: true, sandbox: [37892] });
+      expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).mode).toBe("apply");
+      const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+      expect(r).toMatchObject({ mode: "apply", sent: 4 });
+    } finally {
+      delete process.env.ROSGRADER_SAFE_MOODLE_COURSES;
+    }
+    const other = world({ safe: true });
+    expect(buildPublishPreview(other.db, other.admin, other.taskId, POINTS).mode).toBe("dry_run");
+  });
+
+  it("the Moodle client itself refuses the write even if the dry-run branch were bypassed", async () => {
+    const w = world({ safe: true });
+    await expect(w.moodle.port.saveGrade({ courseMoodleId: 37892, assignId: 502, userId: 1001, grade: 8, feedback: "x", workflowState: "" })).rejects.toThrow(/Safe mode is on/);
+    expect(w.moodle.fake.calls).toHaveLength(0);
+  });
+});
+
+describe("test grades", () => {
+  function live(w: World) {
+    w.db.insert(appSettings).values({ key: MODE_KEY, value: "live", updatedAt: T0 }).onConflictDoUpdate({ target: appSettings.key, set: { value: "live" } }).run();
+  }
+
+  it("are excluded from publishing in live mode, whatever else is true", async () => {
+    const w = world({ safe: true });
+    // two grades were saved in safe mode, two are real
+    w.db.update(grades).set({ isTest: true }).where(eq(grades.studentId, w.studentIds[0])).run();
+    w.db.update(grades).set({ isTest: true }).where(eq(grades.studentId, w.studentIds[1])).run();
+    live(w);
+    const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(p.mode).toBe("apply");
+    expect(p.rows.map((r) => [r.name, r.status])).toEqual([["Student 01", "test_grade"], ["Student 02", "test_grade"], ["Student 03", "ready"], ["Student 04", "ready"]]);
+    const stack = moodleStack();
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: stack.port }, T0);
+    expect(r).toMatchObject({ sent: 2, skipped: 2 });
+    expect(stack.saves.map((s) => s.get("userid")).sort()).toEqual(["1003", "1004"]);
+    // forcing the student ids doesn't help either
+    const forced = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: stack.port, studentIds: [w.studentIds[0]] }, T0);
+    expect(forced.sent).toBe(0);
+    expect(stack.saves).toHaveLength(2);
+  });
+});

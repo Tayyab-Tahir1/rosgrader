@@ -669,6 +669,38 @@ export const mailOutbox = sqliteTable(
   ],
 );
 
+export const PUBLISH_STATUSES = ["sent", "failed", "dry_run"] as const;
+export type PublishStatus = (typeof PUBLISH_STATUSES)[number];
+
+/** One attempt to publish a student's final score to Moodle (or, in safe mode, the dry run of it). */
+export const publishLog = sqliteTable(
+  "publish_log",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    /** All rows written by one Apply / Dry run click. */
+    runId: text("run_id").notNull(),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    gradeId: integer("grade_id").references(() => grades.id),
+    actorId: integer("actor_id")
+      .notNull()
+      .references(() => users.id),
+    status: text("status", { enum: PUBLISH_STATUSES }).notNull(),
+    dryRun: integer("dry_run", { mode: "boolean" }).notNull().default(false),
+    /** The final score and feedback comment that were (or would have been) sent. */
+    score: real("score").notNull(),
+    feedback: text("feedback").notNull().default(""),
+    feedbackHash: text("feedback_hash").notNull(),
+    error: text("error"),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [index("publish_log_task_student_idx").on(t.taskId, t.studentId), index("publish_log_run_idx").on(t.runId)],
+);
+
 export type User = typeof users.$inferSelect;
 export type MailOutboxRow = typeof mailOutbox.$inferSelect;
 export type Invite = typeof invites.$inferSelect;
