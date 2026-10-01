@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, gt } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
@@ -42,6 +42,9 @@ export interface ApplyResult {
   results: StudentResult[];
 }
 
+/** A claim older than this is a crashed run's: the student may be claimed again. */
+const CLAIM_TTL_MS = 5 * 60_000;
+
 function errorText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   return text.replace(/\s+/g, " ").trim().slice(0, 300) || "Moodle did not accept the grade";
@@ -66,8 +69,9 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
   const runId = randomUUID();
   const result: ApplyResult = { runId, mode: preview.mode, sent: 0, failed: 0, dryRun: 0, skipped: preview.rows.length - todo.length, results: [] };
 
-  const log = (row: PublishRow, status: StudentResult["status"], error?: string) => {
-    db.insert(publishLog)
+  const insertLog = (row: PublishRow, status: StudentResult["status"], error?: string) =>
+    db
+      .insert(publishLog)
       .values({
         runId,
         taskId: input.taskId,
@@ -82,14 +86,51 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
         error: error ?? null,
         createdAt: now,
       })
-      .run();
+      .returning({ id: publishLog.id })
+      .get().id;
+  const report = (row: PublishRow, status: StudentResult["status"], error?: string) =>
     result.results.push({ studentId: row.studentId, name: row.name, score: row.score!, status, ...(error ? { error } : {}) });
-  };
+
+  /**
+   * Claim a student before Moodle is contacted: one IMMEDIATE transaction that refuses when another run holds a fresh
+   * claim ("sending", < 5 min) or has already sent this very score and comment. Two overlapping Applies (a double
+   * click, two admins) therefore send each student once.
+   */
+  const claim = (row: PublishRow): number | null =>
+    db.transaction(
+      (tx) => {
+        const busy = tx
+          .select({ id: publishLog.id })
+          .from(publishLog)
+          .where(and(eq(publishLog.taskId, input.taskId), eq(publishLog.studentId, row.studentId), eq(publishLog.status, "sending"), gt(publishLog.createdAt, new Date(now.getTime() - CLAIM_TTL_MS))))
+          .get();
+        if (busy) return null;
+        const sent = tx
+          .select()
+          .from(publishLog)
+          .where(and(eq(publishLog.taskId, input.taskId), eq(publishLog.studentId, row.studentId), eq(publishLog.status, "sent")))
+          .orderBy(desc(publishLog.id))
+          .get();
+        if (sent && sent.score === row.score && sent.feedbackHash === sha256(row.feedback)) return null;
+        return tx
+          .insert(publishLog)
+          .values({ runId, taskId: input.taskId, studentId: row.studentId, gradeId: row.gradeId, actorId: actor.id, status: "sending", dryRun: false, score: row.score!, feedback: row.feedback, feedbackHash: sha256(row.feedback), createdAt: now })
+          .returning({ id: publishLog.id })
+          .get().id;
+      },
+      { behavior: "immediate" },
+    );
 
   for (const row of todo) {
     if (preview.mode === "dry_run") {
-      log(row, "dry_run");
+      insertLog(row, "dry_run");
+      report(row, "dry_run");
       result.dryRun += 1;
+      continue;
+    }
+    const claimed = claim(row);
+    if (claimed === null) {
+      result.skipped += 1;
       continue;
     }
     try {
@@ -104,11 +145,14 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
         workflowState: workflow,
       });
     } catch (error) {
-      log(row, "failed", error instanceof SafeModeBlocked ? error.message : errorText(error));
+      const message = error instanceof SafeModeBlocked ? error.message : errorText(error);
+      db.update(publishLog).set({ status: "failed", error: message }).where(eq(publishLog.id, claimed)).run();
+      report(row, "failed", message);
       result.failed += 1;
       continue;
     }
-    log(row, "sent");
+    db.update(publishLog).set({ status: "sent", error: null }).where(eq(publishLog.id, claimed)).run();
+    report(row, "sent");
     result.sent += 1;
     if (row.gradeId) db.update(grades).set({ publishedAt: now }).where(and(eq(grades.id, row.gradeId), eq(grades.isCurrent, true))).run();
   }

@@ -296,3 +296,44 @@ describe("test grades", () => {
     expect(stack.saves).toHaveLength(2);
   });
 });
+
+describe("fix round 1 — item 7: concurrent Apply sends each student once", () => {
+  it("a double submit produces exactly one save_grade per student", async () => {
+    const w = world();
+    // a slow Moodle, so the two runs overlap
+    const slow = { ...w.moodle.port, saveGrade: async (c: Parameters<typeof w.moodle.port.saveGrade>[0]) => { await new Promise((r) => setTimeout(r, 15)); return w.moodle.port.saveGrade(c); } };
+    const run = () => applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: slow }, T0);
+    const [a, b] = await Promise.all([run(), run()]);
+    expect(w.moodle.saves).toHaveLength(4);
+    expect(new Set(w.moodle.saves.map((p) => p.get("userid"))).size).toBe(4);
+    expect(a.sent + b.sent).toBe(4);
+    expect(a.failed + b.failed).toBe(0);
+    const logs = w.db.select().from(publishLog).all();
+    expect(logs.filter((l) => l.status === "sent")).toHaveLength(4);
+    expect(logs.filter((l) => l.status === "sending")).toHaveLength(0);
+  });
+
+  it("a crashed run's claim is ignored after five minutes, so the student is not stuck", async () => {
+    const w = world();
+    const stale = new Date(T0.getTime() - 6 * 60_000);
+    w.db.insert(publishLog).values({ runId: "dead", taskId: w.taskId, studentId: w.studentIds[0], gradeId: null, actorId: w.admin.id, status: "sending", dryRun: false, score: 8, feedback: "", feedbackHash: "x", createdAt: stale }).run();
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r.sent).toBe(4);
+    // while the claim is fresh, the student is left to whoever holds it
+    const w2 = world();
+    w2.db.insert(publishLog).values({ runId: "live", taskId: w2.taskId, studentId: w2.studentIds[0], gradeId: null, actorId: w2.admin.id, status: "sending", dryRun: false, score: 8, feedback: "", feedbackHash: "x", createdAt: new Date(T0.getTime() - 60_000) }).run();
+    const r2 = await applyPublish(w2.db, w2.admin, { taskId: w2.taskId, assignment: POINTS, port: w2.moodle.port }, T0);
+    expect(r2.sent).toBe(3);
+    expect(w2.moodle.saves.map((p) => p.get("userid"))).not.toContain("1001");
+  });
+
+  it("a failure is recorded on the claimed row and the retry claims it again", async () => {
+    const w = world();
+    w.moodle.failUsers.add(1001);
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r).toMatchObject({ sent: 3, failed: 1 });
+    expect(w.db.select().from(publishLog).all().filter((l) => l.status === "failed")).toHaveLength(1);
+    w.moodle.failUsers.clear();
+    expect((await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0)).sent).toBe(1);
+  });
+});
