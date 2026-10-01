@@ -111,3 +111,14 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   similarity payload, rotation gate on viewing, older-version notice — fixed.
 - **Note**: S4 ran out of session mid-slice-5; finished via `docs/briefs/S4b-grading.md` on the same branch.
 - **Next**: S5 (AI BYOK + chatgpt-plan slot, Moodle publish, Gmail mailer/emailed invites); then live Uni-ID test and S7.
+
+## 2026-10-01 — S5 AI (BYOK), Moodle publish, email, safe mode — ACCEPTED, merged (PR #7)
+- **Evidence (supervisor, fresh checkout `9727c12`)**: lint ✓ (0 warnings) · typecheck ✓ · 82 files / **827 tests** ✓ ·
+  build ✓ · **75 e2e** ✓ (108 opt-in screenshot specs skipped). Migrations 0000→0013.
+- **Built**: Gmail outbox + emailed bound invites + governance/reminder mails; Publish to Moodle (preview, per-student
+  retry, claims, marking workflow untouched); BYOK AI suggestions (redaction, no redirects, rate limit, `chatgpt-plan`
+  slot); **safe mode** (new user requirement): read-only Moodle allowlist, sheet/mail gating, test grades, Dry run,
+  Go live with typed `LIVE`, banner.
+- **Review (Opus)**: round 0 — 3 HIGH (test overrides and queued mail outliving Go live, AI redaction gaps), 3 MEDIUM,
+  3 LOW → all fixed in fix round 1, re-verified. Follow-ups N1–N7 (none triggerable before real grading) moved to S9.
+- **Next**: S9 (admin review before publish, new user requirement + S5 follow-ups) running; then live Uni-ID test and S7.
