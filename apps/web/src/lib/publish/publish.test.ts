@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
@@ -298,6 +298,12 @@ describe("test grades", () => {
 });
 
 describe("fix round 1 — item 7: concurrent Apply sends each student once", () => {
+  // claims are stamped with the wall clock, so these tests pin it to T0
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
   it("a double submit produces exactly one save_grade per student", async () => {
     const w = world();
     // a slow Moodle, so the two runs overlap
@@ -335,5 +341,31 @@ describe("fix round 1 — item 7: concurrent Apply sends each student once", () 
     expect(w.db.select().from(publishLog).all().filter((l) => l.status === "failed")).toHaveLength(1);
     w.moodle.failUsers.clear();
     expect((await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0)).sent).toBe(1);
+  });
+});
+
+describe("S9 N6: a claim is stamped when it is made, not when the run started", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("a long run stamps each student's claim with the clock at that moment", async () => {
+    const w = world();
+    // every Moodle call takes ten minutes of wall clock
+    const slow = { ...w.moodle.port, saveGrade: async (c: Parameters<typeof w.moodle.port.saveGrade>[0]) => { vi.setSystemTime(Date.now() + 10 * 60_000); return w.moodle.port.saveGrade(c); } };
+    await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: slow }, T0);
+    const stamps = w.db.select().from(publishLog).all().filter((l) => l.status === "sent").map((l) => l.createdAt.getTime());
+    expect(stamps).toEqual([0, 10, 20, 30].map((m) => T0.getTime() + m * 60_000));
+  });
+
+  it("the five-minute freshness check uses the same clock, so a long run's own claims are not mistaken for dead ones", async () => {
+    const w = world();
+    w.db.insert(publishLog).values({ runId: "other", taskId: w.taskId, studentId: w.studentIds[3], gradeId: null, actorId: w.admin.id, status: "sending", dryRun: false, score: 9, feedback: "", feedbackHash: "x", createdAt: new Date(T0.getTime() + 8 * 60_000) }).run();
+    const slow = { ...w.moodle.port, saveGrade: async (c: Parameters<typeof w.moodle.port.saveGrade>[0]) => { vi.setSystemTime(Date.now() + 5 * 60_000); return w.moodle.port.saveGrade(c); } };
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: slow }, T0);
+    // by the time the 4th student comes up (T0+15 min) the other run's claim (T0+8) is 7 minutes old → dead; it is taken over
+    expect(r.sent).toBe(4);
   });
 });

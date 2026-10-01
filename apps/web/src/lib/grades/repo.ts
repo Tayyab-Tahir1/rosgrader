@@ -29,18 +29,28 @@ export function loadScores(db: Reader, taskIds: number[], env: Record<string, st
     .all();
   // Test adjustments/overrides (entered in safe mode) count while testing, but never once the app is live.
   const live = getSafetyMode(db, env).mode === "live";
-  const adjustments = db
+  const activeAdjustments = db
     .select()
     .from(gradeAdjustments)
     .where(and(inArray(gradeAdjustments.taskId, taskIds), isNull(gradeAdjustments.removedAt)))
     .all()
     .filter((a) => !(live && a.isTest));
-  const overrides = db
+  // a test tombstone hides the real adjustment it names (safe mode only: in live mode no test row is read at all)
+  const hidden = new Set(activeAdjustments.flatMap((a) => (a.tombstoneOf !== null ? [a.tombstoneOf] : [])));
+  const adjustments = activeAdjustments.filter((a) => a.tombstoneOf === null && !hidden.has(a.id));
+  // one override per task × student: while testing, the test override (or a tombstone = "none") shadows the real one
+  const shown = new Map<string, typeof scoreOverrides.$inferSelect>();
+  for (const o of db
     .select()
     .from(scoreOverrides)
     .where(and(inArray(scoreOverrides.taskId, taskIds), isNull(scoreOverrides.clearedAt)))
     .all()
-    .filter((o) => !(live && o.isTest));
+    .filter((o) => !(live && o.isTest))) {
+    const k = scoreKey(o.taskId, o.studentId);
+    const prev = shown.get(k);
+    if (!prev || (o.isTest && !prev.isTest)) shown.set(k, o);
+  }
+  const overrides = [...shown.values()].filter((o) => !o.isTombstone);
   const negative = new Map(
     db
       .select({ taskId: taskSettings.taskId, allow: taskSettings.allowNegative })

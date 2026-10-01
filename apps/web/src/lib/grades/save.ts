@@ -173,6 +173,7 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
         commentTeachers: text("teacher_comment"),
         points: score.points,
         rubricVersionId: versionId,
+        supersededGradeId: existing?.id ?? null,
         sheetStatus: appendPending ? "pending" : "none",
         // saved while safe mode is on = a test grade: never published, never appended to a real sheet
         isTest: getSafetyMode(tx).mode === "safe",

@@ -99,10 +99,12 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
   const claim = (row: PublishRow): number | null =>
     db.transaction(
       (tx) => {
+        // the wall clock at this moment — a run can take minutes, and the freshness check must see each claim's real age
+        const claimedAt = new Date();
         const busy = tx
           .select({ id: publishLog.id })
           .from(publishLog)
-          .where(and(eq(publishLog.taskId, input.taskId), eq(publishLog.studentId, row.studentId), eq(publishLog.status, "sending"), gt(publishLog.createdAt, new Date(now.getTime() - CLAIM_TTL_MS))))
+          .where(and(eq(publishLog.taskId, input.taskId), eq(publishLog.studentId, row.studentId), eq(publishLog.status, "sending"), gt(publishLog.createdAt, new Date(claimedAt.getTime() - CLAIM_TTL_MS))))
           .get();
         if (busy) return null;
         const sent = tx
@@ -114,7 +116,7 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
         if (sent && sent.score === row.score && sent.feedbackHash === sha256(row.feedback)) return null;
         return tx
           .insert(publishLog)
-          .values({ runId, taskId: input.taskId, studentId: row.studentId, gradeId: row.gradeId, actorId: actor.id, status: "sending", dryRun: false, score: row.score!, feedback: row.feedback, feedbackHash: sha256(row.feedback), createdAt: now })
+          .values({ runId, taskId: input.taskId, studentId: row.studentId, gradeId: row.gradeId, actorId: actor.id, status: "sending", dryRun: false, score: row.score!, feedback: row.feedback, feedbackHash: sha256(row.feedback), createdAt: claimedAt })
           .returning({ id: publishLog.id })
           .get().id;
       },

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { normKey } from "@/lib/checker-client/auto-answers";
 import { stripImageMetadata } from "./image";
 import { type ChatImage } from "./providers";
-import { type RedactionContext, redactText } from "./redact";
+import { type RedactionContext, redactTeacherText, redactText } from "./redact";
 
 /** A rubric row the checker could not decide ("Needs you") — what the AI is asked about. */
 export interface AiRow {
@@ -63,6 +63,14 @@ export function rowId(row: Pick<AiRow, "keyNorm" | "key">): string {
   return normKey(row.keyNorm || row.key);
 }
 
+/** `text.slice(0, max)` without a trailing partial word. */
+function cutAtBoundary(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max);
+  const at = head.search(/\s\S*$/);
+  return at >= max - 128 ? head.slice(0, at) : head;
+}
+
 function section(title: string, body: string): string {
   return `## ${title}\n${body}`;
 }
@@ -82,12 +90,13 @@ export interface BuiltPrompt {
  */
 export function buildPrompt(input: PromptInput): BuiltPrompt {
   const r = (t: string) => redactText(t, input.ctx);
+  const teacher = redactTeacherText;
   const trimmed: string[] = [];
   const rows = input.rows.map((row, i) => {
     const lines = [
       `${i + 1}. id: ${rowId(row)}`,
-      `   question: ${r(row.row ? `${row.title} — ${row.row}` : row.title)}`,
-      `   options: ${row.options.map((o) => JSON.stringify(r(o))).join(" | ")}`,
+      `   question: ${teacher(row.row ? `${row.title} — ${row.row}` : row.title)}`,
+      `   options: ${row.options.map((o) => JSON.stringify(teacher(o))).join(" | ")}`,
     ];
     if (row.hint) lines.push(`   checker note: ${r(row.hint)}`);
     for (const e of row.evidence.slice(0, 4)) lines.push(`   evidence: ${r(e)}`);
@@ -102,8 +111,11 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
   const blocks: string[] = [];
   const cap = Math.min(LIMITS.filesChars, Math.max(0, budgetChars));
   for (const f of input.files) {
-    let text = r(f.text);
-    if (text.length > LIMITS.excerptChars) {
+    // Only the part that can reach the prompt is redacted (the scan is linear, but a 5 MB file is still wasted work);
+    // the slice stops at a word boundary so a cut name is never left half-visible.
+    const tooLong = f.text.length > LIMITS.excerptChars;
+    let text = r(tooLong ? cutAtBoundary(f.text, LIMITS.excerptChars + 512) : f.text);
+    if (tooLong || text.length > LIMITS.excerptChars) {
       text = `${text.slice(0, LIMITS.excerptChars)}\n… [shortened]`;
       shortened += 1;
     }

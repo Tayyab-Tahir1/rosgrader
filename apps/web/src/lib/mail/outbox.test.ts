@@ -326,3 +326,51 @@ describe("fix round 1 — item 8: dev captures redact invite tokens too", () => 
     expect(db.select().from(mailOutbox).where(eq(mailOutbox.toAddress, "h@example.test")).get()?.devMessage).toContain("SECRETTOKEN_abc-123");
   });
 });
+
+describe("S9 N5: a row is claimed before it is sent", () => {
+  const env = { ROSGRADER_SAFE_MODE: "0", ROSGRADER_SAFE_MAIL_TO: "a@example.test,b@example.test,c@example.test" };
+  it("a row that Go live suppressed in the middle of a pass is not sent", async () => {
+    testEnv();
+    const db = memoryDb({ safe: true });
+    const admin = { id: insertUser(db, "admin").id, role: "admin" as const };
+    for (const to of ["a", "b", "c"]) enqueueMail(db, `${to}@example.test`, "grading_reminder", reminder, { env }, t0);
+    const sent: string[] = [];
+    const transport: MailTransport = {
+      kind: "smtp",
+      async send(m) {
+        sent.push(m.to);
+        // while the first mail is on its way an admin goes live, which suppresses everything still queued
+        if (sent.length === 1) goLive(db, admin, { confirm: "LIVE", discardTestGrades: false }, env, t0);
+      },
+    };
+    const r = await processOutbox(db, t0, transport, env);
+    expect(sent).toEqual(["a@example.test"]);
+    expect(r.sent).toBe(1);
+    const rows = db.select().from(mailOutbox).orderBy(mailOutbox.id).all();
+    expect(rows.map((m) => m.status)).toEqual(["sent", "suppressed", "suppressed"]);
+  });
+
+  it("two overlapping passes send each row once", async () => {
+    testEnv();
+    const db = memoryDb();
+    for (const to of ["a", "b", "c"]) enqueueMail(db, `${to}@example.test`, "grading_reminder", reminder, { env: { ROSGRADER_SAFE_MODE: "0" } }, t0);
+    const sent: string[] = [];
+    const transport: MailTransport = { kind: "smtp", async send(m) { await new Promise((r) => setTimeout(r, 5)); sent.push(m.to); } };
+    const live = { ROSGRADER_SAFE_MODE: "0" };
+    await Promise.all([processOutbox(db, t0, transport, live), processOutbox(db, t0, transport, live)]);
+    expect(sent.sort()).toEqual(["a@example.test", "b@example.test", "c@example.test"]);
+  });
+
+  it("a row left 'sending' by a crashed pass is queued again after ten minutes", async () => {
+    testEnv();
+    const db = memoryDb();
+    enqueueMail(db, "a@example.test", "grading_reminder", reminder, { env: { ROSGRADER_SAFE_MODE: "0" } }, t0);
+    const live = { ROSGRADER_SAFE_MODE: "0" };
+    db.update(mailOutbox).set({ status: "sending", nextAttemptAt: t0 }).run();
+    const transport = fakeTransport();
+    await processOutbox(db, new Date(t0.getTime() + 5 * MIN), transport, live);
+    expect(transport.calls).toBe(0); // still plausibly in flight
+    await processOutbox(db, new Date(t0.getTime() + 11 * MIN), transport, live);
+    expect(transport.calls).toBe(1);
+  });
+});

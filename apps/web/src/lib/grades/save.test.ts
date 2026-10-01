@@ -76,6 +76,13 @@ describe("grade save", () => {
     expect(db.select().from(auditLog).where(eq(auditLog.action, "grade.save")).all()).toHaveLength(1);
   });
 
+  it("records which grade a resubmission replaced (S9 N1)", () => {
+    const first = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+    expect(first.grade.supersededGradeId).toBeNull();
+    const second = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
+    expect(second.grade.supersededGradeId).toBe(first.grade.id);
+  });
+
   it("posted identity codes are ignored (the app fills them)", () => {
     const units = unitsOf(w.rubric);
     const student = units.find((u) => u.role === "student_code")!;

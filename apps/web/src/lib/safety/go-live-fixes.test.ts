@@ -99,9 +99,9 @@ describe("fix 5: discarding a test grade restores the real grade it superseded",
     // a test resubmission replaces it, and a second one replaces that
     db.update(grades).set({ isCurrent: false }).where(eq(grades.id, real.id)).run();
     const t1 = makeGrade(db, taskId, studentIds[0], graderId, 4);
-    db.update(grades).set({ isTest: true, isCurrent: false }).where(eq(grades.id, t1.id)).run();
+    db.update(grades).set({ isTest: true, isCurrent: false, supersededGradeId: real.id }).where(eq(grades.id, t1.id)).run();
     const t2 = makeGrade(db, taskId, studentIds[0], graderId, 5);
-    db.update(grades).set({ isTest: true }).where(eq(grades.id, t2.id)).run();
+    db.update(grades).set({ isTest: true, supersededGradeId: t1.id }).where(eq(grades.id, t2.id)).run();
 
     const r = live(true);
     expect(r).toMatchObject({ discarded: 1, restored: 1 });
@@ -123,6 +123,47 @@ describe("fix 5: discarding a test grade restores the real grade it superseded",
     const t = makeGrade(db, taskId, studentIds[2], graderId, 4);
     db.update(grades).set({ isTest: true }).where(eq(grades.id, t.id)).run();
     live(true);
+    expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[2]), eq(grades.isCurrent, true))).all()).toHaveLength(0);
+  });
+});
+
+describe("S9 N1: Go live restores exactly the grade the test grade superseded", () => {
+  it("not a re-score history copy that happens to have a newer id", () => {
+    // real grade R was re-scored in place; the re-score inserted its old version as a non-current copy H (newer id)
+    const r = makeGrade(db, taskId, studentIds[0], graderId, 7);
+    const h = db.insert(grades).values({ ...r, id: undefined, isCurrent: false, points: 5 }).returning().get();
+    expect(h.id).toBeGreaterThan(r.id);
+    // back to safe, then a test resubmission replaces R
+    db.update(grades).set({ isCurrent: false }).where(eq(grades.id, r.id)).run();
+    const t = makeGrade(db, taskId, studentIds[0], graderId, 4);
+    db.update(grades).set({ isTest: true, supersededGradeId: r.id }).where(eq(grades.id, t.id)).run();
+
+    expect(live(true)).toMatchObject({ discarded: 1, restored: 1 });
+    const current = db.select().from(grades).where(and(eq(grades.studentId, studentIds[0]), eq(grades.isCurrent, true))).all();
+    expect(current.map((g) => g.id)).toEqual([r.id]);
+    expect(db.select().from(grades).where(eq(grades.id, h.id)).get()?.isCurrent).toBe(false);
+    expect(preview().find((x) => x.studentId === studentIds[0])).toMatchObject({ status: "ready", score: 7 });
+  });
+
+  it("follows the chain back through several test grades", () => {
+    const r = makeGrade(db, taskId, studentIds[1], graderId, 6);
+    const h = db.insert(grades).values({ ...r, id: undefined, isCurrent: false }).returning().get();
+    db.update(grades).set({ isCurrent: false }).where(eq(grades.id, r.id)).run();
+    const t1 = makeGrade(db, taskId, studentIds[1], graderId, 3);
+    db.update(grades).set({ isTest: true, isCurrent: false, supersededGradeId: r.id }).where(eq(grades.id, t1.id)).run();
+    const t2 = makeGrade(db, taskId, studentIds[1], graderId, 2);
+    db.update(grades).set({ isTest: true, supersededGradeId: t1.id }).where(eq(grades.id, t2.id)).run();
+    live(true);
+    expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[1]), eq(grades.isCurrent, true))).all().map((g) => g.id)).toEqual([r.id]);
+    expect(h.id).not.toBe(r.id);
+  });
+
+  it("a chain that ends in a test grade with no predecessor leaves the student ungraded", () => {
+    const t1 = makeGrade(db, taskId, studentIds[2], graderId, 3);
+    db.update(grades).set({ isTest: true, isCurrent: false }).where(eq(grades.id, t1.id)).run();
+    const t2 = makeGrade(db, taskId, studentIds[2], graderId, 2);
+    db.update(grades).set({ isTest: true, supersededGradeId: t1.id }).where(eq(grades.id, t2.id)).run();
+    expect(live(true)).toMatchObject({ restored: 0 });
     expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[2]), eq(grades.isCurrent, true))).all()).toHaveLength(0);
   });
 });

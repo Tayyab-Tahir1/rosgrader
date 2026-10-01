@@ -17,6 +17,7 @@ export const metadata: Metadata = { title: "Outbox" };
 
 const STATUS = {
   queued: { status: "in-progress", label: "Queued" },
+  sending: { status: "in-progress", label: "Sending" },
   sent: { status: "graded", label: "Sent" },
   failed: { status: "fail", label: "Failed" },
   suppressed: { status: "warn", label: "Suppressed — safe mode" },
@@ -118,7 +119,7 @@ export default async function OutboxPage({ searchParams }: PageProps<"/admin/out
                   {r.status === "suppressed" && <SuppressedMessage message={capturedMessage(db, actor, r.id)} />}
                 </Td>
                 <Td className="text-right">
-                  {r.status !== "sent" && r.status !== "suppressed" && (
+                  {r.status !== "sent" && r.status !== "suppressed" && r.status !== "sending" && (
                     <form action={retryMailAction}>
                       <input type="hidden" name="id" value={r.id} />
                       <Button size="xs" variant="outline">

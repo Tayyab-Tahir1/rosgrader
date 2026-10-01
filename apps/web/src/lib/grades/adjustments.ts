@@ -62,55 +62,98 @@ export function addAdjustment(db: Db, actor: Actor, taskId: number, studentId: n
   });
 }
 
-/** Admin: remove an adjustment (kept for history with removedAt). System late penalties are recomputed, not removed. */
+/**
+ * Admin: remove an adjustment (kept for history with removedAt). System late penalties are recomputed, not removed.
+ * In safe mode a **real** adjustment is not touched: a test tombstone hides it for as long as safe mode lasts, and Go
+ * live leaves the real adjustment exactly as it was. A test adjustment is simply removed.
+ */
 export function removeAdjustment(db: Db, actor: Actor, adjustmentId: number, now = new Date()): void {
   db.transaction((tx) => {
     const row = tx.select().from(gradeAdjustments).where(eq(gradeAdjustments.id, adjustmentId)).get();
-    if (!row || row.removedAt) throw new DomainError("adjustment_not_found", "Adjustment not found");
+    const safe = getSafetyMode(tx).mode === "safe";
+    // tombstones, and test rows once the app is live, are not visible anywhere: there is nothing to remove
+    if (!row || row.removedAt || row.tombstoneOf !== null || (row.isTest && !safe)) throw new DomainError("adjustment_not_found", "Adjustment not found");
     assertCanAdjust(tx, actor, row.taskId);
     if (row.kind === "late_penalty") throw new DomainError("system_adjustment", "Late penalties follow the task's late-penalty settings");
+    const meta = { id: row.id, points: row.points, reason: row.reason };
+    const target = `task:${row.taskId}/student:${row.studentId}`;
+    if (safe && !row.isTest) {
+      const hidden = tx
+        .select({ id: gradeAdjustments.id })
+        .from(gradeAdjustments)
+        .where(and(eq(gradeAdjustments.tombstoneOf, row.id), isNull(gradeAdjustments.removedAt)))
+        .get();
+      if (hidden) throw new DomainError("adjustment_not_found", "Adjustment not found");
+      tx.insert(gradeAdjustments)
+        .values({ taskId: row.taskId, studentId: row.studentId, kind: "manual", points: 0, reason: "removed (test)", createdBy: actor.id, isTest: true, tombstoneOf: row.id, createdAt: now })
+        .run();
+      audit(tx, { actorId: actor.id, action: "grade.adjustment_remove", target, meta: { ...meta, test: true } }, now);
+      return;
+    }
     tx.update(gradeAdjustments).set({ removedAt: now, removedBy: actor.id }).where(eq(gradeAdjustments.id, adjustmentId)).run();
-    audit(
-      tx,
-      { actorId: actor.id, action: "grade.adjustment_remove", target: `task:${row.taskId}/student:${row.studentId}`, meta: { id: row.id, points: row.points, reason: row.reason } },
-      now,
-    );
+    audit(tx, { actorId: actor.id, action: "grade.adjustment_remove", target, meta }, now);
   });
 }
 
-/** Admin, exceptional: the final score becomes `value` (replacing rubric score + adjustments), with a reason. */
+function activeOverride(tx: Tx, taskId: number, studentId: number, isTest: boolean) {
+  return tx
+    .select()
+    .from(scoreOverrides)
+    .where(and(eq(scoreOverrides.taskId, taskId), eq(scoreOverrides.studentId, studentId), eq(scoreOverrides.isTest, isTest), isNull(scoreOverrides.clearedAt)))
+    .get();
+}
+
+/**
+ * The override a person sees right now: live mode only knows real overrides; safe mode shows the test override
+ * when there is one (it shadows the real one; a tombstone shadows it with "no override"), else the real one.
+ */
+function visibleOverride(tx: Tx, taskId: number, studentId: number, safe: boolean) {
+  const real = activeOverride(tx, taskId, studentId, false);
+  if (!safe) return real;
+  const test = activeOverride(tx, taskId, studentId, true);
+  if (test) return test.isTombstone ? undefined : test;
+  return real;
+}
+
+/**
+ * Admin, exceptional: the final score becomes `value` (replacing rubric score + adjustments), with a reason. In safe
+ * mode the new override is a test row that shadows the real one; the real override is never cleared.
+ */
 export function setOverride(db: Db, actor: Actor, taskId: number, studentId: number, value: number, reason: string, now = new Date()) {
   const v = pointsOf(value, "The final score");
   const r = reasonOf(reason);
   return db.transaction((tx) => {
     assertCanAdjust(tx, actor, taskId, studentId);
-    const prev = tx
-      .select()
-      .from(scoreOverrides)
-      .where(and(eq(scoreOverrides.taskId, taskId), eq(scoreOverrides.studentId, studentId), isNull(scoreOverrides.clearedAt)))
-      .get();
-    if (prev) tx.update(scoreOverrides).set({ clearedAt: now, clearedBy: actor.id }).where(eq(scoreOverrides.id, prev.id)).run();
-    const row = tx.insert(scoreOverrides).values({ taskId, studentId, value: v, reason: r, createdBy: actor.id, isTest: getSafetyMode(tx).mode === "safe", createdAt: now }).returning().get();
+    const safe = getSafetyMode(tx).mode === "safe";
+    const shown = visibleOverride(tx, taskId, studentId, safe);
+    const own = activeOverride(tx, taskId, studentId, safe);
+    if (own) tx.update(scoreOverrides).set({ clearedAt: now, clearedBy: actor.id }).where(eq(scoreOverrides.id, own.id)).run();
+    const row = tx.insert(scoreOverrides).values({ taskId, studentId, value: v, reason: r, createdBy: actor.id, isTest: safe, createdAt: now }).returning().get();
     audit(
       tx,
-      { actorId: actor.id, action: "grade.override_set", target: `task:${taskId}/student:${studentId}`, meta: { value: v, reason: r, previous: prev?.value ?? null } },
+      { actorId: actor.id, action: "grade.override_set", target: `task:${taskId}/student:${studentId}`, meta: { value: v, reason: r, previous: shown?.value ?? null } },
       now,
     );
     return row;
   });
 }
 
+/** Clear the override that is shown. In safe mode a real override is hidden by a tombstone, not cleared. */
 export function clearOverride(db: Db, actor: Actor, taskId: number, studentId: number, now = new Date()): void {
   db.transaction((tx) => {
     assertCanAdjust(tx, actor, taskId);
-    const prev = tx
-      .select()
-      .from(scoreOverrides)
-      .where(and(eq(scoreOverrides.taskId, taskId), eq(scoreOverrides.studentId, studentId), isNull(scoreOverrides.clearedAt)))
-      .get();
-    if (!prev) throw new DomainError("override_not_found", "There is no override to clear");
-    tx.update(scoreOverrides).set({ clearedAt: now, clearedBy: actor.id }).where(eq(scoreOverrides.id, prev.id)).run();
-    audit(tx, { actorId: actor.id, action: "grade.override_clear", target: `task:${taskId}/student:${studentId}`, meta: { value: prev.value } }, now);
+    const safe = getSafetyMode(tx).mode === "safe";
+    const shown = visibleOverride(tx, taskId, studentId, safe);
+    if (!shown) throw new DomainError("override_not_found", "There is no override to clear");
+    if (shown.isTest === safe) {
+      tx.update(scoreOverrides).set({ clearedAt: now, clearedBy: actor.id }).where(eq(scoreOverrides.id, shown.id)).run();
+    } else {
+      // safe mode, and what is shown is the real override
+      tx.insert(scoreOverrides)
+        .values({ taskId, studentId, value: 0, reason: "cleared (test)", createdBy: actor.id, isTest: true, isTombstone: true, createdAt: now })
+        .run();
+    }
+    audit(tx, { actorId: actor.id, action: "grade.override_clear", target: `task:${taskId}/student:${studentId}`, meta: { value: shown.value, ...(safe ? { test: true } : {}) } }, now);
   });
 }
 
