@@ -23,8 +23,8 @@ function folderUpTo(lastIdx: number): string {
 }
 
 describe("migrations", () => {
-  it("journal is 0000…0007 in order, one SQL file and snapshot per entry", () => {
-    expect(journal.entries.map((e) => e.tag)).toEqual([
+  it("journal is in order from 0000, one SQL file and snapshot per entry", () => {
+    expect(journal.entries.slice(0, 8).map((e) => e.tag)).toEqual([
       "0000_init",
       "0001_grader_code_unique",
       "0002_moodle_user_unique",
@@ -34,16 +34,18 @@ describe("migrations", () => {
       "0006_rubrics_media",
       "0007_s4_grading",
     ]);
+    journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
     }
   });
 
-  it("a fresh database migrates 0000 → 0007 and gets the governance tables and columns", () => {
+  it("a fresh database migrates every entry and gets the governance tables and columns", () => {
     const sqlite = new Database(":memory:");
     migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
-    expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(8);
+    expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(journal.entries.length);
     const tables = (sqlite.prepare("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map((r) => r.name);
     expect(tables).toEqual(expect.arrayContaining(["admin_removal_proposals", "admin_removal_votes", "app_settings", "courses"]));
     const columns = (sqlite.prepare("pragma table_info(users)").all() as { name: string }[]).map((c) => c.name);
@@ -97,7 +99,7 @@ describe("migrations", () => {
     sqlite.prepare("insert into students (full_name, created_at) values ('S', 1)").run();
     sqlite.prepare("insert into allocations (task_id, student_id, grader_id, assigned_at) values (1, 1, 1, 1)").run();
     sqlite.prepare("insert into grades (task_id, student_id, grader_id, answers, created_at, updated_at) values (1, 1, 1, '{}', 1, 1)").run();
-    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(7) });
     expect((sqlite.prepare("select count(*) n from __drizzle_migrations").get() as { n: number }).n).toBe(8);
     const tables = (sqlite.prepare("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map((r) => r.name);
     expect(tables).toEqual(
@@ -110,5 +112,18 @@ describe("migrations", () => {
       auto_answers: null,
       rubric_version_id: null,
     });
+  });
+
+  it("0008 adds the mail outbox on top of an existing 0007 database and keeps its data", () => {
+    const sqlite = new Database(":memory:");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(7) });
+    sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1)").run();
+    sqlite.prepare("insert into invites (token_hash, role, bound_email, created_by, created_at, expires_at) values ('h', 'grader', 'g@example.test', 1, 1, 2)").run();
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(8) });
+    const tables = (sqlite.prepare("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map((r) => r.name);
+    expect(tables).toContain("mail_outbox");
+    expect(sqlite.prepare("select bound_email from invites").all()).toEqual([{ bound_email: "g@example.test" }]);
+    sqlite.prepare("insert into mail_outbox (to_address, template, payload, created_at) values ('a@example.test', 'invite', 'x', 1)").run();
+    expect(sqlite.prepare("select status, attempts from mail_outbox").get()).toEqual({ status: "queued", attempts: 0 });
   });
 });

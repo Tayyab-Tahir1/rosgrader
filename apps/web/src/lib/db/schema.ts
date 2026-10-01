@@ -628,7 +628,43 @@ export const gradeDrafts = sqliteTable(
   (t) => [uniqueIndex("grade_drafts_unique").on(t.taskId, t.studentId, t.graderId)],
 );
 
+export const MAIL_STATUSES = ["queued", "sent", "failed"] as const;
+export type MailStatus = (typeof MAIL_STATUSES)[number];
+
+/**
+ * Outgoing email (S5). The template payload is stored AES-GCM encrypted (it can hold a one-time invite link) and
+ * wiped once the mail is sent; `status` stays `queued` between retries and becomes `failed` after the last attempt.
+ */
+export const mailOutbox = sqliteTable(
+  "mail_outbox",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    toAddress: text("to_address").notNull(),
+    template: text("template").notNull(),
+    /** Encrypted JSON of the template data; "" once sent. */
+    payload: text("payload").notNull(),
+    status: text("status", { enum: MAIL_STATUSES }).notNull().default("queued"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    nextAttemptAt: timestamp("next_attempt_at"),
+    sentAt: timestamp("sent_at"),
+    createdBy: integer("created_by").references(() => users.id),
+    /** Idempotence key for notifications (e.g. "governance.decided:12"); null for one-off mails. */
+    dedupeKey: text("dedupe_key"),
+    /** "smtp" or "dev" (captured, not delivered). */
+    transport: text("transport"),
+    /** Dev transport only: the rendered message, so local runs and e2e tests can read it. Always null for smtp. */
+    devMessage: text("dev_message"),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [
+    index("mail_outbox_status_idx").on(t.status, t.nextAttemptAt),
+    uniqueIndex("mail_outbox_dedupe_unique").on(t.dedupeKey),
+  ],
+);
+
 export type User = typeof users.$inferSelect;
+export type MailOutboxRow = typeof mailOutbox.$inferSelect;
 export type Invite = typeof invites.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
 export type Course = typeof courses.$inferSelect;

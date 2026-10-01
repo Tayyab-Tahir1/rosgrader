@@ -14,7 +14,7 @@ import { formatDateTime } from "@/lib/format";
 export const metadata: Metadata = { title: "Audit log" };
 
 const LIMIT = 300;
-const AREAS = ["auth", "invite", "user", "governance", "course", "task", "allocation", "grade", "excel"] as const;
+const AREAS = ["auth", "invite", "user", "governance", "course", "task", "allocation", "grade", "excel", "mail", "publish", "ai"] as const;
 
 export default async function AuditPage({ searchParams }: PageProps<"/admin/audit">) {
   await requireAdmin();

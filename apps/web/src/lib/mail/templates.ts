@@ -1,0 +1,150 @@
+import { z } from "zod";
+import { MAKER } from "@/components/brand/MakerCredit";
+
+/** Data each mail template needs. Validated when a mail is queued and again when it is rendered. */
+const iso = z.string().datetime();
+
+export const TEMPLATES = {
+  invite: z.object({
+    link: z.string().url(),
+    courseName: z.string().nullable(),
+    inviterName: z.string(),
+    role: z.enum(["admin", "grader"]),
+    expiresAt: iso,
+  }),
+  governance_opened: z.object({
+    proposalId: z.number().int(),
+    proposerName: z.string(),
+    targetName: z.string(),
+    action: z.enum(["remove", "demote"]),
+    expiresAt: iso,
+    link: z.string().url(),
+  }),
+  governance_decided: z.object({
+    proposalId: z.number().int(),
+    targetName: z.string(),
+    action: z.enum(["remove", "demote"]),
+    outcome: z.enum(["passed", "rejected", "expired", "cancelled"]),
+    link: z.string().url(),
+  }),
+  grading_reminder: z.object({
+    taskTitle: z.string(),
+    courseName: z.string(),
+    remaining: z.number().int().min(1),
+    link: z.string().url(),
+  }),
+} as const;
+
+export type TemplateName = keyof typeof TEMPLATES;
+export type TemplateData<T extends TemplateName> = z.infer<(typeof TEMPLATES)[T]>;
+
+export interface RenderedMail {
+  subject: string;
+  text: string;
+  html: string;
+}
+
+export const FOOTER_NOTE = "This is an automated message — do not reply.";
+
+export function isTemplateName(name: string): name is TemplateName {
+  return Object.prototype.hasOwnProperty.call(TEMPLATES, name);
+}
+
+const esc = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+/** Header values must be single-line. */
+const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
+
+const fmtDate = (isoDate: string) =>
+  new Date(isoDate).toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC";
+
+interface Body {
+  subject: string;
+  /** Lead paragraphs, plain text. */
+  paragraphs: string[];
+  button?: { label: string; href: string };
+  /** Shown under the button as plain text (the one-time link must be copyable). */
+  afterButton?: string[];
+}
+
+function layout(body: Body): RenderedMail {
+  const textParts = [...body.paragraphs];
+  if (body.button) textParts.push(`${body.button.label}:\n${body.button.href}`);
+  if (body.afterButton) textParts.push(...body.afterButton);
+  const footerText = `${FOOTER_NOTE}\nDesigned & built by ${MAKER.name} · ${MAKER.email} · ${MAKER.github}`;
+  const text = `${textParts.join("\n\n")}\n\n--\n${footerText}\n`;
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(body.subject)}</title></head>
+<body style="margin:0;padding:24px;background:#f4f5f7;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1b1f24;">
+<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #d8dce1;border-radius:6px;padding:24px;">
+<p style="margin:0 0 16px;font-size:13px;font-weight:600;letter-spacing:.04em;color:#4a5560;">ROSGrader</p>
+${body.paragraphs.map((p) => `<p style="margin:0 0 14px;font-size:15px;line-height:1.5;">${esc(p)}</p>`).join("\n")}
+${
+  body.button
+    ? `<p style="margin:20px 0;"><a href="${esc(body.button.href)}" style="display:inline-block;background:#1f5fbf;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:5px;font-size:15px;">${esc(body.button.label)}</a></p>
+<p style="margin:0 0 14px;font-size:12px;line-height:1.5;color:#4a5560;word-break:break-all;">Or paste this address into your browser:<br>${esc(body.button.href)}</p>`
+    : ""
+}
+${(body.afterButton ?? []).map((p) => `<p style="margin:0 0 14px;font-size:13px;line-height:1.5;color:#4a5560;">${esc(p)}</p>`).join("\n")}
+<hr style="border:none;border-top:1px solid #e3e6ea;margin:20px 0 12px;">
+<p style="margin:0 0 4px;font-size:12px;color:#4a5560;">${esc(FOOTER_NOTE)}</p>
+<p style="margin:0;font-size:12px;color:#6b7580;">Designed &amp; built by ${esc(MAKER.name)} · <a href="mailto:${esc(MAKER.email)}" style="color:#6b7580;">${esc(MAKER.email)}</a> · <a href="${esc(MAKER.github)}" style="color:#6b7580;">GitHub</a></p>
+</div></body></html>`;
+  return { subject: oneLine(body.subject), text, html };
+}
+
+const ACTION_TEXT = { remove: "removal", demote: "demotion to grader" } as const;
+const OUTCOME_TEXT = {
+  passed: "passed — the change has been applied",
+  rejected: "was rejected — nothing changes",
+  expired: "expired without enough votes — nothing changes",
+  cancelled: "was cancelled — nothing changes",
+} as const;
+
+const RENDERERS: { [T in TemplateName]: (data: TemplateData<T>) => RenderedMail } = {
+  invite: (d) => {
+    const where = d.courseName ? `ROSGrader (${d.courseName})` : "ROSGrader";
+    return layout({
+      subject: `You're invited to ${where} as ${d.role === "admin" ? "an admin" : "a grader"}`,
+      paragraphs: [
+        `${d.inviterName} invited you to ${where} with the role "${d.role}".`,
+        "Open the link below and sign in with your TalTech Uni-ID. The invitation only works for this email address.",
+      ],
+      button: { label: "Accept the invitation", href: d.link },
+      afterButton: [`The link works once and expires on ${fmtDate(d.expiresAt)}. If you didn't expect this invitation, ignore this message.`],
+    });
+  },
+  governance_opened: (d) =>
+    layout({
+      subject: `Admin vote needed: ${ACTION_TEXT[d.action]} of ${d.targetName}`,
+      paragraphs: [
+        `${d.proposerName} proposed the ${ACTION_TEXT[d.action]} of the admin ${d.targetName}.`,
+        `As an admin you can vote on the proposal until ${fmtDate(d.expiresAt)}. It passes with yes votes from a majority of the other admins (and at least two).`,
+      ],
+      button: { label: "Vote on the proposal", href: d.link },
+    }),
+  governance_decided: (d) =>
+    layout({
+      subject: `Admin proposal ${d.outcome}: ${ACTION_TEXT[d.action]} of ${d.targetName}`,
+      paragraphs: [`The proposal for the ${ACTION_TEXT[d.action]} of ${d.targetName} ${OUTCOME_TEXT[d.outcome]}.`],
+      button: { label: "Open users & invites", href: d.link },
+    }),
+  grading_reminder: (d) =>
+    layout({
+      subject: `${d.remaining} student${d.remaining === 1 ? "" : "s"} left to grade for ${d.taskTitle}`,
+      paragraphs: [`You have ${d.remaining} student${d.remaining === 1 ? "" : "s"} left to grade for ${d.taskTitle} (${d.courseName}).`],
+      button: { label: "Open my queue", href: d.link },
+      afterButton: ["You can switch these reminders off under Profile → Notifications."],
+    }),
+};
+
+/** Validate a payload against its template. Throws a ZodError when it doesn't fit. */
+export function parsePayload<T extends TemplateName>(template: T, payload: unknown): TemplateData<T> {
+  return TEMPLATES[template].parse(payload) as TemplateData<T>;
+}
+
+export function renderTemplate<T extends TemplateName>(template: T, payload: unknown): RenderedMail {
+  const data = parsePayload(template, payload);
+  return (RENDERERS[template] as (d: TemplateData<T>) => RenderedMail)(data);
+}
