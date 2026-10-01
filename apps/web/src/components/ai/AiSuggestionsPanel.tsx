@@ -23,7 +23,8 @@ export function AiSuggestionsPanel({
   onUseNarrative: (text: string) => void;
 }) {
   const [result, setResult] = useState<AiPanelResult | null>(null);
-  const [shots, setShots] = useState(config.vision);
+  // off by default: metadata is stripped, but a screenshot can still show names or accounts that cannot be removed
+  const [shots, setShots] = useState(false);
   const [accepted, setAccepted] = useState<Set<string>>(new Set());
   const [narrativeUsed, setNarrativeUsed] = useState(false);
   const [pending, start] = useTransition();
@@ -57,6 +58,7 @@ export function AiSuggestionsPanel({
           {config.vision && (
             <label className="flex items-center gap-1 text-xs text-ink-2">
               <input type="checkbox" checked={shots} onChange={(e) => setShots(e.target.checked)} className="accent-[var(--accent)]" /> Include screenshots
+              <span className="text-ink-3" title="Image metadata is removed, but names visible inside a screenshot can't be.">(may show names)</span>
             </label>
           )}
           <Button size="xs" variant="outline" onClick={run} disabled={pending} data-testid="ai-suggest">

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { normKey } from "@/lib/checker-client/auto-answers";
+import { stripImageMetadata } from "./image";
 import { type ChatImage } from "./providers";
 import { type RedactionContext, redactText } from "./redact";
 
@@ -125,7 +126,13 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
         trimmed.push(`screenshot ${r(s.name)} too large`);
         continue;
       }
-      images.push({ mime: s.mime, base64: s.base64 });
+      // metadata (EXIF, PNG text chunks…) never goes out; an image that can't be cleaned isn't sent
+      const cleaned = stripImageMetadata(Buffer.from(s.base64, "base64"), s.mime);
+      if (!cleaned) {
+        trimmed.push(`screenshot ${r(s.name)} left out (its metadata can't be removed)`);
+        continue;
+      }
+      images.push({ mime: s.mime, base64: Buffer.from(cleaned).toString("base64") });
     }
   }
   const user = [

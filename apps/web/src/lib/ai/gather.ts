@@ -1,9 +1,9 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { assertStudentAccess } from "@/lib/allocation/access";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { autoAnswersFor, normKey } from "@/lib/checker-client/auto-answers";
 import type { Db } from "@/lib/db/db";
-import { rubricVersions, students, tasks, users } from "@/lib/db/schema";
+import { courseStudents, rubricVersions, type Student, students, tasks, users } from "@/lib/db/schema";
 import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
 import { sheetUnits } from "@/lib/grades/save";
 import { listSubmission, readSubmissionEntry } from "@/lib/grades/submission-view";
@@ -28,6 +28,38 @@ const FILE_READ_BYTES = 40_000;
 const SHOT_BYTES = 1_500_000;
 const MAX_SHOTS = 3;
 const SOURCE_FILE = /\.(py|xml|urdf|xacro|launch|yaml|yml|cfg|txt|md|sdf|mjcf)$/i;
+
+const identityOf = (s: Pick<Student, "fullName" | "firstName" | "lastName" | "email" | "code" | "moodleUserId">) => ({
+  fullName: s.fullName,
+  firstName: s.firstName,
+  lastName: s.lastName,
+  email: s.email,
+  code: s.code,
+  moodleUserId: s.moodleUserId,
+});
+
+/**
+ * Who must not appear in what is sent: the student, the grader, and **everyone else enrolled in the course** (a
+ * submission can carry a teammate's or a source's name, code or email).
+ */
+export function redactionContext(db: Db, student: Student, graderUserId: number, courseId: number | null): RedactionContext {
+  const grader = db.select().from(users).where(eq(users.id, graderUserId)).get()!;
+  const others =
+    courseId === null
+      ? []
+      : db
+          .select({ s: students })
+          .from(courseStudents)
+          .innerJoin(students, eq(students.id, courseStudents.studentId))
+          .where(and(eq(courseStudents.courseId, courseId), ne(students.id, student.id)))
+          .all()
+          .map((r) => identityOf(r.s));
+  return {
+    student: identityOf(student),
+    grader: { fullName: grader.fullName, email: grader.email, code: grader.graderCode, moodleUserId: grader.moodleUserId, username: grader.username },
+    others,
+  };
+}
 
 /**
  * Everything the AI panel may use for a student: the rubric rows that still "need you" (no usable checker answer),
@@ -103,10 +135,6 @@ export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor
     }
   }
 
-  const grader = db.select().from(users).where(eq(users.id, access.user.id)).get()!;
-  const ctx: RedactionContext = {
-    student: { fullName: student.fullName, firstName: student.firstName, lastName: student.lastName, email: student.email, code: student.code, moodleUserId: student.moodleUserId },
-    grader: { fullName: grader.fullName, email: grader.email, code: grader.graderCode, moodleUserId: grader.moodleUserId, username: grader.username },
-  };
+  const ctx = redactionContext(db, student, access.user.id, task.courseId);
   return { taskTitle: task.title, rows, files, screenshots, ctx, keyByRowId };
 }
