@@ -11,6 +11,8 @@ import {
   MoodleTransportError,
   mapMoodlePayload,
 } from "./errors";
+import { SafeModeBlocked } from "@/lib/safety/guard";
+import { defaultSafetyProbe, type SafetyProbe } from "@/lib/safety/runtime";
 import { encodeWsParams, type WsParamValue } from "./params";
 import {
   assignmentsSchema,
@@ -31,6 +33,30 @@ export interface MoodleClientOptions {
   fetch?: FetchLike;
   /** Per-request timeout for WS calls (ms). */
   timeoutMs?: number;
+  /** Safe-mode lookup, asked before every call. Defaults to the server environment + settings. */
+  safety?: SafetyProbe;
+}
+
+export interface CallWsOptions {
+  /** Moodle course the call acts on; a write is allowed in safe mode only for a sandbox course. */
+  courseId?: number;
+}
+
+/**
+ * Safe mode (PLAN §3): the only web-service functions the app may call while it is on. Anything else — every
+ * function that writes — is refused before an HTTP request is made.
+ */
+export const READ_ONLY_FUNCTIONS: ReadonlySet<string> = new Set([
+  "core_webservice_get_site_info",
+  "core_enrol_get_enrolled_users",
+  "core_enrol_get_users_courses",
+  "core_user_get_users_by_field",
+]);
+/** Read-only families: `mod_assign_get_*` and the mobile-app config/launch reads `tool_mobile_get_*`. */
+export const READ_ONLY_PREFIXES = ["mod_assign_get_", "tool_mobile_get_"] as const;
+
+export function isReadOnlyFunction(fn: string): boolean {
+  return READ_ONLY_FUNCTIONS.has(fn) || READ_ONLY_PREFIXES.some((p) => fn.startsWith(p));
 }
 
 export const DEFAULT_MAX_FILE_BYTES = 200 * 1024 * 1024;
@@ -44,14 +70,18 @@ export interface SaveGradeInput {
   /** Student-facing feedback comment (HTML/plain text). */
   feedback?: string;
   workflowState?: string;
+  /** Moodle id of the assignment's course: needed so safe mode can recognise a sandbox course. */
+  courseId?: number;
 }
 
 export class MoodleClient {
   private readonly baseUrl: URL;
   private readonly doFetch: FetchLike;
   private readonly timeoutMs: number;
+  private readonly safety: SafetyProbe;
 
   constructor(opts: MoodleClientOptions) {
+    this.safety = opts.safety ?? defaultSafetyProbe;
     this.baseUrl = new URL(opts.baseUrl);
     this.doFetch = opts.fetch ?? ((input, init) => fetch(input, init));
     this.timeoutMs = opts.timeoutMs ?? 30_000;
@@ -67,7 +97,9 @@ export class MoodleClient {
     params: Record<string, WsParamValue>,
     token: string,
     schema: S,
+    opts: CallWsOptions = {},
   ): Promise<z.output<S>> {
+    this.assertAllowed(fn, opts);
     const url = new URL("/webservice/rest/server.php", this.baseUrl);
     url.searchParams.set("moodlewsrestformat", "json");
     const body = encodeWsParams(params);
@@ -100,6 +132,19 @@ export class MoodleClient {
       throw new MoodleTransportError(`Unexpected ${fn} payload: ${parsed.error.issues[0]?.message ?? "invalid"}`);
     }
     return parsed.data;
+  }
+
+  /** Defence in depth: in safe mode only the read-only allowlist (or a write to a sandbox course) gets through. */
+  private assertAllowed(fn: string, opts: CallWsOptions): void {
+    if (isReadOnlyFunction(fn)) return;
+    const safety = this.safety();
+    if (!safety.safe) return;
+    if (opts.courseId !== undefined && safety.sandboxCourses.has(opts.courseId)) return;
+    throw new SafeModeBlocked(
+      "moodle_write",
+      opts.courseId === undefined ? fn : `${fn}@course:${opts.courseId}`,
+      "Safe mode is on — Moodle was not changed. Only courses listed in ROSGRADER_SAFE_MOODLE_COURSES receive real writes while safe mode is on.",
+    );
   }
 
   getSiteInfo(token: string) {
@@ -150,6 +195,7 @@ export class MoodleClient {
       },
       token,
       nullSchema,
+      { courseId: input.courseId },
     );
   }
 

@@ -1,4 +1,4 @@
-import { Ban, ShieldCheck, UserRound, UserRoundCheck, UserRoundX, Vote } from "lucide-react";
+import { Ban, MailPlus, ShieldCheck, UserRound, UserRoundCheck, UserRoundX, Vote } from "lucide-react";
 import type { Metadata } from "next";
 import { InviteFlow } from "@/components/admin/InviteFlow";
 import { ProposalList } from "@/components/governance/ProposalList";
@@ -20,6 +20,7 @@ import {
   changeRoleAction,
   createInviteAction,
   proposeRemovalAction,
+  resendInviteAction,
   revokeInviteAction,
   setActiveAction,
   setGraderCodeAction,
@@ -131,6 +132,10 @@ const ERRORS: Record<string, string> = {
   not_eligible: "Only admins who were already admins when the proposal opened can vote on it.",
   not_proposer: "Only the admin who made a proposal can cancel it.",
   not_admin: "Only active admins can be proposed for removal.",
+  email_required: "Enter the invitee's email address to send an emailed invitation (or choose “I'll send the link myself”).",
+  invalid_email: "That doesn't look like an email address.",
+  already_a_user: "That person already has an account.",
+  invite_revoked: "That invite was revoked. Create a new one instead.",
   use_step_down: "Use “Step down” to give up your own admin role.",
 };
 
@@ -158,7 +163,7 @@ function CapabilityNotes({ users }: { users: UserView[] }) {
 
 export default async function UsersPage({ searchParams }: PageProps<"/admin/users">) {
   const admin = await requireAdmin();
-  const { error } = await searchParams;
+  const { error, resent } = await searchParams;
   const errorText = typeof error === "string" ? (ERRORS[error] ?? "That change couldn't be made.") : null;
   const db = getDb();
   const users = listUsers(db, actorOf(admin));
@@ -188,6 +193,11 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
         description="Only invited people can use ROSGrader. Pick the role first, then send the one-time link."
         actions={<InviteFlow action={createInviteAction} />}
       />
+      {resent === "1" && (
+        <p role="status" data-testid="invite-resent" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-pass/40 bg-pass-bg px-3 py-2 text-[0.8125rem] text-pass">
+          Invitation sent again with a new link; the previous link no longer works.
+        </p>
+      )}
       {errorText && (
         <p role="alert" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
           {errorText}
@@ -231,13 +241,25 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
             usedBy: i.usedByName,
           }))}
           actions={(row) =>
-            row.status === "pending" ? (
-              <form action={revokeInviteAction}>
-                <input type="hidden" name="inviteId" value={row.key} />
-                <Button size="xs" variant="destructive">
-                  <Ban aria-hidden /> Revoke
-                </Button>
-              </form>
+            row.status === "pending" || row.status === "expired" ? (
+              <div className="inline-flex gap-1">
+                {row.boundEmail && (
+                  <form action={resendInviteAction}>
+                    <input type="hidden" name="inviteId" value={row.key} />
+                    <Button size="xs" variant="outline">
+                      <MailPlus aria-hidden /> Resend
+                    </Button>
+                  </form>
+                )}
+                {row.status === "pending" && (
+                  <form action={revokeInviteAction}>
+                    <input type="hidden" name="inviteId" value={row.key} />
+                    <Button size="xs" variant="destructive">
+                      <Ban aria-hidden /> Revoke
+                    </Button>
+                  </form>
+                )}
+              </div>
             ) : null
           }
         />

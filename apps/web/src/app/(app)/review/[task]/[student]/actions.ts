@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import type { AiPanelResult } from "@/components/ai/types";
 import type { AnalyseResult } from "@/components/workspace/AnalysisRunner";
 import type { SubmitResult } from "@/components/workspace/SheetHost";
 import { assertStudentAccess } from "@/lib/allocation/access";
@@ -12,7 +13,12 @@ import { dataDir, getDb } from "@/lib/db/db";
 import { grades } from "@/lib/db/schema";
 import { ensureAnalysis } from "@/lib/grades/analysis";
 import { saveGrade, saveGradeDraft } from "@/lib/grades/save";
+import { getSafetyMode } from "@/lib/safety/mode";
 import { appendGradeToSheet, sheetRetryable } from "@/lib/grades/sheet-append";
+import { gatherReviewMaterial } from "@/lib/ai/gather";
+import { requestSuggestions } from "@/lib/ai/suggest";
+import { usageSummary } from "@/lib/ai/vault";
+import { AiProviderError } from "@/lib/ai/providers";
 import { MoodleClient } from "@/lib/moodle/client";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import type { Answers } from "@/lib/rubrics/model";
@@ -82,7 +88,9 @@ export async function submitGradeAction(taskId: number, studentId: number, answe
           ? `failed: ${outcome.error}`
           : outcome.status === "unknown"
             ? `may already be in the sheet: ${outcome.error}`
-            : "skipped";
+            : outcome.reason === "safe mode" || outcome.reason === "test grade"
+              ? `not sent — ${outcome.reason}`
+              : "skipped";
   }
   revalidatePath(`/review/${taskId}/${studentId}`);
   revalidatePath(`/queue/${taskId}`);
@@ -104,10 +112,53 @@ export async function retrySheetAction(taskId: number, studentId: number, gradeI
   } catch (error) {
     return refusal(error);
   }
-  if (!sheetRetryable(g)) return { error: g.isCurrent ? "The row is already in the sheet or being sent" : "A newer grade replaced this one" };
+  if (!sheetRetryable(g, new Date(), getSafetyMode(db).mode === "live")) return { error: g.isCurrent ? "The row is already in the sheet or being sent" : "A newer grade replaced this one" };
   const outcome = await appendGradeToSheet(db, g.id, responsesSheet);
   revalidatePath(`/review/${taskId}/${studentId}`);
   if (outcome.status === "appended") return { ok: true };
   if (outcome.status === "unknown") return { error: `It may already be in the sheet, and the sheet could not be checked (${outcome.error}) — try again later` };
   return { error: outcome.status === "failed" ? outcome.error : outcome.reason };
+}
+
+/**
+ * "AI suggestions" (button only): the rows that still need the grader, asked with the grader's own provider key.
+ * Personal data is redacted before anything is sent; the answer is validated against each row's options and is
+ * returned as suggestions only — nothing is saved or selected here.
+ */
+export async function aiSuggestAction(taskId: number, studentId: number, sendScreenshots: boolean): Promise<AiPanelResult> {
+  const user = await requireUser();
+  try {
+    const db = getDb();
+    const material = await gatherReviewMaterial(db, dataDir(), actorOf(user), Number(taskId), Number(studentId));
+    const r = await requestSuggestions(db, {
+      userId: user.id,
+      taskTitle: material.taskTitle,
+      rows: material.rows,
+      files: material.files,
+      screenshots: material.screenshots,
+      ctx: material.ctx,
+      sendScreenshots: Boolean(sendScreenshots),
+    });
+    const usage = usageSummary(db, user.id);
+    return {
+      suggestions: r.suggestions.map((s) => ({
+        key: material.keyByRowId[s.rowKeyNorm]?.key ?? s.rowKeyNorm,
+        title: material.keyByRowId[s.rowKeyNorm]?.title ?? s.rowKeyNorm,
+        option: s.suggestedOption,
+        confidence: s.confidence,
+        reason: s.reason,
+      })),
+      narrative: r.narrative,
+      rejected: r.rejected,
+      notes: r.trimmed,
+      provider: r.provider,
+      model: r.model,
+      imagesSent: r.imagesSent,
+      usage: { requests: usage.requests, last24h: usage.last24h },
+    };
+  } catch (error) {
+    if (error instanceof DomainError || error instanceof AccessDeniedError || error instanceof AiProviderError) return { error: error.message };
+    console.error("aiSuggestAction", { taskId, studentId }, error instanceof Error ? error.message : "unknown");
+    return { error: "The suggestions could not be fetched (internal error)." };
+  }
 }

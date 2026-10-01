@@ -17,6 +17,7 @@ async function adminInvite(page: Page): Promise<string> {
   await page.goto("/admin/users");
   await page.getByRole("button", { name: "Invite" }).click();
   await page.getByRole("radio", { name: /Admin/ }).check();
+  await page.getByRole("radio", { name: /send the link myself/ }).check();
   await page.getByRole("button", { name: "Create admin invite link" }).click();
   const link = await page.getByTestId("invite-link").inputValue();
   await page.keyboard.press("Escape");

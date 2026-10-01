@@ -9,8 +9,25 @@ type Action = () => Promise<{ ok?: boolean; error?: string }>;
  * row N · sending… · failed (Retry) · "may already be in the sheet" (Check & reconcile — looks for the row
  * before sending anything). `action` is omitted when the viewer may not act (read-only, someone else's grade).
  */
-export function SheetSyncState({ grade, action }: { grade: Pick<Grade, "isCurrent" | "sheetStatus" | "sheetRow" | "sheetError" | "updatedAt">; action?: Action }) {
+export function SheetSyncState({ grade, action, live = false }: { grade: Pick<Grade, "isCurrent" | "isTest" | "sheetStatus" | "sheetRow" | "sheetError" | "updatedAt">; action?: Action; live?: boolean }) {
   if (grade.sheetStatus === "none") return null;
+  if (grade.sheetStatus === "skipped_safe_mode") {
+    // a real grade held back while the app was in safe mode can go out now that it is live
+    const retry = sheetRetryable(grade, new Date(), live);
+    if (retry && action) {
+      return (
+        <span className="inline-flex flex-wrap items-center gap-1.5" data-testid="sheet-skipped">
+          <span className="text-warn">Held back while safe mode was on</span>
+          <RetrySheetButton action={action} label="Send to sheet" />
+        </span>
+      );
+    }
+    return (
+      <span data-testid="sheet-skipped" className="text-warn" title="Safe mode keeps this grade out of Google Sheets">
+        Not sent — {grade.sheetError === "test_grade" ? "test grade" : "safe mode"}
+      </span>
+    );
+  }
   if (grade.sheetStatus === "appended") return <span className="font-mono text-ink-2">sheet row {grade.sheetRow}</span>;
   const next = sheetRetryable(grade);
   const button = action && next && <RetrySheetButton action={action} label={next === "reconcile" ? "Check & reconcile" : "Retry sheet"} />;

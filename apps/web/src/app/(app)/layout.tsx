@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SafetyBanner } from "@/components/safety/SafetyBanner";
 import { GovernanceBanner } from "@/components/governance/GovernanceBanner";
 import { AppShell } from "@/components/shell/AppShell";
 import { CourseSwitcher, LiveTaskSwitcher } from "@/components/shell/ContextSwitchers";
@@ -7,13 +8,18 @@ import { SignOutItem } from "@/components/shell/SignOutItem";
 import { openProposalsForBanner, recentAdminAdditions } from "@/lib/auth/governance";
 import { actorOf, homeFor, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
+import { getSafetyMode } from "@/lib/safety/mode";
+import { ensureBackgroundWork } from "./_lib/background";
 import { switchCourseAction } from "./_lib/actions";
 import { courseLabel, courseTasks, currentCourse, listCourses } from "./_lib/context";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const user = await requireUser();
+  // the in-process mail sender starts with the first signed-in page view after a restart
+  ensureBackgroundWork();
   const proposals = openProposalsForBanner(getDb(), actorOf(user));
   const additions = recentAdminAdditions(getDb(), actorOf(user));
+  const safety = getSafetyMode(getDb());
   const course = await currentCourse();
   const courseOptions = listCourses().map((c) => ({ id: c.id, label: courseLabel(c), archived: c.status === "archived" }));
   const tasks = course ? courseTasks(course.id).map((t) => ({ id: t.id, title: t.title })) : [];
@@ -25,6 +31,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       profileHref="/profile"
       aboutHref="/about"
       signOut={<SignOutItem />}
+      banner={<SafetyBanner mode={safety.mode} forcedByEnv={safety.forcedByEnv} isAdmin={user.role === "admin"} />}
       context={
         <>
           <CourseSwitcher

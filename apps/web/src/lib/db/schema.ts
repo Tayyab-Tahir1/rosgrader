@@ -35,6 +35,8 @@ export const users = sqliteTable(
     encMoodleToken: text("enc_moodle_token"),
     /** When the user (last) became an admin; seniority for admin governance. Null for graders. */
     adminSince: timestamp("admin_since"),
+    /** Opted out of grading-reminder emails (governance mails are mandatory for admins and ignore this). */
+    remindersOptOut: integer("reminders_opt_out", { mode: "boolean" }).notNull().default(false),
     /** Which needed Moodle web-service functions the user's token can call (refreshed at login). */
     moodleCapabilities: text("moodle_capabilities", { mode: "json" }).$type<MoodleCapabilities>(),
     createdAt: timestamp("created_at").notNull(),
@@ -54,12 +56,36 @@ export const aiKeys = sqliteTable(
     userId: integer("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    /** Preset id ("gemini", "groq", "openrouter", "openai") or "custom". */
     provider: text("provider").notNull(),
     encKey: text("enc_key").notNull(),
     label: text("label"),
+    /** Only for the "custom" provider: the OpenAI-compatible base URL. */
+    baseUrl: text("base_url"),
+    /** The model this grader chose for the provider (null: the course default / the preset's default). */
+    model: text("model"),
     createdAt: timestamp("created_at").notNull(),
   },
-  (t) => [index("ai_keys_user_idx").on(t.userId)],
+  (t) => [index("ai_keys_user_idx").on(t.userId), uniqueIndex("ai_keys_user_provider_unique").on(t.userId, t.provider)],
+);
+
+/** One provider request made with a grader's own key (suggestions or a key test): the usage counter and rate limit. */
+export const aiUsage = sqliteTable(
+  "ai_usage",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    model: text("model"),
+    kind: text("kind", { enum: ["suggest", "test"] }).notNull(),
+    promptTokens: integer("prompt_tokens").notNull().default(0),
+    completionTokens: integer("completion_tokens").notNull().default(0),
+    ok: integer("ok", { mode: "boolean" }).notNull(),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [index("ai_usage_user_idx").on(t.userId, t.createdAt)],
 );
 
 export const sessions = sqliteTable(
@@ -273,11 +299,15 @@ export const grades = sqliteTable(
     /** The analysis run the auto answers came from. */
     analysisRunId: integer("analysis_run_id").references((): AnySQLiteColumn => analysisRuns.id),
     /** Optional append to the task's Google responses sheet: none (toggle off) · pending · appended · failed. */
-    sheetStatus: text("sheet_status", { enum: ["none", "pending", "sending", "appended", "failed", "unknown"] }).notNull().default("none"),
+    sheetStatus: text("sheet_status", { enum: ["none", "pending", "sending", "appended", "failed", "unknown", "skipped_safe_mode"] }).notNull().default("none"),
     sheetError: text("sheet_error"),
     sheetAttempts: integer("sheet_attempts").notNull().default(0),
     sheetRow: integer("sheet_row"),
     isCurrent: integer("is_current", { mode: "boolean" }).notNull().default(true),
+    /** Saved while safe mode was on: never published to Moodle in live mode, never appended to a real sheet. */
+    isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
+    /** Soft delete (Go live → discard test grades); a discarded grade is also no longer current. */
+    discardedAt: timestamp("discarded_at"),
     publishedAt: timestamp("published_at"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
@@ -547,6 +577,8 @@ export const gradeAdjustments = sqliteTable(
     reason: text("reason").notNull(),
     /** Null for system adjustments (automatic late penalty). */
     createdBy: integer("created_by").references(() => users.id),
+    /** Entered while safe mode was on: ignored once the app is live, soft-deleted by Go live. */
+    isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
     createdAt: timestamp("created_at").notNull(),
     removedAt: timestamp("removed_at"),
     removedBy: integer("removed_by").references(() => users.id),
@@ -570,6 +602,8 @@ export const scoreOverrides = sqliteTable(
     createdBy: integer("created_by")
       .notNull()
       .references(() => users.id),
+    /** Entered while safe mode was on: ignored once the app is live, soft-deleted by Go live. */
+    isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
     createdAt: timestamp("created_at").notNull(),
     clearedAt: timestamp("cleared_at"),
     clearedBy: integer("cleared_by").references(() => users.id),
@@ -628,7 +662,75 @@ export const gradeDrafts = sqliteTable(
   (t) => [uniqueIndex("grade_drafts_unique").on(t.taskId, t.studentId, t.graderId)],
 );
 
+export const MAIL_STATUSES = ["queued", "sent", "failed", "suppressed"] as const;
+export type MailStatus = (typeof MAIL_STATUSES)[number];
+
+/**
+ * Outgoing email (S5). The template payload is stored AES-GCM encrypted (it can hold a one-time invite link) and
+ * wiped once the mail is sent; `status` stays `queued` between retries and becomes `failed` after the last attempt.
+ */
+export const mailOutbox = sqliteTable(
+  "mail_outbox",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    toAddress: text("to_address").notNull(),
+    template: text("template").notNull(),
+    /** Encrypted JSON of the template data; "" once sent. */
+    payload: text("payload").notNull(),
+    status: text("status", { enum: MAIL_STATUSES }).notNull().default("queued"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    nextAttemptAt: timestamp("next_attempt_at"),
+    sentAt: timestamp("sent_at"),
+    createdBy: integer("created_by").references(() => users.id),
+    /** Idempotence key for notifications (e.g. "governance.decided:12"); null for one-off mails. */
+    dedupeKey: text("dedupe_key"),
+    /** "smtp" or "dev" (captured, not delivered). */
+    transport: text("transport"),
+    /** The rendered message kept for dev-transport captures and for mails suppressed by safe mode (invite tokens redacted there). Null for smtp. */
+    devMessage: text("dev_message"),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [
+    index("mail_outbox_status_idx").on(t.status, t.nextAttemptAt),
+    uniqueIndex("mail_outbox_dedupe_unique").on(t.dedupeKey),
+  ],
+);
+
+export const PUBLISH_STATUSES = ["sending", "sent", "failed", "dry_run"] as const;
+export type PublishStatus = (typeof PUBLISH_STATUSES)[number];
+
+/** One attempt to publish a student's final score to Moodle (or, in safe mode, the dry run of it). */
+export const publishLog = sqliteTable(
+  "publish_log",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    /** All rows written by one Apply / Dry run click. */
+    runId: text("run_id").notNull(),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    gradeId: integer("grade_id").references(() => grades.id),
+    actorId: integer("actor_id")
+      .notNull()
+      .references(() => users.id),
+    status: text("status", { enum: PUBLISH_STATUSES }).notNull(),
+    dryRun: integer("dry_run", { mode: "boolean" }).notNull().default(false),
+    /** The final score and feedback comment that were (or would have been) sent. */
+    score: real("score").notNull(),
+    feedback: text("feedback").notNull().default(""),
+    feedbackHash: text("feedback_hash").notNull(),
+    error: text("error"),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [index("publish_log_task_student_idx").on(t.taskId, t.studentId), index("publish_log_run_idx").on(t.runId)],
+);
+
 export type User = typeof users.$inferSelect;
+export type MailOutboxRow = typeof mailOutbox.$inferSelect;
 export type Invite = typeof invites.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
 export type Course = typeof courses.$inferSelect;

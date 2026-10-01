@@ -24,6 +24,7 @@ async function uniIdSignIn(page: Page, email: string, password = PASSWORD) {
 async function graderInvite(admin: Page): Promise<string> {
   await admin.goto("/admin/users");
   await admin.getByRole("button", { name: "Invite" }).click();
+  await admin.getByRole("radio", { name: /send the link myself/ }).check();
   await admin.getByRole("button", { name: "Create grader invite link" }).click();
   const link = await admin.getByTestId("invite-link").inputValue();
   await admin.keyboard.press("Escape");

@@ -1,12 +1,15 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import type { RemindState } from "@/components/allocation/RemindGradersButton";
 import type { PreviewState, ReassignState } from "@/components/allocation/types";
 import { applyDistribution, previewDistribution, reassignStudent } from "@/lib/allocation/board";
 import { loadSummary } from "@/lib/allocation/distribute";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
+import { remindGraders } from "@/lib/mail/notify";
+import { kickMailWorker } from "@/lib/mail/worker";
 import { DISTRIBUTION_KINDS, type DistributionKind, students, users } from "@/lib/db/schema";
 
 function id(value: FormDataEntryValue | null): number {
@@ -89,6 +92,21 @@ export async function reassignAction(_prev: ReassignState, formData: FormData): 
     return { ok: true };
   } catch (error) {
     if (error instanceof DomainError && error.code === "rotation_confirm_required") return { error: error.message, needsConfirm: true };
+    return refusal(error);
+  }
+}
+
+export async function remindGradersAction(_prev: RemindState, formData: FormData): Promise<RemindState> {
+  const admin = await requireAdmin();
+  try {
+    const r = remindGraders(getDb(), actorOf(admin), id(formData.get("taskId")));
+    kickMailWorker();
+    const parts = [`${r.queued} reminder${r.queued === 1 ? "" : "s"} queued`];
+    if (r.optedOut) parts.push(`${r.optedOut} opted out`);
+    if (r.alreadyToday) parts.push(`${r.alreadyToday} already reminded today`);
+    if (r.nothingLeft) parts.push(`${r.nothingLeft} with nothing left`);
+    return { message: parts.join(" · ") };
+  } catch (error) {
     return refusal(error);
   }
 }

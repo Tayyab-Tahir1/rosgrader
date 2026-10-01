@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fixedSafety, type SafetyProbe } from "@/lib/safety/runtime";
 import { MoodleClient, type FetchLike } from "../client";
 
 export interface FakeCourse {
@@ -37,7 +38,7 @@ export interface FakeMoodle {
 }
 
 /** In-memory Moodle serving the fixtures — no network. Mutate `courses` between syncs to simulate changes. */
-export function createFakeMoodle(courses: FakeCourse[], userId = 2001): FakeMoodle {
+export function createFakeMoodle(courses: FakeCourse[], userId = 2001, safety: SafetyProbe = fixedSafety(false)): FakeMoodle {
   const fake: FakeMoodle = {
     courses,
     calls: [],
@@ -120,7 +121,7 @@ export function createFakeMoodle(courses: FakeCourse[], userId = 2001): FakeMood
         return json(errors.accessexception);
     }
   };
-  fake.client = new MoodleClient({ baseUrl: FAKE_BASE_URL, fetch: fake.fetch });
+  fake.client = new MoodleClient({ baseUrl: FAKE_BASE_URL, fetch: fake.fetch, safety });
   return fake;
 }
 

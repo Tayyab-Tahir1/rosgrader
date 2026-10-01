@@ -17,6 +17,7 @@ import { taskSettingsOf } from "@/lib/grades/settings";
 import { cn } from "@/lib/utils";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { retrySheetAction } from "../../../../review/[task]/[student]/actions";
+import { getSafetyMode } from "@/lib/safety/mode";
 import { TaskTabs } from "../TaskTabs";
 import { addAdjustmentAction, clearOverrideAction, recomputeAction, removeAdjustmentAction, setOverrideAction } from "./actions";
 
@@ -51,6 +52,7 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
       .all()
       .map((g) => [g.studentId, g] as const),
   );
+  const live = getSafetyMode(db).mode === "live";
   const toSheet = settings.appendToSheet && Boolean(task.responsesSheetId);
   const rows = ids
     .map((sid) => ({ sid, person: people.get(sid), score: scores.get(scoreKey(taskId, sid)) ?? null }))
@@ -125,6 +127,11 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
                       name
                     )}{" "}
                     <span className="font-mono text-xs font-normal text-ink-3">{person?.code}</span>
+                    {current.get(sid)?.isTest && (
+                      <span data-testid="test-grade-chip" className="ml-1.5 inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-warn/40 bg-warn-bg px-1.5 text-xs font-normal text-warn">
+                        Test grade
+                      </span>
+                    )}
                   </Td>
                   <Td className="text-ink-2">{g ? names.get(g) : "—"}</Td>
                   <Td className="text-right font-mono">{formatPoints(score?.rubricScore)}</Td>
@@ -165,7 +172,7 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
                       {(() => {
                         const g = current.get(sid);
                         if (!g || g.sheetStatus === "none") return <span className="text-ink-3">—</span>;
-                        return <SheetSyncState grade={g} action={readOnly ? undefined : retrySheetAction.bind(null, taskId, sid, g.id)} />;
+                        return <SheetSyncState live={live} grade={g} action={readOnly ? undefined : retrySheetAction.bind(null, taskId, sid, g.id)} />;
                       })()}
                     </Td>
                   )}

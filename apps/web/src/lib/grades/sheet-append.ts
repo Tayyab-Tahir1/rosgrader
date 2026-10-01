@@ -6,6 +6,8 @@ import { normKey } from "@/lib/google/form-parser";
 import { buildResponseRow, type ColumnMap } from "@/lib/google/response-row";
 import { appendRow, readHeader, RESPONSES_TAB, type SheetsClient, SheetsApiError, tabRange } from "@/lib/google/sheets";
 import { own, type Rubric, rubricSchema, unitsOf } from "@/lib/rubrics/model";
+import { isAllowlisted, SafeModeBlocked } from "@/lib/safety/guard";
+import { getSafetyMode } from "@/lib/safety/mode";
 
 /** What the append needs from Google Sheets (the real client, or a fake in tests). */
 export interface SheetsPort {
@@ -42,10 +44,17 @@ export type AppendOutcome =
   | { status: "unknown"; error: string }
   | { status: "skipped"; reason: string };
 
+/** Why a grade's row may not go to this sheet right now, or null when it may. */
+export function sheetGate(db: Pick<Db, "select">, isTest: boolean, sheetId: string): "test_grade" | "safe_mode" | null {
+  const { mode } = getSafetyMode(db);
+  if (mode === "live") return isTest ? "test_grade" : null;
+  return isAllowlisted("sheet_write", sheetId) ? null : "safe_mode";
+}
+
 /** A claim older than this is taken to be from a request that died mid-append; it may be reconciled. */
 export const SENDING_STALE_MS = 5 * 60 * 1000;
 
-type SheetState = Pick<typeof grades.$inferSelect, "isCurrent" | "sheetStatus" | "updatedAt">;
+type SheetState = Pick<typeof grades.$inferSelect, "isCurrent" | "sheetStatus" | "updatedAt"> & { isTest?: boolean };
 
 /** A send that may have reached the sheet: its retry must look for the row first. */
 function ambiguous(g: SheetState, now: Date): boolean {
@@ -56,8 +65,10 @@ function ambiguous(g: SheetState, now: Date): boolean {
  * What the grader / admin may do about a current grade's missing row: "retry" a definite failure (nothing was
  * written), "reconcile" an ambiguous one (look for the row first, append only if it is not there), or nothing.
  */
-export function sheetRetryable(g: SheetState, now = new Date()): false | "retry" | "reconcile" {
+export function sheetRetryable(g: SheetState, now = new Date(), live = false): false | "retry" | "reconcile" {
   if (!g.isCurrent) return false;
+  // a real grade that was held back while the app happened to be in safe mode goes out once it is live
+  if (g.sheetStatus === "skipped_safe_mode") return live && g.isTest === false ? "retry" : false;
   if (g.sheetStatus === "failed") return "retry";
   if (ambiguous(g, now)) return "reconcile";
   if (g.sheetStatus === "pending" && now.getTime() - g.updatedAt.getTime() > SENDING_STALE_MS) return "retry";
@@ -117,6 +128,14 @@ export async function appendGradeToSheet(db: Db, gradeId: number, sheets: Sheets
   if (!g.isCurrent) return { status: "skipped", reason: "a newer grade replaced this one" };
   const task = db.select().from(tasks).where(eq(tasks.id, g.taskId)).get();
   if (!task?.responsesSheetId || !g.rubricVersionId) return { status: "skipped", reason: "no responses sheet linked" };
+  // Safe mode (PLAN §3): nothing reaches a real sheet. A test grade never goes to a real sheet in live mode either;
+  // in safe mode only an allowlisted copy of the sheet receives rows. Not a failure: no retry loop.
+  const gate = sheetGate(db, g.isTest, task.responsesSheetId);
+  if (gate) {
+    db.update(grades).set({ sheetStatus: "skipped_safe_mode", sheetError: gate, updatedAt: now }).where(eq(grades.id, g.id)).run();
+    audit(db, { actorId: null, action: "grade.sheet_skipped", target: `task:${g.taskId}/student:${g.studentId}`, meta: { gradeId: g.id, reason: gate } }, now);
+    return { status: "skipped", reason: gate === "test_grade" ? "test grade" : "safe mode" };
+  }
   const reconcile = ambiguous(g, now);
   const claimed = db
     .update(grades)
@@ -126,7 +145,7 @@ export async function appendGradeToSheet(db: Db, gradeId: number, sheets: Sheets
         eq(grades.id, g.id),
         eq(grades.isCurrent, true),
         or(
-          inArray(grades.sheetStatus, ["pending", "failed", "unknown"]),
+          inArray(grades.sheetStatus, ["pending", "failed", "unknown", "skipped_safe_mode"]),
           and(eq(grades.sheetStatus, "sending"), lt(grades.updatedAt, new Date(now.getTime() - SENDING_STALE_MS))),
         ),
       ),
@@ -189,8 +208,34 @@ export async function appendGradeToSheet(db: Db, gradeId: number, sheets: Sheets
     audit(db, { actorId: null, action: "grade.sheet_appended", target: `task:${g.taskId}/student:${g.studentId}`, meta: { gradeId: g.id, sheetRow } }, now);
     return { status: "appended", sheetRow };
   } catch (error) {
+    // the safe-mode guard fires before any request is made, so this is a definite "not sent" — never "unknown"
+    if (error instanceof SafeModeBlocked) {
+      db.update(grades).set({ sheetStatus: "skipped_safe_mode", sheetError: "safe_mode", updatedAt: now }).where(eq(grades.id, g.id)).run();
+      audit(db, { actorId: null, action: "grade.sheet_skipped", target: `task:${g.taskId}/student:${g.studentId}`, meta: { gradeId: g.id, reason: "safe_mode" } }, now);
+      return { status: "skipped", reason: "safe mode" };
+    }
     // nothing sent yet: definite, unless an earlier attempt may already have written the row
     if (!sending) return record(reconcile ? "unknown" : "failed", message(error));
     return record(failureKind(error), message(error));
   }
+}
+
+/**
+ * Once the app is live, send the rows of real (non-test) grades that were held back as `skipped_safe_mode`
+ * (e.g. saved just before the switch). Test grades are never touched. Safe to call often; does nothing in safe mode.
+ */
+export async function sweepSkippedSheetRows(db: Db, sheets: SheetsPort | (() => Promise<SheetsPort>), now = new Date()): Promise<{ retried: number; appended: number }> {
+  const result = { retried: 0, appended: 0 };
+  if (getSafetyMode(db).mode !== "live") return result;
+  const rows = db
+    .select({ id: grades.id })
+    .from(grades)
+    .where(and(eq(grades.isCurrent, true), eq(grades.isTest, false), eq(grades.sheetStatus, "skipped_safe_mode")))
+    .all();
+  for (const r of rows) {
+    result.retried += 1;
+    const outcome = await appendGradeToSheet(db, r.id, sheets, now);
+    if (outcome.status === "appended") result.appended += 1;
+  }
+  return result;
 }

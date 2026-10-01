@@ -1,6 +1,7 @@
 "use client";
 
 import { type ReactNode, useState } from "react";
+import type { AiHostConfig } from "@/components/ai/types";
 import type { Answers, Rubric } from "@/lib/rubrics/model";
 import type { AutoAnswers } from "@/lib/rubrics/sheet";
 import { ReviewShell, type ReviewShellProps } from "./ReviewShell";
@@ -24,6 +25,7 @@ export interface ReviewSheet {
   toSheet: boolean;
   nextHref: string | null;
   commentSnippets: string[];
+  ai?: AiHostConfig;
   saveDraft: (answers: Answers) => Promise<{ ok?: boolean; error?: string }>;
   submit: (answers: Answers, versionId: number, confirmResubmit: boolean) => Promise<SubmitResult>;
 }

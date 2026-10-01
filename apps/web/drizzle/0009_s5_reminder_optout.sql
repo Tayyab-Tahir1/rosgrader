@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `reminders_opt_out` integer DEFAULT false NOT NULL;

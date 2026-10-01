@@ -2,7 +2,10 @@ import { mkdtempSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { MoodleClient } from "./client";
+import { z } from "zod";
+import { SafeModeBlocked } from "@/lib/safety/guard";
+import { fixedSafety } from "@/lib/safety/runtime";
+import { isReadOnlyFunction, MoodleClient } from "./client";
 import {
   MoodleAccessError,
   MoodleApiError,
@@ -183,5 +186,77 @@ describe("MoodleClient.downloadFile", () => {
   it("turns a JSON error body into a typed error", async () => {
     const f = createFakeMoodle([loadCourseFixture("course-37892-2026-autumn")]);
     await expect(f.client.downloadFile(fileurl, "bad", path.join(tmp(), "x.zip"))).rejects.toBeInstanceOf(MoodleAuthError);
+  });
+});
+
+describe("MoodleClient safe mode (defence in depth)", () => {
+  const live = () => createFakeMoodle([loadCourseFixture("course-37892-2026-autumn")], 2001, fixedSafety(false));
+  const safe = (courses: number[] = []) => createFakeMoodle([loadCourseFixture("course-37892-2026-autumn")], 2001, fixedSafety(true, { courses }));
+
+  it("a grade write never reaches the server in safe mode (0 requests), and says why", async () => {
+    const f = safe();
+    const err = await f.client.saveGrade({ assignId: 502, userId: 1001, grade: 8.5, feedback: "Nice", courseId: 37892 }, GOOD_TOKEN).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SafeModeBlocked);
+    expect((err as Error).message).toMatch(/Safe mode is on — Moodle was not changed/);
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("a write without a known course is blocked too", async () => {
+    const f = safe([37892]);
+    await expect(f.client.saveGrade({ assignId: 502, userId: 1001, grade: 1 }, GOOD_TOKEN)).rejects.toBeInstanceOf(SafeModeBlocked);
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("a sandbox course may receive the write", async () => {
+    const f = safe([37892]);
+    await f.client.saveGrade({ assignId: 502, userId: 1001, grade: 8.5, courseId: 37892 }, GOOD_TOKEN);
+    expect(f.calls.map((c) => c.fn)).toEqual(["mod_assign_save_grade"]);
+    // …but not another course
+    const other = safe([99999]);
+    await expect(other.client.saveGrade({ assignId: 502, userId: 1001, grade: 1, courseId: 37892 }, GOOD_TOKEN)).rejects.toBeInstanceOf(SafeModeBlocked);
+    expect(other.calls).toHaveLength(0);
+  });
+
+  it("reads still work in safe mode", async () => {
+    const f = safe();
+    await f.client.getSiteInfo(GOOD_TOKEN);
+    await f.client.getEnrolledUsers(37892, GOOD_TOKEN);
+    await f.client.getUserCourses(2001, GOOD_TOKEN);
+    await f.client.getAssignments(37892, GOOD_TOKEN);
+    await f.client.getSubmissions([501], GOOD_TOKEN);
+    await f.client.getGrades([501], GOOD_TOKEN);
+    await f.client.getUserFlags([501], GOOD_TOKEN);
+    expect(f.calls).toHaveLength(7);
+  });
+
+  it("every function outside the read-only allowlist is refused before any HTTP request", async () => {
+    const f = safe([37892]);
+    const writes = [
+      "mod_assign_save_grade",
+      "mod_assign_save_grades",
+      "mod_assign_submit_grading_form",
+      "mod_assign_save_user_extensions",
+      "mod_assign_lock_submissions",
+      "core_message_send_instant_messages",
+      "core_grades_update_grades",
+      "core_user_update_users",
+      "core_enrol_unenrol_user_enrolments",
+      "gradereport_user_get_grade_items_x_write",
+      "tool_mobile_call_external_functions",
+    ];
+    for (const fn of writes) {
+      await expect(f.client.callWs(fn, {}, GOOD_TOKEN, z.unknown())).rejects.toBeInstanceOf(SafeModeBlocked);
+    }
+    expect(f.calls).toHaveLength(0);
+    for (const fn of ["core_webservice_get_site_info", "core_user_get_users_by_field", "mod_assign_get_grades", "tool_mobile_get_config"]) {
+      expect(isReadOnlyFunction(fn)).toBe(true);
+    }
+    for (const fn of writes) expect(isReadOnlyFunction(fn)).toBe(false);
+  });
+
+  it("live mode sends writes as before", async () => {
+    const f = live();
+    await f.client.saveGrade({ assignId: 502, userId: 1001, grade: 8.5 }, GOOD_TOKEN);
+    expect(f.calls.map((c) => c.fn)).toEqual(["mod_assign_save_grade"]);
   });
 });

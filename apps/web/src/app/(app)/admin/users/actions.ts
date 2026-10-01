@@ -4,13 +4,16 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { InviteFormState } from "@/components/admin/InviteFlow";
 import { cancelProposal, proposeAdminRemoval, stepDown, voteOnProposal } from "@/lib/auth/governance";
-import { createInvite, revokeInvite } from "@/lib/auth/invites";
+import { createEmailedInvite, createInvite, resendInvite, revokeInvite } from "@/lib/auth/invites";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
 import { setManualLogin } from "@/lib/auth/uniid/settings";
 import { changeRole, setActive, setUserGraderCode } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
 import { ROLES, type Role } from "@/lib/db/schema";
+import { notifyGovernance } from "@/lib/mail/notify";
+import { kickMailWorker } from "@/lib/mail/worker";
+import { courseLabel, currentCourse } from "../../_lib/context";
 
 function parseRole(value: FormDataEntryValue | null): Role | null {
   return ROLES.find((r) => r === value) ?? null;
@@ -22,18 +25,27 @@ function parseId(value: FormDataEntryValue | null): number {
   return id;
 }
 
+async function courseNameForMail(): Promise<string | null> {
+  const course = await currentCourse();
+  return course ? courseLabel(course) : null;
+}
+
 export async function createInviteAction(_prev: InviteFormState, formData: FormData): Promise<InviteFormState> {
   const admin = await requireAdmin();
   const role = parseRole(formData.get("role"));
   if (!role) return { error: "Choose a role first." };
+  const boundEmail = String(formData.get("boundEmail") ?? "").trim();
+  const expiresInDays = Number(formData.get("expiresInDays") || 7);
   try {
-    const { link } = createInvite(getDb(), actorOf(admin), {
-      role,
-      boundEmail: String(formData.get("boundEmail") ?? "") || null,
-      expiresInDays: Number(formData.get("expiresInDays") || 7),
-    });
+    if (formData.get("mode") === "link") {
+      const { link } = createInvite(getDb(), actorOf(admin), { role, boundEmail: boundEmail || null, expiresInDays });
+      revalidatePath("/admin/users");
+      return { link, role };
+    }
+    const { link, invite } = createEmailedInvite(getDb(), actorOf(admin), { role, email: boundEmail, expiresInDays, courseName: await courseNameForMail() });
+    kickMailWorker();
     revalidatePath("/admin/users");
-    return { link, role };
+    return { link, role, emailedTo: invite.boundEmail ?? boundEmail };
   } catch (error) {
     if (error instanceof DomainError) return { error: error.message };
     throw error;
@@ -56,6 +68,16 @@ export async function revokeInviteAction(formData: FormData): Promise<void> {
   await adminMutation((actor) => revokeInvite(getDb(), actor, parseId(formData.get("inviteId"))));
 }
 
+/** New token, old link revoked, new mail queued. The new link is not shown again (copy-link is for new invites). */
+export async function resendInviteAction(formData: FormData): Promise<void> {
+  const courseName = await courseNameForMail();
+  await adminMutation((actor) => {
+    resendInvite(getDb(), actor, parseId(formData.get("inviteId")), courseName);
+  });
+  kickMailWorker();
+  redirect("/admin/users?resent=1");
+}
+
 export async function changeRoleAction(formData: FormData): Promise<void> {
   const role = parseRole(formData.get("role"));
   await adminMutation((actor) => {
@@ -76,14 +98,18 @@ export async function proposeRemovalAction(formData: FormData): Promise<void> {
   const action = formData.get("action") === "demote" ? "demote" : "remove";
   await adminMutation((actor) => {
     proposeAdminRemoval(getDb(), actor, parseId(formData.get("userId")), action);
+    notifyGovernance(getDb());
   });
+  kickMailWorker();
 }
 
 export async function voteAction(formData: FormData): Promise<void> {
   const vote = formData.get("vote") === "yes" ? "yes" : "no";
   await adminMutation((actor) => {
     voteOnProposal(getDb(), actor, parseId(formData.get("proposalId")), vote);
+    notifyGovernance(getDb());
   });
+  kickMailWorker();
 }
 
 export async function cancelProposalAction(formData: FormData): Promise<void> {

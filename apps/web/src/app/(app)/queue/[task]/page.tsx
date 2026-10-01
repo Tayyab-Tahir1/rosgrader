@@ -39,6 +39,7 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
     extension: row.extensionUntil ? `until ${shortDate(row.extensionUntil)}` : null,
     state: row.state,
     points: formatPoints(row.points),
+    testGrade: row.testGrade,
     checks: row.checks,
     similarity: row.similarity
       ? {

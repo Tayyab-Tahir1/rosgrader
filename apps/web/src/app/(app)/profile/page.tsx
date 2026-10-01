@@ -1,14 +1,20 @@
-import { Sparkles } from "lucide-react";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/shell/AppShell";
 import { RoleBadge } from "@/components/shell/RoleBadge";
 import { requireUser } from "@/lib/auth/server";
+import { PRESETS } from "@/lib/ai/providers";
+import { getAiDefaults, listAiKeys, usageSummary } from "@/lib/ai/vault";
+import { getDb } from "@/lib/db/db";
+import { AiAssistant, type PresetView } from "./AiAssistant";
 import { GraderCodeForm } from "./GraderCodeForm";
+import { NotificationsForm } from "./NotificationsForm";
 
 export const metadata: Metadata = { title: "Profile" };
 
 export default async function ProfilePage() {
   const user = await requireUser();
+  const db = getDb();
+  const presets: PresetView[] = PRESETS.map((p) => ({ id: p.id, label: p.label, keyUrl: p.keyUrl, keyHint: p.keyHint, defaultModel: p.defaultModel, needsBaseUrl: p.id === "custom", disabled: Boolean(p.disabled), note: p.note }));
   const rows: [string, React.ReactNode][] = [
     ["Name", user.fullName],
     ["Uni-ID username", <span key="u" className="font-mono text-xs">{user.username}</span>],
@@ -29,16 +35,8 @@ export default async function ProfilePage() {
           ))}
         </dl>
         <GraderCodeForm current={user.graderCode} locked={user.role !== "admin" && !!user.graderCode} />
-        {/* Slot for S5: bring-your-own AI key (Groq / Gemini / OpenRouter) with guided "get key → paste → test". */}
-        <section aria-labelledby="ai-key-title" className="max-w-xl rounded-[var(--panel-radius)] border border-dashed border-rule-strong p-4" data-testid="ai-key-slot">
-          <h2 id="ai-key-title" className="flex items-center gap-2 text-sm font-semibold">
-            <Sparkles className="size-4 text-ink-3" aria-hidden /> AI suggestions key
-          </h2>
-          <p className="mt-1 text-[0.8125rem] text-ink-2">
-            Optional and not available yet: you will be able to add your own free AI key here to get suggestions for rows that need you. Only code and
-            screenshots are ever sent — never names or emails.
-          </p>
-        </section>
+        <NotificationsForm remindersOn={!user.remindersOptOut} isAdmin={user.role === "admin"} />
+        <AiAssistant presets={presets} saved={listAiKeys(db, user.id)} usage={usageSummary(db, user.id)} courseDefault={getAiDefaults(db)} />
       </div>
     </>
   );

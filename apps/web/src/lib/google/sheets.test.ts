@@ -1,3 +1,5 @@
+import { SafeModeBlocked } from "@/lib/safety/guard";
+import { fixedSafety } from "@/lib/safety/runtime";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -44,7 +46,7 @@ function fakeSheets(routes: (req: Recorded) => Response) {
     calls.push(req);
     return routes(req);
   };
-  const client = new SheetsClient({ getAccessToken: async () => "ya29.synthetic" }, fetchImpl);
+  const client = new SheetsClient({ getAccessToken: async () => "ya29.synthetic" }, fetchImpl, fixedSafety(false));
   return { client, calls };
 }
 const ok = (data: unknown) => new Response(JSON.stringify(data), { status: 200 });
@@ -296,5 +298,37 @@ describe("serviceAccountAuth", () => {
   it("requires GOOGLE_SA_JSON", async () => {
     const { serviceAccountAuth } = await import("./sheets");
     await expect(serviceAccountAuth(undefined)).rejects.toThrow(/GOOGLE_SA_JSON/);
+  });
+});
+
+describe("SheetsClient safe mode (defence in depth)", () => {
+  const SANDBOX = "1SandboxCopyOfTheSheet0123456789";
+  const REAL = "1RealResponsesSheet0123456789ab";
+  function setup(safe: boolean, sheets: string[] = []) {
+    const urls: string[] = [];
+    const client = new SheetsClient({ getAccessToken: async () => "t" }, async (url) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ updates: { updatedRange: "'Form responses 1'!A9:Z9" } }), { status: 200 });
+    }, fixedSafety(safe, { sheets }));
+    return { client, urls };
+  }
+
+  it("blocks an append to a real sheet with 0 requests", async () => {
+    const { client, urls } = setup(true, [SANDBOX]);
+    await expect(client.appendValues(REAL, "Form responses 1", ["x"])).rejects.toBeInstanceOf(SafeModeBlocked);
+    await expect(appendRow(client, REAL, "Form responses 1", ["x"])).rejects.toBeInstanceOf(SafeModeBlocked);
+    expect(urls).toHaveLength(0);
+  });
+
+  it("appends to an allowlisted copy, and reads are never affected", async () => {
+    const { client, urls } = setup(true, [SANDBOX]);
+    await expect(client.appendValues(SANDBOX, "Form responses 1", ["x"])).resolves.toEqual({ sheetRow: 9 });
+    await client.getValues(REAL, "Numeric!1:2");
+    expect(urls).toHaveLength(2);
+  });
+
+  it("live mode appends anywhere", async () => {
+    const { client } = setup(false);
+    await expect(client.appendValues(REAL, "Form responses 1", ["x"])).resolves.toEqual({ sheetRow: 9 });
   });
 });

@@ -16,6 +16,9 @@ process.env.E2E_RELAY_SECRET ??= randomBytes(24).toString("hex");
 export const RELAY_STACK = { relay: 3291, moodle: 3292, idp: 3293 } as const;
 /** Hermetic checker stub (e2e/support/fake-checker.ts) serving reports built from the checker's golden answers. */
 export const FAKE_CHECKER_PORT = 3294;
+/** Hermetic OpenAI-compatible server (e2e/support/fake-ai.ts) standing in for a grader's AI provider. */
+export const FAKE_AI_PORT = 3295; // keep in sync with e2e/support/ai-constants.ts
+process.env.E2E_AI_LOG ??= path.join(process.env.E2E_DATA_DIR!, "fake-ai-last-request.json");
 
 export default defineConfig({
   testDir: "./e2e",
@@ -59,6 +62,13 @@ export default defineConfig({
       env: { E2E_CHECKER_PORT: String(FAKE_CHECKER_PORT) },
     },
     {
+      command: "npx tsx e2e/support/fake-ai.ts",
+      url: `http://127.0.0.1:${FAKE_AI_PORT}/health`,
+      timeout: 60_000,
+      reuseExistingServer: false,
+      env: { E2E_AI_PORT: String(FAKE_AI_PORT), E2E_AI_LOG: process.env.E2E_AI_LOG },
+    },
+    {
       // Dev server: the dev login stub is impossible under NODE_ENV=production (next start).
       command: `npx next dev -p ${PORT}`,
       url: `${BASE_URL}/login`,
@@ -76,7 +86,19 @@ export default defineConfig({
         RELAY_SHARED_SECRET: process.env.E2E_RELAY_SECRET,
         CHECKER_URL: `http://127.0.0.1:${FAKE_CHECKER_PORT}`,
         // in-memory responses sheet (app/(app)/_lib/sheets.ts), never in production
+        // the "custom" AI provider may point at the loopback fake (an admin opt-in, like the HPC server)
+        ROSGRADER_AI_ALLOWED_HOSTS: "127.0.0.1",
+        // dev mail capture keeps invite links readable only because the e2e specs redeem them (default: redacted)
+        MAIL_DEV_KEEP_TOKENS: "1",
         E2E_FAKE_SHEETS: "1",
+        // in-memory Moodle for Publish (e2e/zz-go-live.spec.ts); never in production
+        E2E_FAKE_MOODLE_PUBLISH: "1",
+        // Safe mode (S5): "0" leaves the decision to the admin setting, which starts as safe — so the whole suite runs
+        // in safe mode (grades are test grades) with only the synthetic sandbox targets allowlisted.
+        ROSGRADER_SAFE_MODE: "0",
+        ROSGRADER_SAFE_SHEET_IDS: "1SyntheticResponsesSheet0123456789",
+        ROSGRADER_SAFE_MOODLE_COURSES: "",
+        ROSGRADER_SAFE_MAIL_TO: ["emailed.grader", "resent.grader", "grader.bravo", "grader.charlie"].map((n) => `${n}@example.test`).join(","),
         NEXT_TELEMETRY_DISABLED: "1",
       },
     },

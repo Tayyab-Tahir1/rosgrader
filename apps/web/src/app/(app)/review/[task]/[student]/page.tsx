@@ -23,6 +23,9 @@ import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
 import { dataDir, getDb } from "@/lib/db/db";
 import { allocations, analysisRuns, grades, rubricVersions, students, submissions } from "@/lib/db/schema";
+import { getSafetyMode } from "@/lib/safety/mode";
+import { modelSupportsVision } from "@/lib/ai/providers";
+import { activeKeyInfo } from "@/lib/ai/vault";
 import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
@@ -37,7 +40,7 @@ import { notFoundOn, taskIdParam } from "../../../_lib/context";
 import { flaggedEntries, workspaceAnalysis } from "../../../_lib/review-view";
 import { duration, rotationEntries, scoreView, shortDate, shortDateTime } from "../../../_lib/view";
 import { confirmRotationAction } from "../../../queue/[task]/actions";
-import { analyseAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
+import { aiSuggestAction, analyseAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
 
 export const metadata: Metadata = { title: "Review" };
 
@@ -182,10 +185,15 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       submittedInfo: current ? (
         <span key="submitted">
           Submitted by <strong className="font-medium">{graderName}</strong> · {shortDateTime(current.createdAt)}
+          {current.isTest && (
+            <span data-testid="test-grade-chip" title="Saved in safe mode — never published to Moodle or a real sheet" className="ml-1.5 inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-warn/40 bg-warn-bg px-1.5 text-xs text-warn">
+              Test grade
+            </span>
+          )}
           {current.sheetStatus !== "none" && (
             <span key="sheet">
               {" · "}
-              <SheetSyncState grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
+              <SheetSyncState live={getSafetyMode(db).mode === "live"} grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
             </span>
           )}
         </span>
@@ -201,6 +209,12 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
               .map((c) => `${c.title || c.id}${c.summary ? `: ${c.summary}` : ""}`)
               .slice(0, 20)
           : [],
+      ai: canGrade
+        ? (() => {
+            const active = activeKeyInfo(db, user.id);
+            return { hasKey: active !== null, vision: active ? modelSupportsVision(active.provider, active.model) : false, request: aiSuggestAction.bind(null, taskId, studentId) };
+          })()
+        : undefined,
       saveDraft: saveDraftAction.bind(null, taskId, studentId),
       submit: submitGradeAction.bind(null, taskId, studentId),
     };

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { openDb, type Db } from "@/lib/db/db";
-import { users, type Role, type User } from "@/lib/db/schema";
+import { appSettings, users, type Role, type User } from "@/lib/db/schema";
 import type { VerifiedIdentity } from "@/lib/auth/types";
 
 export const BOOTSTRAP_EMAIL = "admin.bootstrap@example.test";
@@ -11,8 +11,13 @@ export function testEnv(): void {
   process.env.ROSGRADER_BASE_URL = "https://rosgrader.example.test";
 }
 
-export function memoryDb(): Db {
-  return openDb(":memory:");
+/** A migrated in-memory database. Live mode by default (so existing behaviour is tested as before); `{ safe: true }` keeps the default safe mode. */
+export function memoryDb(opts: { safe?: boolean } = {}): Db {
+  const db = openDb(":memory:");
+  if (!opts.safe) {
+    db.insert(appSettings).values({ key: "safety.mode", value: "live", updatedAt: new Date() }).run();
+  }
+  return db;
 }
 
 let seq = 0;

@@ -17,11 +17,13 @@ export interface AppShellProps {
   context?: ReactNode;
   signOut: ReactNode;
   footerNote?: string;
+  /** Safe-mode banner / live chip, shown above the header on every page. */
+  banner?: ReactNode;
   children: ReactNode;
 }
 
 export function AppShell(props: AppShellProps) {
-  const { user, nav, activeKey, homeHref, profileHref, aboutHref, context, signOut, footerNote, children } = props;
+  const { user, nav, activeKey, homeHref, profileHref, aboutHref, context, signOut, footerNote, banner, children } = props;
   return (
     <div className="flex min-h-dvh flex-col">
       <a
@@ -30,6 +32,7 @@ export function AppShell(props: AppShellProps) {
       >
         Skip to content
       </a>
+      {banner}
       <header className="sticky top-0 z-40 flex h-[var(--bar-h)] items-center gap-2 border-b border-rule bg-surface px-3">
         <Link href={homeHref} className="rounded-[var(--control-radius)] px-1 py-1" aria-label="ROSGrader home">
           <Logo />

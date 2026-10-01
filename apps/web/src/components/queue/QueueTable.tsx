@@ -30,6 +30,8 @@ export interface QueueRowView {
   /** Opening asks for confirmation first (graded before, not yet confirmed). */
   needsConfirm: boolean;
   canDrop: boolean;
+  /** Graded in safe mode. */
+  testGrade?: boolean;
   href: string;
 }
 
@@ -196,7 +198,14 @@ export function QueueTable({
                   ) : null}
                 </Td>
                 <Td>
-                  <StatusChip status={chip.status} label={chip.label} />
+                  <span className="inline-flex flex-wrap items-center gap-1">
+                    <StatusChip status={chip.status} label={chip.label} />
+                    {row.testGrade && (
+                      <span data-testid="test-grade-chip" title="Saved in safe mode — never published to Moodle or a real sheet" className="inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-warn/40 bg-warn-bg px-1.5 text-xs text-warn">
+                        Test grade
+                      </span>
+                    )}
+                  </span>
                 </Td>
                 <Td className="text-right font-mono text-xs" data-testid="queue-points">
                   {row.points}
