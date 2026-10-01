@@ -9,6 +9,7 @@ import { redactText } from "./redact";
 import { requestSuggestions, testAiKey } from "./suggest";
 import { assertWithinRateLimit, deleteAiKey, getAiDefaults, hasAiKey, listAiKeys, resolveAiKey, saveAiKey, setAiDefaults, usageSummary } from "./vault";
 
+const TINY = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="; // a real 1×1 PNG
 const KEY = "sk-test-0123456789abcdef-SECRET";
 const T0 = new Date("2026-10-01T10:00:00Z");
 
@@ -77,7 +78,7 @@ describe("redaction", () => {
 });
 
 describe("prompt", () => {
-  const input = { taskTitle: "Task 2 — Jaan Tamm's robot", rows, files, screenshots: [{ name: "run_123456.png", mime: "image/png", base64: "AAAA" }], ctx, vision: false };
+  const input = { taskTitle: "Task 2 — Jaan Tamm's robot", rows, files, screenshots: [{ name: "run_123456.png", mime: "image/png", base64: TINY }], ctx, vision: false };
 
   it("contains no personal data anywhere (system, rows, evidence, hints, files, titles)", () => {
     const built = buildPrompt(input);
@@ -90,7 +91,7 @@ describe("prompt", () => {
   });
 
   it("sends screenshots only when vision is on, as data-URL parts; at most three", () => {
-    const shots = Array.from({ length: 5 }, (_, i) => ({ name: `s${i}.png`, mime: "image/png", base64: "QUJD" }));
+    const shots = Array.from({ length: 5 }, (_, i) => ({ name: `s${i}.png`, mime: "image/png", base64: TINY }));
     expect(buildPrompt({ ...input, screenshots: shots, vision: false }).images).toEqual([]);
     const withVision = buildPrompt({ ...input, screenshots: shots, vision: true });
     expect(withVision.images).toHaveLength(LIMITS.maxImages);
@@ -271,7 +272,7 @@ describe("key vault", () => {
 describe("suggestions end to end (fake provider)", () => {
   beforeEach(() => saveAiKey(db, userId, { provider: "gemini", apiKey: KEY }, {}, T0));
   const run = (ai: ReturnType<typeof fakeAi>, extra: Record<string, unknown> = {}) =>
-    requestSuggestions(db, { userId, taskTitle: "Task 2", rows, files, screenshots: [{ name: "a.png", mime: "image/png", base64: "QUJD" }], ctx, ...extra }, { fetch: ai.fetch, now: T0 });
+    requestSuggestions(db, { userId, taskTitle: "Task 2", rows, files, screenshots: [{ name: "a.png", mime: "image/png", base64: TINY }], ctx, ...extra }, { fetch: ai.fetch, now: T0 });
 
   it("sends a redacted prompt, returns validated suggestions + narrative and counts usage", async () => {
     const ai = fakeAi(() => chatReply({ suggestions: [{ rowKeyNorm: "Wheel layout [Wheels are coaxial]", suggestedOption: "No", confidence: 0.7, reason: "see urdf" }, { rowKeyNorm: "Comments", suggestedOption: "Excellent", confidence: 1, reason: "x" }], narrative: "Good effort." }));
@@ -286,9 +287,11 @@ describe("suggestions end to end (fake provider)", () => {
     expect(usageSummary(db, userId, T0)).toEqual({ requests: 1, last24h: 1, promptTokens: 120, completionTokens: 40 });
   });
 
-  it("attaches screenshots for a vision model and leaves them out when the grader turns them off", async () => {
+  it("attaches screenshots only when the grader asks for them (off by default) and the model takes images", async () => {
+    const byDefault = fakeAi(() => chatReply({ suggestions: [] }));
+    expect((await run(byDefault)).imagesSent).toBe(0);
     const withImages = fakeAi(() => chatReply({ suggestions: [] }));
-    expect((await run(withImages)).imagesSent).toBe(1);
+    expect((await run(withImages, { sendScreenshots: true })).imagesSent).toBe(1);
     expect(withImages.calls[0].body.messages[1].content[1]).toMatchObject({ type: "image_url" });
     const without = fakeAi(() => chatReply({ suggestions: [] }));
     expect((await run(without, { sendScreenshots: false })).imagesSent).toBe(0);
@@ -330,10 +333,117 @@ describe("suggestions end to end (fake provider)", () => {
   it("Test key makes a tiny request and reports the model", async () => {
     const ai = fakeAi(() => chatReply("OK"));
     const r = await testAiKey(db, userId, { provider: "groq", apiKey: KEY, model: null, baseUrl: null }, { fetch: ai.fetch, now: T0 });
-    expect(r).toEqual({ ok: true, model: "llama-3.3-70b-versatile" });
-    expect(ai.calls[0].body.max_tokens).toBe(5);
+    expect(r).toEqual({ ok: true, model: "llama-3.3-70b-versatile", models: [] });
+    expect(ai.calls.at(-1)?.body.max_tokens).toBe(5);
     expect(usageSummary(db, userId, T0).requests).toBe(0); // tests don't inflate the suggestion counter
     const bad = fakeAi(() => new Response("{}", { status: 401 }));
     await expect(testAiKey(db, userId, { provider: "groq", apiKey: KEY, model: null, baseUrl: null }, { fetch: bad.fetch, now: T0 })).rejects.toThrow(/rejected the key/);
+  });
+});
+
+describe("fix round 1 — item 4: no redirects, no echoed bodies from custom servers, rate limit before any call", () => {
+  it("every provider request is sent with redirect: 'error' (chat and /models)", async () => {
+    const inits: RequestInit[] = [];
+    const fetch = async (_url: string, init?: RequestInit) => {
+      inits.push(init ?? {});
+      return new Response(JSON.stringify({ choices: [{ message: { content: "OK" } }], data: [] }), { status: 200 });
+    };
+    await createProvider({ id: "groq", apiKey: KEY, model: "m", fetch }).chat({ system: "s", messages: [{ role: "user", content: "x" }] });
+    await listModels({ id: "groq", apiKey: KEY, fetch });
+    expect(inits).toHaveLength(2);
+    expect(inits.every((i) => i.redirect === "error")).toBe(true);
+  });
+
+  it("a 307 to a loopback service is never followed (real HTTP servers)", async () => {
+    const { createServer } = await import("node:http");
+    let victimHits = 0;
+    const victim = createServer((_req, res) => {
+      victimHits += 1;
+      res.end(JSON.stringify({ internal: "secret" }));
+    });
+    await new Promise<void>((r) => victim.listen(0, "127.0.0.1", r));
+    const victimPort = (victim.address() as { port: number }).port;
+    const redirector = createServer((_req, res) => {
+      res.writeHead(307, { location: `http://127.0.0.1:${victimPort}/internal` });
+      res.end();
+    });
+    await new Promise<void>((r) => redirector.listen(0, "127.0.0.1", r));
+    const port = (redirector.address() as { port: number }).port;
+    const env = { ROSGRADER_AI_ALLOWED_HOSTS: "127.0.0.1" };
+    try {
+      const chat = createProvider({ id: "custom", apiKey: KEY, model: "m", baseUrl: `http://127.0.0.1:${port}/v1`, env });
+      const err = await chat.chat({ system: "s", messages: [{ role: "user", content: "x" }] }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AiProviderError);
+      expect(String((err as Error).message)).not.toContain("secret");
+      await listModels({ id: "custom", apiKey: KEY, baseUrl: `http://127.0.0.1:${port}/v1`, env }).catch(() => undefined);
+      expect(victimHits).toBe(0);
+    } finally {
+      victim.close();
+      redirector.close();
+    }
+  });
+
+  it("a custom server's error body is never shown; the details go to the server log without the key", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const env = { ROSGRADER_AI_ALLOWED_HOSTS: "llm.hpc.example.test" };
+    for (const status of [401, 404, 429, 500]) {
+      const ai = fakeAi(() => new Response(`internal: connect to 10.0.0.5 failed, token ${KEY}, /etc/passwd`, { status }));
+      const err = await createProvider({ id: "custom", apiKey: KEY, model: "m", baseUrl: "https://llm.hpc.example.test/v1", env, fetch: ai.fetch })
+        .chat({ system: "s", messages: [{ role: "user", content: "x" }] })
+        .catch((e: unknown) => e);
+      const msg = (err as Error).message;
+      expect(msg).toContain(`HTTP ${status}`);
+      for (const leak of ["10.0.0.5", "passwd", "internal:", KEY]) expect(msg).not.toContain(leak);
+    }
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("10.0.0.5");
+    expect(logged).not.toContain(KEY);
+  });
+
+  it("a preset provider's own message is still shown (they are trusted, public APIs)", async () => {
+    const ai = fakeAi(() => new Response(JSON.stringify({ error: { message: "Quota exceeded for model" } }), { status: 429 }));
+    const err = await createProvider({ id: "groq", apiKey: KEY, model: "m", fetch: ai.fetch }).chat({ system: "s", messages: [{ role: "user", content: "x" }] }).catch((e: unknown) => e);
+    expect((err as Error).message).toContain("Quota exceeded");
+  });
+
+  it("Test key spends a rate-limit slot and records usage BEFORE it lists models", async () => {
+    saveAiKey(db, userId, { provider: "groq", apiKey: KEY }, {}, T0);
+    const env = { ROSGRADER_AI_RATE_PER_HOUR: "1" };
+    const order: string[] = [];
+    const ai = fakeAi((_b, url) => {
+      order.push(url.endsWith("/models") ? "models" : "chat");
+      return url.endsWith("/models") ? new Response(JSON.stringify({ data: [{ id: "m1" }] }), { status: 200 }) : chatReply("OK");
+    });
+    const key = { provider: "groq", apiKey: KEY, model: null, baseUrl: null };
+    const first = await testAiKey(db, userId, key, { fetch: ai.fetch, env, now: T0 });
+    expect(first.models).toEqual(["m1"]);
+    expect(order).toEqual(["models", "chat"]);
+    // the limit is now used up: nothing at all is requested (not even /models)
+    order.length = 0;
+    await expect(testAiKey(db, userId, key, { fetch: ai.fetch, env, now: T0 })).rejects.toThrow(/limit of 1 AI requests/);
+    expect(order).toEqual([]);
+  });
+});
+
+describe("fix round 1 — item 9: the rate limit holds under parallel calls", () => {
+  it("only as many parallel requests as the limit allows reach the provider", async () => {
+    saveAiKey(db, userId, { provider: "gemini", apiKey: KEY }, {}, T0);
+    const env = { ROSGRADER_AI_RATE_PER_HOUR: "3" };
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const ai = fakeAi(async () => {
+      await gate; // every call that got past the limit is in flight at the same time
+      return chatReply({ suggestions: [] });
+    });
+    const go = () => requestSuggestions(db, { userId, taskTitle: "T", rows, files: [], screenshots: [], ctx }, { fetch: ai.fetch, env, now: T0 });
+    const all = Promise.allSettled(Array.from({ length: 8 }, go));
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    const results = await all;
+    expect(ai.calls).toHaveLength(3);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(3);
+    expect(results.filter((r) => r.status === "rejected").every((r) => /limit of 3/.test(String((r as PromiseRejectedResult).reason)))).toBe(true);
+    expect(db.select().from(aiUsage).all()).toHaveLength(3);
+    expect(db.select().from(aiUsage).all().every((u) => u.ok)).toBe(true);
   });
 });

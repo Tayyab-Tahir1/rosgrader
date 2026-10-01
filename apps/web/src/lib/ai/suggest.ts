@@ -1,9 +1,9 @@
 import { DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { AiProviderError, type ChatImage, createProvider, type FetchLike, modelSupportsVision, presetOf } from "./providers";
+import { AiProviderError, type ChatImage, createProvider, type FetchLike, listModels, modelSupportsVision, presetOf } from "./providers";
 import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, parseAnswer, type Suggestion } from "./prompt";
 import type { RedactionContext } from "./redact";
-import { assertWithinRateLimit, recordUsage, resolveAiKey } from "./vault";
+import { finishUsage, reserveUsage, resolveAiKey } from "./vault";
 
 export interface SuggestInput {
   userId: number;
@@ -12,7 +12,7 @@ export interface SuggestInput {
   files: AiFile[];
   screenshots: AiScreenshot[];
   ctx: RedactionContext;
-  /** Grader's choice in the panel; defaults to "when the model takes images". */
+  /** Grader's choice in the panel; off unless asked for (a screenshot can show names that can't be removed). */
   sendScreenshots?: boolean;
   provider?: string;
 }
@@ -41,21 +41,21 @@ export async function requestSuggestions(
   if (input.rows.length === 0) throw new DomainError("no_rows", "Nothing needs you right now — every row has an answer.");
   const key = resolveAiKey(db, input.userId, input.provider);
   const provider = createProvider({ id: key.provider, apiKey: key.apiKey, model: key.model, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
-  const vision = (input.sendScreenshots ?? modelSupportsVision(key.provider, key.model)) && input.screenshots.length > 0;
+  const vision = (input.sendScreenshots ?? false) && modelSupportsVision(key.provider, key.model) && input.screenshots.length > 0;
   const result: SuggestResult = { suggestions: [], narrative: null, rejected: 0, trimmed: [], provider: key.provider, model: key.model, imagesSent: 0, usage: { promptTokens: 0, completionTokens: 0, requests: 0 } };
   const groups = batches(input.rows).slice(0, 3);
   for (const [i, rows] of groups.entries()) {
-    assertWithinRateLimit(db, input.userId, deps.env, now);
+    const slot = reserveUsage(db, input.userId, { provider: key.provider, model: key.model, kind: "suggest" }, deps.env, now);
     const built = buildPrompt({ taskTitle: input.taskTitle, rows, files: input.files, screenshots: input.screenshots, ctx: input.ctx, vision });
     const images: ChatImage[] = i === 0 ? built.images : [];
     let reply;
     try {
       reply = await provider.chat({ system: built.system, messages: [{ role: "user", content: built.user }], images, maxTokens: 1500 });
     } catch (error) {
-      recordUsage(db, input.userId, { provider: key.provider, model: key.model, kind: "suggest", promptTokens: 0, completionTokens: 0, ok: false }, now);
+      finishUsage(db, slot, { ok: false });
       throw error;
     }
-    recordUsage(db, input.userId, { provider: key.provider, model: key.model, kind: "suggest", promptTokens: reply.promptTokens, completionTokens: reply.completionTokens, ok: true }, now);
+    finishUsage(db, slot, { ok: true, promptTokens: reply.promptTokens, completionTokens: reply.completionTokens });
     result.usage.requests += 1;
     result.usage.promptTokens += reply.promptTokens;
     result.usage.completionTokens += reply.completionTokens;
@@ -73,24 +73,28 @@ export async function requestSuggestions(
   return result;
 }
 
-/** A tiny request to check a key (and that the model answers). Counts toward the rate limit, not the usage counter. */
+/**
+ * "Test key": spends a rate-limit slot first, then lists the provider's models (which also checks the key) and sends a
+ * tiny request. Counts toward the rate limit, not the suggestion counter.
+ */
 export async function testAiKey(
   db: Db,
   userId: number,
   key: { provider: string; apiKey: string; model: string | null; baseUrl: string | null },
   deps: { fetch?: FetchLike; env?: Record<string, string | undefined>; now?: Date } = {},
-): Promise<{ ok: true; model: string }> {
+): Promise<{ ok: true; model: string; models: string[] }> {
   const now = deps.now ?? new Date();
-  assertWithinRateLimit(db, userId, deps.env, now);
-  const model = key.model || presetOf(key.provider)?.defaultModel;
-  if (!model) throw new DomainError("no_model", "Choose a model first.");
-  const provider = createProvider({ id: key.provider, apiKey: key.apiKey, model, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
+  const slot = reserveUsage(db, userId, { provider: key.provider, model: key.model, kind: "test" }, deps.env, now);
   try {
+    const models = await listModels({ id: key.provider, apiKey: key.apiKey, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
+    const model = key.model || presetOf(key.provider)?.defaultModel || models[0] || null;
+    if (!model) throw new DomainError("no_model", "This provider doesn't list its models — type the model name, then test again.");
+    const provider = createProvider({ id: key.provider, apiKey: key.apiKey, model, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
     await provider.chat({ system: "Reply with the single word OK.", messages: [{ role: "user", content: "Say OK." }], maxTokens: 5 });
+    finishUsage(db, slot, { ok: true, model });
+    return { ok: true, model, models };
   } catch (error) {
-    recordUsage(db, userId, { provider: key.provider, model, kind: "test", promptTokens: 0, completionTokens: 0, ok: false }, now);
+    finishUsage(db, slot, { ok: false });
     throw error;
   }
-  recordUsage(db, userId, { provider: key.provider, model, kind: "test", promptTokens: 0, completionTokens: 0, ok: true }, now);
-  return { ok: true, model };
 }

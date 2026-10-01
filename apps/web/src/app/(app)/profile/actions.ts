@@ -5,7 +5,7 @@ import { actorOf, requireUser } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
 import { setGraderCode } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
-import { AiProviderError, listModels, presetOf, resolveBaseUrl } from "@/lib/ai/providers";
+import { AiProviderError, presetOf, resolveBaseUrl } from "@/lib/ai/providers";
 import { testAiKey } from "@/lib/ai/suggest";
 import { deleteAiKey, saveAiKey, setAiModel } from "@/lib/ai/vault";
 import { setRemindersOptOut } from "@/lib/mail/notify";
@@ -80,11 +80,8 @@ export async function testAiKeyAction(_prev: AiKeyTestState, formData: FormData)
     const apiKey = f.apiKey.trim();
     if (apiKey.length < 8 || /\s/.test(apiKey)) throw new DomainError("invalid_key", "Paste the API key first (no spaces, at least 8 characters).");
     const baseUrl = f.provider === "custom" ? resolveBaseUrl("custom", f.baseUrl) : null;
-    // listing models doubles as the first key check (a wrong key is refused here with a plain message)
-    const models = await listModels({ id: f.provider, apiKey, baseUrl });
-    const model = f.model || preset.defaultModel || models[0] || null;
-    if (!model) throw new DomainError("no_model", "This provider doesn't list its models — type the model name, then test again.");
-    const result = await testAiKey(getDb(), user.id, { provider: f.provider, apiKey, model, baseUrl });
+    const result = await testAiKey(getDb(), user.id, { provider: f.provider, apiKey, model: f.model, baseUrl });
+    const models = result.models;
     return { ok: true, model: result.model, models };
   } catch (error) {
     return aiRefusal(error);

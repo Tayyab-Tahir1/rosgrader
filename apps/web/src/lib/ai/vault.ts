@@ -159,13 +159,32 @@ export function assertWithinRateLimit(db: Pick<Db, "select">, userId: number, en
   }
 }
 
-export function recordUsage(
-  db: Pick<Db, "insert">,
+/**
+ * Take a rate-limit slot **before** the provider is called: the limit check and the usage row are one synchronous
+ * database step, so parallel requests can't all pass the check and then record afterwards. The row starts as
+ * not-ok with no tokens; `finishUsage` fills it in when the call returns.
+ */
+export function reserveUsage(
+  db: Db,
   userId: number,
-  entry: { provider: string; model: string | null; kind: "suggest" | "test"; promptTokens: number; completionTokens: number; ok: boolean },
+  entry: { provider: string; model: string | null; kind: "suggest" | "test" },
+  env: Record<string, string | undefined> = process.env,
   now: Date = new Date(),
-): void {
-  db.insert(aiUsage).values({ userId, ...entry, createdAt: now }).run();
+): number {
+  return db.transaction(
+    (tx) => {
+      assertWithinRateLimit(tx, userId, env, now);
+      return tx.insert(aiUsage).values({ userId, ...entry, promptTokens: 0, completionTokens: 0, ok: false, createdAt: now }).returning({ id: aiUsage.id }).get().id;
+    },
+    { behavior: "immediate" },
+  );
+}
+
+export function finishUsage(db: Pick<Db, "update">, id: number, result: { ok: boolean; promptTokens?: number; completionTokens?: number; model?: string | null }): void {
+  db.update(aiUsage)
+    .set({ ok: result.ok, promptTokens: result.promptTokens ?? 0, completionTokens: result.completionTokens ?? 0, ...(result.model ? { model: result.model } : {}) })
+    .where(eq(aiUsage.id, id))
+    .run();
 }
 
 export interface UsageSummary {

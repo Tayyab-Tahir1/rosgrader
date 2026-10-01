@@ -194,7 +194,18 @@ export function scrubError(text: string, apiKey: string): string {
 
 const TIMEOUT_MS = 60_000;
 
-function httpFailure(status: number, body: string, apiKey: string): AiProviderError {
+/**
+ * A "custom" base URL is whatever a grader typed: its error bodies and network errors can carry internal addresses
+ * or file paths, so they are never shown — the user gets the status only, the details go to the server log (key removed).
+ */
+function customFailure(status: number, body: string, apiKey: string): AiProviderError {
+  console.warn("[ai] custom provider error", { status, detail: scrubError(body, apiKey) });
+  const what = status === 401 || status === 403 ? "rejected the key" : status === 404 ? "doesn't know that model or address" : status === 429 ? "is rate limiting you" : "returned an error";
+  return new AiProviderError(status, `The server ${what} (HTTP ${status}). Check the base URL, the key and the model.`);
+}
+
+function httpFailure(status: number, body: string, apiKey: string, custom = false): AiProviderError {
+  if (custom) return customFailure(status, body, apiKey);
   let detail = "";
   try {
     const j = JSON.parse(body) as { error?: { message?: string } | string; message?: string };
@@ -209,16 +220,19 @@ function httpFailure(status: number, body: string, apiKey: string): AiProviderEr
   return new AiProviderError(status, `The provider returned HTTP ${status}.${detail ? ` ${detail}` : ""}`);
 }
 
-async function send(doFetch: FetchLike, url: string, init: RequestInit, apiKey: string): Promise<unknown> {
+async function send(doFetch: FetchLike, url: string, init: RequestInit, apiKey: string, custom = false): Promise<unknown> {
   let res: Response;
   try {
-    res = await doFetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    // never follow a redirect: a custom server could bounce the request (and the key) to an internal address
+    res = await doFetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (error) {
     const timeout = error instanceof DOMException && error.name === "TimeoutError";
-    throw new AiProviderError(null, timeout ? "The provider didn't answer in time." : `Couldn't reach the provider: ${scrubError(error instanceof Error ? error.message : String(error), apiKey)}`);
+    const message = error instanceof Error ? `${error.message}${error.cause instanceof Error ? ` (${error.cause.message})` : ""}` : String(error);
+    if (custom) console.warn("[ai] custom provider unreachable", { detail: scrubError(message, apiKey) });
+    throw new AiProviderError(null, timeout ? "The provider didn't answer in time." : custom ? "Couldn't reach the server (check the base URL; it may also be redirecting, which isn't allowed)." : `Couldn't reach the provider: ${scrubError(message, apiKey)}`);
   }
   const text = await res.text();
-  if (!res.ok) throw httpFailure(res.status, text, apiKey);
+  if (!res.ok) throw httpFailure(res.status, text, apiKey, custom);
   try {
     return JSON.parse(text);
   } catch {
@@ -262,6 +276,7 @@ export function createProvider(opts: { id: string; apiKey: string; model: string
           body: JSON.stringify({ model: opts.model, messages, temperature: 0.2, max_tokens: req.maxTokens ?? 1500 }),
         },
         opts.apiKey,
+        opts.id === "custom",
       )) as ChatCompletion;
       const content = json.choices?.[0]?.message?.content;
       const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((c) => c.text ?? "").join("") : "";
@@ -276,7 +291,7 @@ export async function listModels(opts: { id: string; apiKey: string; baseUrl?: s
   const base = resolveBaseUrl(opts.id, opts.baseUrl ?? null, opts.env);
   const doFetch: FetchLike = opts.fetch ?? ((i, init) => fetch(i, init));
   try {
-    const json = (await send(doFetch, `${base}models`, { method: "GET", headers: { authorization: `Bearer ${opts.apiKey}` } }, opts.apiKey)) as {
+    const json = (await send(doFetch, `${base}models`, { method: "GET", headers: { authorization: `Bearer ${opts.apiKey}` } }, opts.apiKey, opts.id === "custom")) as {
       data?: { id?: string }[];
       models?: { id?: string; name?: string }[];
     };
