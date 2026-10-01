@@ -4,6 +4,14 @@ Goal: prove the relay signs a **real** TalTech account in to Moodle, capture wha
 answer the open Moodle questions (web-service functions for a TA, `idnumber` availability). Everything stays on
 the Mac; the database used is throwaway. The worker never saw real credentials — only the user types them.
 
+## Safety — nothing changes for real students
+
+This test only **reads**: login, `core_webservice_get_site_info`, and the probe's read calls
+(`core_enrol_get_enrolled_users`, `mod_assign_get_assignments`). The probe checks whether `mod_assign_save_grade`
+*exists* in the function list; it never calls it. No Google service account is configured, so nothing can be written
+to a sheet, and no mail transport is set. On `main` nothing in the app calls a Moodle write function. From S5 onward,
+safe mode (PLAN §3) enforces this in code; keep `ROSGRADER_SAFE_MODE` unset (= safe) for every test run.
+
 ## 0. Prerequisites
 
 - Google Chrome installed (`/Applications/Google Chrome.app`), Node ≥ 20.9, a clone of branch `s6-relay`.
