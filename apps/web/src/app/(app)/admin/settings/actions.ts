@@ -7,6 +7,7 @@ import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
 import { setAiDefaults } from "@/lib/ai/vault";
+import { sweepSheetRows } from "../../_lib/background";
 import { goLive, goSafe } from "@/lib/safety/mode";
 
 export async function goLiveAction(_prev: GoLiveState, formData: FormData): Promise<GoLiveState> {
@@ -17,6 +18,7 @@ export async function goLiveAction(_prev: GoLiveState, formData: FormData): Prom
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
     throw error;
   }
+  await sweepSheetRows(); // rows held back while safe go out now
   revalidatePath("/", "layout");
   redirect("/admin/settings?switched=live");
 }

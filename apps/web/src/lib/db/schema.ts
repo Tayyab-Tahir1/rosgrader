@@ -577,6 +577,8 @@ export const gradeAdjustments = sqliteTable(
     reason: text("reason").notNull(),
     /** Null for system adjustments (automatic late penalty). */
     createdBy: integer("created_by").references(() => users.id),
+    /** Entered while safe mode was on: ignored once the app is live, soft-deleted by Go live. */
+    isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
     createdAt: timestamp("created_at").notNull(),
     removedAt: timestamp("removed_at"),
     removedBy: integer("removed_by").references(() => users.id),
@@ -600,6 +602,8 @@ export const scoreOverrides = sqliteTable(
     createdBy: integer("created_by")
       .notNull()
       .references(() => users.id),
+    /** Entered while safe mode was on: ignored once the app is live, soft-deleted by Go live. */
+    isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
     createdAt: timestamp("created_at").notNull(),
     clearedAt: timestamp("cleared_at"),
     clearedBy: integer("cleared_by").references(() => users.id),
@@ -693,7 +697,7 @@ export const mailOutbox = sqliteTable(
   ],
 );
 
-export const PUBLISH_STATUSES = ["sent", "failed", "dry_run"] as const;
+export const PUBLISH_STATUSES = ["sending", "sent", "failed", "dry_run"] as const;
 export type PublishStatus = (typeof PUBLISH_STATUSES)[number];
 
 /** One attempt to publish a student's final score to Moodle (or, in safe mode, the dry run of it). */

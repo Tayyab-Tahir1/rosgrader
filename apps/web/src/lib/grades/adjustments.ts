@@ -6,6 +6,7 @@ import type { Db } from "@/lib/db/db";
 import { gradeAdjustments, grades, type LatePenaltyConfig, scoreOverrides, submissions, tasks } from "@/lib/db/schema";
 import { assertEnrolled } from "@/lib/allocation/board";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { getSafetyMode } from "@/lib/safety/mode";
 import { round2 } from "./score";
 import { taskSettingsOf } from "./settings";
 
@@ -55,7 +56,7 @@ export function addAdjustment(db: Db, actor: Actor, taskId: number, studentId: n
   const r = reasonOf(reason);
   return db.transaction((tx) => {
     assertCanAdjust(tx, actor, taskId, studentId);
-    const row = tx.insert(gradeAdjustments).values({ taskId, studentId, kind: "manual", points: p, reason: r, createdBy: actor.id, createdAt: now }).returning().get();
+    const row = tx.insert(gradeAdjustments).values({ taskId, studentId, kind: "manual", points: p, reason: r, createdBy: actor.id, isTest: getSafetyMode(tx).mode === "safe", createdAt: now }).returning().get();
     audit(tx, { actorId: actor.id, action: "grade.adjustment_add", target: `task:${taskId}/student:${studentId}`, meta: { id: row.id, points: p, reason: r } }, now);
     return row;
   });
@@ -89,7 +90,7 @@ export function setOverride(db: Db, actor: Actor, taskId: number, studentId: num
       .where(and(eq(scoreOverrides.taskId, taskId), eq(scoreOverrides.studentId, studentId), isNull(scoreOverrides.clearedAt)))
       .get();
     if (prev) tx.update(scoreOverrides).set({ clearedAt: now, clearedBy: actor.id }).where(eq(scoreOverrides.id, prev.id)).run();
-    const row = tx.insert(scoreOverrides).values({ taskId, studentId, value: v, reason: r, createdBy: actor.id, createdAt: now }).returning().get();
+    const row = tx.insert(scoreOverrides).values({ taskId, studentId, value: v, reason: r, createdBy: actor.id, isTest: getSafetyMode(tx).mode === "safe", createdAt: now }).returning().get();
     audit(
       tx,
       { actorId: actor.id, action: "grade.override_set", target: `task:${taskId}/student:${studentId}`, meta: { value: v, reason: r, previous: prev?.value ?? null } },

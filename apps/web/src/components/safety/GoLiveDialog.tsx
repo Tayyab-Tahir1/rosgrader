@@ -14,10 +14,14 @@ export interface GoLiveState {
 /** Switching to live: counts of what exists from testing, typed confirmation, discard-test-grades (ticked by default). */
 export function GoLiveDialog({
   testGrades,
+  testAdjustments,
+  queuedMails,
   suppressedMails,
   action,
 }: {
   testGrades: number;
+  testAdjustments: number;
+  queuedMails: number;
   suppressedMails: number;
   action: (prev: GoLiveState, fd: FormData) => Promise<GoLiveState>;
 }) {
@@ -46,6 +50,18 @@ export function GoLiveDialog({
               </dd>
             </div>
             <div className="flex justify-between gap-4">
+              <dt className="text-ink-2">Test adjustments &amp; overrides</dt>
+              <dd className="font-mono" data-testid="live-test-adjustments">
+                {testAdjustments}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-ink-2">Queued emails (will be suppressed, not sent)</dt>
+              <dd className="font-mono" data-testid="live-queued-mails">
+                {queuedMails}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-4">
               <dt className="text-ink-2">Suppressed emails (never sent)</dt>
               <dd className="font-mono" data-testid="live-suppressed-mails">
                 {suppressedMails}
@@ -55,8 +71,8 @@ export function GoLiveDialog({
           <label className="flex items-start gap-2 text-[0.8125rem]">
             <input type="checkbox" name="discard" defaultChecked className="mt-0.5 accent-[var(--accent)]" />
             <span>
-              Discard all test grades
-              <span className="block text-xs text-ink-3">Recommended. Test grades are removed from the queues (kept in the audit trail) so those students are graded again for real. Test grades can never be published either way.</span>
+              Discard all test grades, adjustments and overrides
+              <span className="block text-xs text-ink-3">Recommended. They are removed (kept in the audit trail), so those students are graded again for real; a real grade a test resubmission replaced comes back. Test data is never published or counted either way.</span>
             </span>
           </label>
           <div className="grid gap-1.5">

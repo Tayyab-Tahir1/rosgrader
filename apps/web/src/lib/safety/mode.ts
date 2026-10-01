@@ -1,9 +1,9 @@
-import { and, count, eq, isNull } from "drizzle-orm";
+import { and, count, desc, eq, isNull } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { appSettings, grades, mailOutbox, users } from "@/lib/db/schema";
+import { appSettings, gradeAdjustments, grades, mailOutbox, scoreOverrides, users } from "@/lib/db/schema";
 import { type Env, envForcesSafe } from "./config";
 
 export type SafetyModeName = "safe" | "live";
@@ -27,6 +27,8 @@ export function getSafetyMode(db: Pick<Db, "select">, env: Env = process.env): S
 
 export interface SafetyOverview extends SafetyMode {
   testGrades: number;
+  testAdjustments: number;
+  queuedMails: number;
   suppressedMails: number;
   /** Who switched the mode last, and when (null: never switched). */
   lastSwitch: { by: string | null; at: Date; to: SafetyModeName } | null;
@@ -41,8 +43,21 @@ export function countTestGrades(db: Pick<Db, "select">): number {
   return row?.n ?? 0;
 }
 
+/** Test adjustments + overrides still in force (entered in safe mode, not removed). */
+export function countTestAdjustments(db: Pick<Db, "select">): number {
+  const [a] = db.select({ n: count() }).from(gradeAdjustments).where(and(eq(gradeAdjustments.isTest, true), isNull(gradeAdjustments.removedAt))).all();
+  const [o] = db.select({ n: count() }).from(scoreOverrides).where(and(eq(scoreOverrides.isTest, true), isNull(scoreOverrides.clearedAt))).all();
+  return (a?.n ?? 0) + (o?.n ?? 0);
+}
+
 export function countSuppressedMails(db: Pick<Db, "select">): number {
   const [row] = db.select({ n: count() }).from(mailOutbox).where(eq(mailOutbox.status, "suppressed")).all();
+  return row?.n ?? 0;
+}
+
+/** Mail still waiting to be sent; Go live suppresses it. */
+export function countQueuedMails(db: Pick<Db, "select">): number {
+  const [row] = db.select({ n: count() }).from(mailOutbox).where(eq(mailOutbox.status, "queued")).all();
   return row?.n ?? 0;
 }
 
@@ -57,6 +72,8 @@ export function safetyOverview(db: Pick<Db, "select">, env: Env = process.env): 
   return {
     ...mode,
     testGrades: countTestGrades(db),
+    testAdjustments: countTestAdjustments(db),
+    queuedMails: countQueuedMails(db),
     suppressedMails: countSuppressedMails(db),
     lastSwitch: row ? { by: row.by, at: row.at, to: row.value === "live" ? "live" : "safe" } : null,
   };
@@ -78,6 +95,11 @@ export interface GoLiveInput {
 
 export interface GoLiveResult {
   discarded: number;
+  /** Test adjustments + overrides soft-deleted. */
+  discardedAdjustments: number;
+  /** Real grades brought back as current after their test replacement was discarded. */
+  restored: number;
+  discardedMails: number;
   testGradesKept: number;
   suppressedMails: number;
 }
@@ -99,16 +121,57 @@ export function goLive(db: Db, actor: Actor, input: GoLiveInput, env: Env = proc
       if (current.mode === "live") throw new DomainError("already_live", "The app is already live.");
       const testGrades = countTestGrades(tx);
       let discarded = 0;
+      let discardedAdjustments = 0;
+      let restored = 0;
       if (input.discardTestGrades) {
-        discarded = tx
+        const gone = tx
           .update(grades)
           .set({ isCurrent: false, discardedAt: now })
           .where(and(eq(grades.isTest, true), eq(grades.isCurrent, true), isNull(grades.discardedAt)))
-          .returning({ id: grades.id })
-          .all().length;
+          .returning({ id: grades.id, taskId: grades.taskId, studentId: grades.studentId })
+          .all();
+        discarded = gone.length;
         if (discarded > 0) audit(tx, { actorId: actor.id, action: "safety.discard_test_grades", meta: { count: discarded } }, now);
+        // a test resubmission may have replaced a real grade: bring the latest real one back as current
+        for (const k of new Map(gone.map((g) => [`${g.taskId}:${g.studentId}`, g])).values()) {
+          const stillCurrent = tx.select({ id: grades.id }).from(grades).where(and(eq(grades.taskId, k.taskId), eq(grades.studentId, k.studentId), eq(grades.isCurrent, true))).get();
+          if (stillCurrent) continue;
+          const real = tx
+            .select({ id: grades.id })
+            .from(grades)
+            .where(and(eq(grades.taskId, k.taskId), eq(grades.studentId, k.studentId), eq(grades.isTest, false), isNull(grades.discardedAt)))
+            .orderBy(desc(grades.id))
+            .get();
+          if (!real) continue;
+          tx.update(grades).set({ isCurrent: true }).where(eq(grades.id, real.id)).run();
+          restored += 1;
+          audit(tx, { actorId: actor.id, action: "safety.restore_grade", target: `task:${k.taskId}/student:${k.studentId}`, meta: { gradeId: real.id } }, now);
+        }
+        // test adjustments and overrides are soft-deleted too (history kept)
+        const adj = tx
+          .update(gradeAdjustments)
+          .set({ removedAt: now, removedBy: actor.id })
+          .where(and(eq(gradeAdjustments.isTest, true), isNull(gradeAdjustments.removedAt)))
+          .returning({ id: gradeAdjustments.id })
+          .all().length;
+        const ovr = tx
+          .update(scoreOverrides)
+          .set({ clearedAt: now, clearedBy: actor.id })
+          .where(and(eq(scoreOverrides.isTest, true), isNull(scoreOverrides.clearedAt)))
+          .returning({ id: scoreOverrides.id })
+          .all().length;
+        discardedAdjustments = adj + ovr;
+        if (discardedAdjustments > 0) audit(tx, { actorId: actor.id, action: "safety.discard_test_adjustments", meta: { adjustments: adj, overrides: ovr } }, now);
       }
-      const result = { discarded, testGradesKept: testGrades - discarded, suppressedMails: countSuppressedMails(tx) };
+      // mail still waiting from before the switch was composed under safe mode: it is never sent
+      const mails = tx
+        .update(mailOutbox)
+        .set({ status: "suppressed", lastError: "Not sent — queued while safe mode was on", nextAttemptAt: null })
+        .where(eq(mailOutbox.status, "queued"))
+        .returning({ id: mailOutbox.id })
+        .all().length;
+      if (mails > 0) audit(tx, { actorId: actor.id, action: "safety.suppress_queued_mail", meta: { count: mails } }, now);
+      const result = { discarded, discardedAdjustments, restored, testGradesKept: testGrades - discarded, discardedMails: mails, suppressedMails: countSuppressedMails(tx) };
       writeMode(tx, actor, "live", now);
       audit(tx, { actorId: actor.id, action: "safety.go_live", meta: { ...result, discardTestGrades: input.discardTestGrades } }, now);
       return result;

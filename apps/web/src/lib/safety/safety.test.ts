@@ -117,7 +117,7 @@ describe("go live / go safe", () => {
 
   it("soft-deletes test grades when asked, keeps real ones, audits the switch with counts", () => {
     const r = goLive(db, admin, { confirm: "LIVE", discardTestGrades: true }, ENV_ZERO, T0);
-    expect(r).toEqual({ discarded: 2, testGradesKept: 0, suppressedMails: 1 });
+    expect(r).toEqual({ discarded: 2, discardedAdjustments: 0, restored: 0, discardedMails: 0, testGradesKept: 0, suppressedMails: 1 });
     expect(getSafetyMode(db, ENV_ZERO).mode).toBe("live");
     const all = db.select().from(grades).all();
     expect(all).toHaveLength(3); // soft delete: rows stay

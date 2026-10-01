@@ -61,7 +61,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
             )}
           </p>
           <p className="text-ink-2">
-            {o.testGrades} test grade{o.testGrades === 1 ? "" : "s"} · {o.suppressedMails} suppressed email{o.suppressedMails === 1 ? "" : "s"}
+            {o.testGrades} test grade{o.testGrades === 1 ? "" : "s"} · {o.testAdjustments} test adjustment/override{o.testAdjustments === 1 ? "" : "s"} · {o.queuedMails} queued · {o.suppressedMails} suppressed email{o.suppressedMails === 1 ? "" : "s"}
           </p>
           <div className="flex flex-wrap gap-2">
             {o.forcedByEnv ? (
@@ -71,7 +71,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
                 <Button variant="outline">Back to safe mode</Button>
               </form>
             ) : (
-              <GoLiveDialog testGrades={o.testGrades} suppressedMails={o.suppressedMails} action={goLiveAction} />
+              <GoLiveDialog testGrades={o.testGrades} testAdjustments={o.testAdjustments} queuedMails={o.queuedMails} suppressedMails={o.suppressedMails} action={goLiveAction} />
             )}
           </div>
         </div>

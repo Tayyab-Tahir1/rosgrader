@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
 import { gradeAdjustments, grades, scoreOverrides, taskSettings } from "@/lib/db/schema";
+import { getSafetyMode } from "@/lib/safety/mode";
 import { type AdjustmentLine, computeFinalScore, type ScoreResult } from "./score";
 
 type Reader = Pick<Db, "select">;
@@ -18,7 +19,7 @@ export interface ScoreRecord extends ScoreResult {
  * Final scores for every task × student that has a current grade, an active adjustment or an override, over the
  * given tasks. Keyed by `scoreKey(taskId, studentId)`.
  */
-export function loadScores(db: Reader, taskIds: number[]): Map<string, ScoreRecord> {
+export function loadScores(db: Reader, taskIds: number[], env: Record<string, string | undefined> = process.env): Map<string, ScoreRecord> {
   const out = new Map<string, ScoreRecord>();
   if (taskIds.length === 0) return out;
   const current = db
@@ -26,16 +27,20 @@ export function loadScores(db: Reader, taskIds: number[]): Map<string, ScoreReco
     .from(grades)
     .where(and(inArray(grades.taskId, taskIds), eq(grades.isCurrent, true)))
     .all();
+  // Test adjustments/overrides (entered in safe mode) count while testing, but never once the app is live.
+  const live = getSafetyMode(db, env).mode === "live";
   const adjustments = db
     .select()
     .from(gradeAdjustments)
     .where(and(inArray(gradeAdjustments.taskId, taskIds), isNull(gradeAdjustments.removedAt)))
-    .all();
+    .all()
+    .filter((a) => !(live && a.isTest));
   const overrides = db
     .select()
     .from(scoreOverrides)
     .where(and(inArray(scoreOverrides.taskId, taskIds), isNull(scoreOverrides.clearedAt)))
-    .all();
+    .all()
+    .filter((o) => !(live && o.isTest));
   const negative = new Map(
     db
       .select({ taskId: taskSettings.taskId, allow: taskSettings.allowNegative })
