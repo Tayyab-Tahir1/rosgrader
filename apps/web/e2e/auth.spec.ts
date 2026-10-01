@@ -17,6 +17,7 @@ async function createGraderInvite(page: Page): Promise<string> {
   await page.goto("/admin/users");
   await page.getByRole("button", { name: "Invite" }).click();
   await expect(page.getByRole("radio", { name: /Grader/ })).toBeChecked();
+  await page.getByRole("radio", { name: /send the link myself/ }).check();
   await page.getByRole("button", { name: "Create grader invite link" }).click();
   const link = await page.getByTestId("invite-link").inputValue();
   expect(link).toMatch(/\/invite\/[\w-]{43}$/);

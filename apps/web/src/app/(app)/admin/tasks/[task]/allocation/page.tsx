@@ -2,6 +2,7 @@ import { CalendarClock } from "lucide-react";
 import type { Metadata } from "next";
 import { AllocationBoard, GraderLoads } from "@/components/allocation/AllocationBoard";
 import { DistributeButton } from "@/components/allocation/DistributeButton";
+import { RemindGradersButton } from "@/components/allocation/RemindGradersButton";
 import type { BoardGraderView, StudentRotation } from "@/components/allocation/types";
 import { PageHeader } from "@/components/shell/AppShell";
 import { loadBoard } from "@/lib/allocation/board";
@@ -12,7 +13,7 @@ import { getDb } from "@/lib/db/db";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { relative, rotationEntries, shortDate, shortDateTime } from "../../../../_lib/view";
 import { TaskTabs } from "../TaskTabs";
-import { applyAction, previewAction, reassignAction } from "./actions";
+import { applyAction, previewAction, reassignAction, remindGradersAction } from "./actions";
 
 export const metadata: Metadata = { title: "Allocation" };
 
@@ -78,6 +79,7 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
                 <DistributeButton taskId={taskId} kind="distribute_new" count={fresh} previewAction={previewAction} applyAction={applyAction} />
               )}
               <DistributeButton taskId={taskId} kind="rebalance" count={dropped} previewAction={previewAction} applyAction={applyAction} variant="outline" />
+              {board.distributed && <RemindGradersButton taskId={taskId} action={remindGradersAction} />}
             </>
           )
         }

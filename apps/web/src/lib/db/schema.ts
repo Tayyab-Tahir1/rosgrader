@@ -35,6 +35,8 @@ export const users = sqliteTable(
     encMoodleToken: text("enc_moodle_token"),
     /** When the user (last) became an admin; seniority for admin governance. Null for graders. */
     adminSince: timestamp("admin_since"),
+    /** Opted out of grading-reminder emails (governance mails are mandatory for admins and ignore this). */
+    remindersOptOut: integer("reminders_opt_out", { mode: "boolean" }).notNull().default(false),
     /** Which needed Moodle web-service functions the user's token can call (refreshed at login). */
     moodleCapabilities: text("moodle_capabilities", { mode: "json" }).$type<MoodleCapabilities>(),
     createdAt: timestamp("created_at").notNull(),

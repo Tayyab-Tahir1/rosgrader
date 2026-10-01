@@ -1,4 +1,5 @@
 import { getDb } from "@/lib/db/db";
+import { notifyGovernance } from "./notify";
 import { processOutbox } from "./outbox";
 
 const INTERVAL_MS = 30_000;
@@ -19,6 +20,7 @@ export function runMailPass(): Promise<unknown> {
   if (s.running) return s.running;
   s.running = (async () => {
     try {
+      notifyGovernance(getDb());
       const r = await processOutbox(getDb());
       if (r.sent || r.failed) console.info(`[mail] pass: ${r.sent} sent, ${r.failed} failed, ${r.retrying} to retry`);
     } catch (error) {

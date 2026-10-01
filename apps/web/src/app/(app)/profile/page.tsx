@@ -4,6 +4,7 @@ import { PageHeader } from "@/components/shell/AppShell";
 import { RoleBadge } from "@/components/shell/RoleBadge";
 import { requireUser } from "@/lib/auth/server";
 import { GraderCodeForm } from "./GraderCodeForm";
+import { NotificationsForm } from "./NotificationsForm";
 
 export const metadata: Metadata = { title: "Profile" };
 
@@ -29,6 +30,7 @@ export default async function ProfilePage() {
           ))}
         </dl>
         <GraderCodeForm current={user.graderCode} locked={user.role !== "admin" && !!user.graderCode} />
+        <NotificationsForm remindersOn={!user.remindersOptOut} isAdmin={user.role === "admin"} />
         {/* Slot for S5: bring-your-own AI key (Groq / Gemini / OpenRouter) with guided "get key → paste → test". */}
         <section aria-labelledby="ai-key-title" className="max-w-xl rounded-[var(--panel-radius)] border border-dashed border-rule-strong p-4" data-testid="ai-key-slot">
           <h2 id="ai-key-title" className="flex items-center gap-2 text-sm font-semibold">

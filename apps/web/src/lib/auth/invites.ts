@@ -1,8 +1,9 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { audit } from "@/lib/audit";
 import { randomToken, sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
+import { enqueueMail } from "@/lib/mail/outbox";
 import { type Invite, invites, type Role, ROLES, users } from "@/lib/db/schema";
 import { assertAdmin, normalizeEmail } from "./authorize";
 import { type Actor, DomainError } from "./types";
@@ -80,6 +81,92 @@ export function createInvite(db: Db, actor: Actor, input: CreateInviteInput, now
     return row;
   });
   return { invite, link: `${baseUrl()}/invite/${token}` };
+}
+
+export interface EmailedInviteInput {
+  role: Role;
+  /** Required: the invite is bound to this address and the link is mailed to it. */
+  email: string;
+  expiresInDays?: number;
+  /** Shown in the mail ("ROSGrader (IAS0220 · 2026 Autumn)"); null = no course context. */
+  courseName?: string | null;
+}
+
+/** Queue the invitation mail inside the caller's transaction; the plain link only ever lives in the encrypted payload. */
+function queueInviteMail(tx: Pick<Db, "insert" | "select">, actor: Actor, invite: Invite, link: string, courseName: string | null, now: Date): number {
+  const inviter = tx.select({ name: users.fullName }).from(users).where(eq(users.id, actor.id)).get();
+  const id = enqueueMail(
+    tx,
+    invite.boundEmail!,
+    "invite",
+    { link, courseName, inviterName: inviter?.name ?? "An admin", role: invite.role, expiresAt: invite.expiresAt.toISOString() },
+    { createdBy: actor.id },
+    now,
+  );
+  return id!;
+}
+
+function assertNoAccountFor(tx: Pick<Db, "select">, email: string): void {
+  const existing = tx.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = ${email}`).get();
+  if (existing) throw new DomainError("already_a_user", "That person already has an account.");
+}
+
+/**
+ * Create a single-use invite bound to `email` and queue the mail with the one-time link (both in one transaction).
+ * The link is also returned so the admin can still copy it as a fallback.
+ */
+export function createEmailedInvite(db: Db, actor: Actor, input: EmailedInviteInput, now: Date = new Date()) {
+  assertAdmin(db, actor);
+  if (!input.email?.trim()) throw new DomainError("email_required", "Enter the invitee's email to send the invitation.");
+  const { days, boundEmail } = validate({ role: input.role, boundEmail: input.email, expiresInDays: input.expiresInDays });
+  const token = randomToken(32);
+  const link = `${baseUrl()}/invite/${token}`;
+  const invite = db.transaction(
+    (tx) => {
+      assertNoAccountFor(tx, boundEmail!);
+      const [row] = tx
+        .insert(invites)
+        .values({ tokenHash: sha256(token), role: input.role, boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + days * DAY_MS) })
+        .returning()
+        .all();
+      const mailId = queueInviteMail(tx, actor, row, link, input.courseName ?? null, now);
+      audit(tx, { actorId: actor.id, action: "invite.create", target: `invite:${row.id}`, meta: { role: row.role, boundEmail, days, emailed: true, mail: mailId } }, now);
+      return row;
+    },
+    { behavior: "immediate" },
+  );
+  return { invite, link };
+}
+
+/**
+ * Resend an unused email-bound invite: the old link is revoked and a new token is issued and mailed.
+ * Used invites cannot be resent; revoked invites stay revoked.
+ */
+export function resendInvite(db: Db, actor: Actor, inviteId: number, courseName: string | null = null, now: Date = new Date()) {
+  assertAdmin(db, actor);
+  const token = randomToken(32);
+  const link = `${baseUrl()}/invite/${token}`;
+  const invite = db.transaction(
+    (tx) => {
+      const old = tx.select().from(invites).where(eq(invites.id, inviteId)).get();
+      if (!old) throw new DomainError("not_found", "Invite not found");
+      if (old.usedAt) throw new DomainError("invite_used", "Invite was already used");
+      if (old.revokedAt) throw new DomainError("invite_revoked", "That invite was revoked. Create a new one instead.");
+      if (!old.boundEmail) throw new DomainError("email_required", "This invite isn't tied to an email address, so it can't be resent. Create a new emailed invite.");
+      if (inviteStatus(old, now) === "pending") tx.update(invites).set({ revokedAt: now }).where(eq(invites.id, old.id)).run();
+      assertNoAccountFor(tx, old.boundEmail);
+      const [row] = tx
+        .insert(invites)
+        .values({ tokenHash: sha256(token), role: old.role, boundEmail: old.boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + DEFAULT_INVITE_DAYS * DAY_MS) })
+        .returning()
+        .all();
+      const mailId = queueInviteMail(tx, actor, row, link, courseName, now);
+      audit(tx, { actorId: actor.id, action: "invite.resend", target: `invite:${row.id}`, meta: { replaces: old.id, role: row.role, boundEmail: row.boundEmail, mail: mailId } }, now);
+      return row;
+    },
+    { behavior: "immediate" },
+  );
+  return { invite, link };
 }
 
 export function listInvites(db: Db, actor: Actor, now: Date = new Date()): InviteView[] {
