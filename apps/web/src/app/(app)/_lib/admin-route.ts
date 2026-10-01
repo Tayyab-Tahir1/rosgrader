@@ -29,6 +29,7 @@ export async function userFromRequest(): Promise<{ user: User } | { response: Re
 export function errorResponse(error: unknown): Response {
   if (error instanceof AccessDeniedError) return Response.json({ error: error.message }, { status: 403, headers: noStore });
   if (error instanceof DomainError) {
+    if (error.code === "rotation_unconfirmed") return Response.json({ error: error.message }, { status: 403, headers: noStore });
     const status = /not_found|not_cached|not_analysed/.test(error.code) ? 404 : error.code.endsWith("too_large") ? 413 : 400;
     return Response.json({ error: error.message }, { status, headers: noStore });
   }

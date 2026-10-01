@@ -5,7 +5,7 @@ import { allocationDrops, allocations, auditLog, courses, gradeAdjustments, grad
 import { memoryDb, testEnv } from "@/test/helpers";
 import { eq } from "drizzle-orm";
 import { assertStudentAccess } from "./access";
-import { confirmRotation, dropStudent } from "./drops";
+import { assertRotationConfirmedToView, confirmRotation, dropStudent } from "./drops";
 import { arrangeQueue, loadQueue } from "./queue";
 import { priorGradings, taskListLabel } from "./rotation";
 import {
@@ -206,6 +206,31 @@ describe("drop and rotation confirmation", () => {
     expect(db.select().from(allocations).get()?.overrideConfirmed).toBe(true);
     expect(db.select().from(auditLog).where(eq(auditLog.action, "allocation.rotation_confirmed")).all()).toHaveLength(1);
     expect(() => confirmRotation(db, actor(w.bravo), w.t2.id, a.id)).toThrow(AccessDeniedError);
+  });
+
+  it("viewing (files, original, ?view=1) also waits for the rotation confirmation — for the holder only", () => {
+    const [a] = w.s;
+    makeGrade(db, w.t1.id, a.id, w.alpha.id, 7); // Alpha graded Student 1 on Task 1
+    makeAllocation(db, w.t2.id, a.id, w.alpha.id);
+    const view = (u: { id: number; role: "admin" | "grader" }) => assertRotationConfirmedToView(db, assertStudentAccess(db, actor(u), w.t2.id, a.id), w.t2.id, a.id);
+    expect(() => view(w.alpha)).toThrow(/graded this student before/);
+    expect(() => view(w.admin)).not.toThrow(); // admins are unaffected
+    confirmRotation(db, actor(w.alpha), w.t2.id, a.id);
+    expect(() => view(w.alpha)).not.toThrow();
+    // a grader's own earlier grade on this task stays readable after the student moved on
+    const [, b] = w.s;
+    makeGrade(db, w.t1.id, b.id, w.bravo.id, 6);
+    makeGrade(db, w.t2.id, b.id, w.bravo.id, 6);
+    expect(() => view({ ...w.bravo })).toThrow(AccessDeniedError); // Student 1 is not Bravo's
+    expect(() => assertRotationConfirmedToView(db, assertStudentAccess(db, actor(w.bravo), w.t2.id, b.id), w.t2.id, b.id)).not.toThrow();
+  });
+
+  it("archived courses have nothing to confirm: viewing is not gated", () => {
+    const [a] = w.s;
+    makeGrade(db, w.t1.id, a.id, w.alpha.id, 7);
+    makeAllocation(db, w.t2.id, a.id, w.alpha.id);
+    db.update(courses).set({ status: "archived" }).run();
+    expect(() => assertRotationConfirmedToView(db, assertStudentAccess(db, actor(w.alpha), w.t2.id, a.id), w.t2.id, a.id)).not.toThrow();
   });
 
   it("an override replaces the queue's points", () => {

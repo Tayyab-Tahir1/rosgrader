@@ -1,4 +1,5 @@
 import { assertStudentAccess } from "@/lib/allocation/access";
+import { assertRotationConfirmedToView } from "@/lib/allocation/drops";
 import { actorOf } from "@/lib/auth/server";
 import { dataDir, getDb } from "@/lib/db/db";
 import { cachedSubmission } from "@/lib/grades/analysis";
@@ -17,7 +18,8 @@ export async function GET(request: Request, ctx: RouteContext<"/review/[task]/[s
   const studentId = Number(student);
   const entry = new URL(request.url).searchParams.get("path") ?? "";
   try {
-    assertStudentAccess(getDb(), actorOf(auth.user), taskId, studentId);
+    const access = assertStudentAccess(getDb(), actorOf(auth.user), taskId, studentId);
+    assertRotationConfirmedToView(getDb(), access, taskId, studentId);
     const cached = await cachedSubmission(getDb(), dataDir(), taskId, studentId);
     if (!cached) return Response.json({ error: "Open the student first — the files are not downloaded yet" }, { status: 404 });
     const file = await readSubmissionEntry(cached, entry);

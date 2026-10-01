@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { assertStudentAccess } from "@/lib/allocation/access";
+import { assertRotationConfirmedToView } from "@/lib/allocation/drops";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { parseReport, similarityHits, similarityLevel, type SimilarityLevel } from "@/lib/checker-client/report";
@@ -95,7 +96,7 @@ export async function peerSharedFile(
   peerStudentId: number,
   fileName: string,
 ): Promise<{ entryPath: string; text: string; peer: { name: string; code: string | null } }> {
-  assertStudentAccess(db, actor, taskId, studentId);
+  assertRotationConfirmedToView(db, assertStudentAccess(db, actor, taskId, studentId), taskId, studentId);
   const current = currentAnalysis(db, taskId, studentId);
   if (current.state !== "done") throw new DomainError("not_analysed", "Open the student first");
   const flag = taskSettingsOf(db, taskId).similarity.flag;

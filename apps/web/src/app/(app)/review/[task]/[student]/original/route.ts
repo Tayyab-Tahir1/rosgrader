@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import JSZip from "jszip";
 import { assertStudentAccess } from "@/lib/allocation/access";
+import { assertRotationConfirmedToView } from "@/lib/allocation/drops";
 import { actorOf } from "@/lib/auth/server";
 import { dataDir, getDb } from "@/lib/db/db";
 import { cachedSubmission } from "@/lib/grades/analysis";
@@ -12,7 +13,8 @@ export async function GET(_request: Request, ctx: RouteContext<"/review/[task]/[
   if ("response" in auth) return auth.response;
   const { task, student } = await ctx.params;
   try {
-    assertStudentAccess(getDb(), actorOf(auth.user), Number(task), Number(student));
+    const access = assertStudentAccess(getDb(), actorOf(auth.user), Number(task), Number(student));
+    assertRotationConfirmedToView(getDb(), access, Number(task), Number(student));
     const cached = await cachedSubmission(getDb(), dataDir(), Number(task), Number(student));
     if (!cached) return Response.json({ error: "Open the student first — the files are not downloaded yet" }, { status: 404 });
     let bytes: Uint8Array;

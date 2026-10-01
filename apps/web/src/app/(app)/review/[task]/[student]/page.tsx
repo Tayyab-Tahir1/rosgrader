@@ -89,7 +89,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
 
   // Rotation: ask before the workspace loads and before any analysis runs (PLAN §3) — whoever holds the student,
   // admins included. Archived courses are read-only, so there is nothing to confirm.
-  if (!viewOnly && !archived && rotationUnconfirmed(db, user.id, taskId, studentId)) {
+  // `?view=1` does not skip it for the holder: viewing the work waits for the confirmation too (admins browse freely).
+  if (!archived && rotationUnconfirmed(db, user.id, taskId, studentId) && !(viewOnly && access.via === "admin")) {
     return (
       <div className="mx-auto max-w-xl px-5 py-10" data-testid="rotation-interstitial">
         <h1 className="flex items-center gap-2 text-xl font-semibold">

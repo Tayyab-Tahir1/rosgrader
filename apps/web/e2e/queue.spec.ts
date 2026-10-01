@@ -77,6 +77,14 @@ test("opening a student graded before asks first; confirming opens the review an
   const otherHref = await other.getByRole("link").first().getAttribute("href");
   await page.goto(otherHref!);
   await expect(page.getByTestId("rotation-interstitial")).toBeVisible();
+  // …and viewing does not get round it: ?view=1 still asks, the file routes refuse until confirmed
+  await page.goto(`${otherHref}?view=1`);
+  await expect(page.getByTestId("rotation-interstitial")).toBeVisible();
+  for (const route of ["file?path=package.xml", "original"]) {
+    const res = await page.request.get(`${otherHref}/${route}`);
+    expect(res.status()).toBe(403);
+    expect((await res.json()).error).toMatch(/graded this student before/);
+  }
 });
 
 test("a grader drops a student with a reason; the row leaves their queue", async ({ browser }) => {

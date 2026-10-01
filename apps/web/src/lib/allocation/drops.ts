@@ -4,7 +4,7 @@ import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
-import { activeUser } from "./access";
+import { activeUser, type StudentAccess } from "./access";
 import { priorGradings } from "./rotation";
 
 export const DROP_REASON_MAX = 200;
@@ -119,6 +119,16 @@ export function assertRotationConfirmed(db: Pick<Db, "select">, userId: number, 
   if (rotationUnconfirmed(db, userId, taskId, studentId)) {
     throw new DomainError("rotation_unconfirmed", "You graded this student before — open them from your queue and confirm first");
   }
+}
+
+/**
+ * Viewing the student's work — the review page with `?view=1`, the file / original / peer routes — waits for the
+ * rotation confirmation too, for the grader holding the student. Admins and a grader's read-only own grade are
+ * unaffected; archived courses have nothing to confirm.
+ */
+export function assertRotationConfirmedToView(db: Pick<Db, "select">, access: StudentAccess, taskId: number, studentId: number): void {
+  if (access.via !== "allocated" || isArchived(db, taskId)) return;
+  assertRotationConfirmed(db, access.user.id, taskId, studentId);
 }
 
 /** First time the holder opens the review workspace (grading time starts; the queue shows "in progress"). */
