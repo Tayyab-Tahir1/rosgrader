@@ -95,7 +95,7 @@ test("the admin sees the submitted grade on the task's grades page and can adjus
   const row = admin.locator(`[data-testid=score-row][data-student="${student.fullName}"]`);
   const before = Number(await row.getByTestId("final-score").textContent());
   expect(before).toBeGreaterThan(0);
-  await expect(row.getByTestId("sheet-state")).toHaveText(/^row \d+$/);
+  await expect(row.getByTestId("sheet-state")).toHaveText(/^sheet row \d+$/);
   await row.getByRole("button", { name: `Adjust points for ${student.fullName}` }).click();
   const dialog = admin.getByTestId("adjust-dialog");
   await dialog.getByLabel(/Points/).fill("-1");

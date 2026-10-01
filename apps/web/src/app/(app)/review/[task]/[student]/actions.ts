@@ -75,14 +75,24 @@ export async function submitGradeAction(taskId: number, studentId: number, answe
   let sheet = "not sent";
   if (result.appendPending) {
     const outcome = await appendGradeToSheet(getDb(), result.grade.id, responsesSheet);
-    sheet = outcome.status === "appended" ? `row ${outcome.sheetRow}` : outcome.status === "failed" ? `failed: ${outcome.error}` : "skipped";
+    sheet =
+      outcome.status === "appended"
+        ? `row ${outcome.sheetRow}`
+        : outcome.status === "failed"
+          ? `failed: ${outcome.error}`
+          : outcome.status === "unknown"
+            ? `may already be in the sheet: ${outcome.error}`
+            : "skipped";
   }
   revalidatePath(`/review/${taskId}/${studentId}`);
   revalidatePath(`/queue/${taskId}`);
   return { ok: true, points: result.points, sheet };
 }
 
-/** Retry a failed (or stuck) responses-sheet append of the current grade: the grader who saved it, or an admin. */
+/**
+ * Retry a failed responses-sheet append of the current grade, or reconcile an ambiguous one (look for the row
+ * first, append only if it is not there): the grader who saved it, or an admin.
+ */
 export async function retrySheetAction(taskId: number, studentId: number, gradeId: number): Promise<{ ok?: boolean; error?: string }> {
   const user = await requireUser();
   const db = getDb();
@@ -97,5 +107,7 @@ export async function retrySheetAction(taskId: number, studentId: number, gradeI
   if (!sheetRetryable(g)) return { error: g.isCurrent ? "The row is already in the sheet or being sent" : "A newer grade replaced this one" };
   const outcome = await appendGradeToSheet(db, g.id, responsesSheet);
   revalidatePath(`/review/${taskId}/${studentId}`);
-  return outcome.status === "appended" ? { ok: true } : { error: outcome.status === "failed" ? outcome.error : outcome.reason };
+  if (outcome.status === "appended") return { ok: true };
+  if (outcome.status === "unknown") return { error: `It may already be in the sheet, and the sheet could not be checked (${outcome.error}) — try again later` };
+  return { error: outcome.status === "failed" ? outcome.error : outcome.reason };
 }

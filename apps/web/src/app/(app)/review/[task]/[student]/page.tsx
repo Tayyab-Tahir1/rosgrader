@@ -6,12 +6,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { RotationCard } from "@/components/allocation/RotationCard";
 import { ScoreBreakdown } from "@/components/grades/ScoreBreakdown";
+import { SheetSyncState } from "@/components/grades/SheetSyncState";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusChip } from "@/components/status/StatusChip";
 import { Button } from "@/components/ui/button";
 import { AnalysisRunner } from "@/components/workspace/AnalysisRunner";
 import { ReviewClient, type ReviewSheet } from "@/components/workspace/ReviewClient";
-import { RetrySheetButton } from "@/components/workspace/RetrySheetButton";
 import { LAYOUT_COOKIE } from "@/components/workspace/SheetHost";
 import type { WsEntry, WsEvidence } from "@/components/workspace/types";
 import { assertStudentAccess, loadTask } from "@/lib/allocation/access";
@@ -28,7 +28,6 @@ import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
 import { currentGrade, identityAnswers, loadGradeDraft, sheetUnits } from "@/lib/grades/save";
 import { taskSettingsOf } from "@/lib/grades/settings";
-import { sheetRetryable } from "@/lib/grades/sheet-append";
 import { listSubmission } from "@/lib/grades/submission-view";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { type Answers, rubricSchema, unitsOf } from "@/lib/rubrics/model";
@@ -169,7 +168,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     const draft = canGrade && !current ? loadGradeDraft(db, user.id, taskId, studentId) : undefined;
     const initial: Answers = current ? (current.answers as Answers) : seedAnswers(rubric, auto, { ...((draft?.answers as Answers) ?? {}), ...identity });
     const graderName = current ? currentGrade(db, taskId, studentId)?.graderName : null;
-    const canRetrySheet = Boolean(current) && !archived && (user.role === "admin" || current?.graderId === user.id) && sheetRetryable(current!);
+    const canActOnSheet = Boolean(current) && !archived && (user.role === "admin" || current?.graderId === user.id);
     sheet = {
       rubric,
       versionId,
@@ -182,23 +181,10 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       submittedInfo: current ? (
         <span key="submitted">
           Submitted by <strong className="font-medium">{graderName}</strong> · {shortDateTime(current.createdAt)}
-          {current.sheetStatus === "appended" && current.sheetRow ? ` · sheet row ${current.sheetRow}` : ""}
-          {current.sheetStatus === "failed" && (
-            <span key="sf" className="text-danger" data-testid="sheet-failed">
-              {" "}
-              · not in the responses sheet yet ({current.sheetError})
-            </span>
-          )}
-          {(current.sheetStatus === "pending" || current.sheetStatus === "sending") && (
-            <span key="sp" className="text-ink-3">
-              {" "}
-              · {sheetRetryable(current) ? "the responses-sheet row did not go out" : "sending to the responses sheet…"}
-            </span>
-          )}
-          {canRetrySheet && (
-            <span key="sr">
-              {" "}
-              <RetrySheetButton action={retrySheetAction.bind(null, taskId, studentId, current.id)} />
+          {current.sheetStatus !== "none" && (
+            <span key="sheet">
+              {" · "}
+              <SheetSyncState grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
             </span>
           )}
         </span>

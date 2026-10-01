@@ -13,7 +13,8 @@ import { memoryDb, testEnv } from "@/test/helpers";
 import { addAdjustment } from "./adjustments";
 import { loadScores, scoreKey } from "./repo";
 import { updateTaskSettings } from "./settings";
-import { appendGradeToSheet, SENDING_STALE_MS, type SheetsPort, sheetRetryable } from "./sheet-append";
+import { SheetsApiError } from "@/lib/google/sheets";
+import { appendGradeToSheet, findGradeRow, SENDING_STALE_MS, type SheetsPort, sheetRetryable } from "./sheet-append";
 import { currentGrade, loadGradeDraft, saveGrade, saveGradeDraft } from "./save";
 import { assignFixtureRubric } from "./testing/rubric";
 
@@ -242,17 +243,34 @@ describe("grade save", () => {
   });
 
   describe("responses-sheet append", () => {
-    function port(opts: { fail?: boolean } = {}) {
+    type Mode = "ok" | "4xx" | "5xx" | "write-then-timeout" | "network";
+    /**
+     * A fake responses sheet: `append` writes (or not) and then fails according to `mode`; `rows` reads the tab back
+     * the way Sheets renders USER_ENTERED cells (timestamps without zero padding, codes as plain numbers).
+     */
+    function port(opts: { mode?: Mode; readFails?: boolean } = {}) {
       const rows: string[][] = [];
+      const calls = { append: 0, rows: 0 };
+      let mode: Mode = opts.mode ?? "ok";
       const p: SheetsPort = {
         header: async () => HEADER,
+        rows: async () => {
+          calls.rows += 1;
+          if (opts.readFails) throw new SheetsApiError(503, "Google Sheets request failed with HTTP 503");
+          const ts = HEADER.findIndex((h) => /^timestamp$/i.test(h));
+          return [HEADER, ...rows.map((r) => r.map((c, i) => (i === ts ? c.replace(/\b0(\d)/g, "$1") : c)))];
+        },
         append: async (_id, row) => {
-          if (opts.fail) throw new Error("403 The caller does not have permission");
+          calls.append += 1;
+          if (mode === "4xx") throw new SheetsApiError(403, "Google Sheets request failed with HTTP 403");
+          if (mode === "5xx") throw new SheetsApiError(503, "Google Sheets request failed with HTTP 503");
+          if (mode === "network") throw new TypeError("fetch failed");
           rows.push(row);
-          return { sheetRow: 10 + rows.length };
+          if (mode === "write-then-timeout") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+          return { sheetRow: 1 + rows.length };
         },
       };
-      return { p, rows };
+      return { p, rows, calls, setMode: (m: Mode) => (mode = m) };
     }
     const enable = () => {
       updateTaskSettings(db, A(), w.taskId, { appendToSheet: true });
@@ -268,22 +286,86 @@ describe("grade save", () => {
       const on = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId, confirmResubmit: true });
       expect(on.appendPending).toBe(true);
       const { p, rows } = port();
-      expect(await appendGradeToSheet(db, on.grade.id, p)).toEqual({ status: "appended", sheetRow: 11 });
-      expect(await appendGradeToSheet(db, on.grade.id, p)).toEqual({ status: "appended", sheetRow: 11 });
+      expect(await appendGradeToSheet(db, on.grade.id, p)).toEqual({ status: "appended", sheetRow: 2 });
+      expect(await appendGradeToSheet(db, on.grade.id, p)).toEqual({ status: "appended", sheetRow: 2 });
       expect(rows).toHaveLength(1);
       const row = rows[0];
       expect(row[HEADER.indexOf("Email Address")]).toBe("g@example.test");
       expect(row[HEADER.indexOf("Code of the student grading (your student code)")]).toBe("900001");
       expect(row[HEADER.indexOf("Code of the student to grade")]).toBe(w.code);
-      expect(db.select().from(grades).where(eq(grades.id, on.grade.id)).get()).toMatchObject({ sheetStatus: "appended", sheetRow: 11, sheetAttempts: 1 });
+      expect(db.select().from(grades).where(eq(grades.id, on.grade.id)).get()).toMatchObject({ sheetStatus: "appended", sheetRow: 2, sheetAttempts: 1 });
     });
 
-    it("records failures for a retry", async () => {
+    it("a definite 4xx is a plain failure: the retry appends without reading the sheet first", async () => {
       enable();
       const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
-      expect(await appendGradeToSheet(db, r.grade.id, port({ fail: true }).p)).toMatchObject({ status: "failed" });
-      expect(db.select().from(grades).where(eq(grades.id, r.grade.id)).get()).toMatchObject({ sheetStatus: "failed", sheetAttempts: 1 });
-      expect(await appendGradeToSheet(db, r.grade.id, port().p)).toMatchObject({ status: "appended" });
+      const sheet = port({ mode: "4xx" });
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "failed" });
+      const g = db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
+      expect(g).toMatchObject({ sheetStatus: "failed", sheetAttempts: 1 });
+      expect(sheetRetryable(g)).toBe("retry");
+      sheet.setMode("ok");
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "appended" });
+      expect(sheet.calls).toEqual({ append: 2, rows: 0 });
+      expect(sheet.rows).toHaveLength(1);
+    });
+
+    it("written then timed out: the grade is 'unknown', and the retry finds the row instead of appending again", async () => {
+      enable();
+      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const sheet = port({ mode: "write-then-timeout" });
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "unknown" });
+      const g = db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
+      expect(g.sheetStatus).toBe("unknown");
+      expect(sheetRetryable(g)).toBe("reconcile");
+      sheet.setMode("ok");
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toEqual({ status: "appended", sheetRow: 2 });
+      expect(sheet.rows).toHaveLength(1);
+      expect(sheet.calls).toEqual({ append: 1, rows: 1 });
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "grade.sheet_reconciled")).all()).toHaveLength(1);
+    });
+
+    it("5xx and network errors are ambiguous too; a reconcile that finds nothing appends once", async () => {
+      enable();
+      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      const sheet = port({ mode: "5xx" });
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "unknown" });
+      sheet.setMode("network");
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "unknown" });
+      sheet.setMode("ok");
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p)).toMatchObject({ status: "appended" });
+      expect(sheet.rows).toHaveLength(1);
+      expect(sheet.calls).toEqual({ append: 3, rows: 2 });
+    });
+
+    it("an ambiguous grade is never appended blind: if the sheet cannot be read, it stays 'unknown'", async () => {
+      enable();
+      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      expect(await appendGradeToSheet(db, r.grade.id, port({ mode: "write-then-timeout" }).p)).toMatchObject({ status: "unknown" });
+      const unreadable = port({ readFails: true });
+      expect(await appendGradeToSheet(db, r.grade.id, unreadable.p)).toMatchObject({ status: "unknown" });
+      expect(unreadable.calls.append).toBe(0);
+      expect(db.select().from(grades).where(eq(grades.id, r.grade.id)).get()?.sheetStatus).toBe("unknown");
+    });
+
+    it("the row lookup matches timestamp + both codes, whatever the sheet's date rendering", () => {
+      const ts = HEADER.findIndex((h) => /^timestamp$/i.test(h));
+      const gc = HEADER.indexOf("Code of the student grading (your student code)");
+      const sc = HEADER.indexOf("Code of the student to grade");
+      const ours = HEADER.map(() => "");
+      ours[ts] = "01/10/2026 09:05:07";
+      ours[gc] = "900001";
+      ours[sc] = "900002";
+      const other = [...ours];
+      other[sc] = "900003";
+      const rendered = [...ours];
+      rendered[ts] = "1/10/2026 9:05:07";
+      const map = { graderCode: HEADER[gc], studentCode: HEADER[sc], commentStudent: null, commentTeachers: null };
+      expect(findGradeRow(HEADER, [HEADER, other, rendered], ours, map)).toBe(3);
+      expect(findGradeRow(HEADER, [HEADER, other], ours, map)).toBeNull();
+      const usDates = [...ours];
+      usDates[ts] = "10/1/2026 9:05:07";
+      expect(findGradeRow(HEADER, [HEADER, usDates], ours, map)).toBe(2);
     });
 
     it("a connector that cannot even connect is recorded as failed (not left pending)", async () => {
@@ -295,7 +377,7 @@ describe("grade save", () => {
       expect(outcome).toMatchObject({ status: "failed", error: "GOOGLE_SA_JSON is not set" });
       const g = db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
       expect(g).toMatchObject({ sheetStatus: "failed" });
-      expect(sheetRetryable(g)).toBe(true);
+      expect(sheetRetryable(g)).toBe("retry");
     });
 
     it("two concurrent sends append one row; a replaced grade is never sent", async () => {
@@ -321,8 +403,25 @@ describe("grade save", () => {
       const g = () => db.select().from(grades).where(eq(grades.id, r.grade.id)).get()!;
       expect(sheetRetryable(g(), new Date(t0.getTime() + 60_000))).toBe(false);
       expect(await appendGradeToSheet(db, r.grade.id, port().p, new Date(t0.getTime() + 60_000))).toMatchObject({ status: "skipped" });
-      expect(sheetRetryable(g(), new Date(t0.getTime() + SENDING_STALE_MS + 1))).toBe(true);
-      expect(await appendGradeToSheet(db, r.grade.id, port().p, new Date(t0.getTime() + SENDING_STALE_MS + 1))).toMatchObject({ status: "appended" });
+      // stale: the request may have written the row before the process died — reconcile, never blind-retry
+      const later = new Date(t0.getTime() + SENDING_STALE_MS + 1);
+      expect(sheetRetryable(g(), later)).toBe("reconcile");
+      const sheet = port();
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p, later)).toMatchObject({ status: "appended" });
+      expect(sheet.calls).toEqual({ append: 1, rows: 1 });
+    });
+
+    it("a stale send whose row did reach the sheet is reconciled, not appended again", async () => {
+      enable();
+      const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: complete(w.rubric), rubricVersionId: w.versionId });
+      // the first attempt wrote the row and the process died before recording it
+      const sheet = port({ mode: "write-then-timeout" });
+      await appendGradeToSheet(db, r.grade.id, sheet.p);
+      const t0 = new Date();
+      db.update(grades).set({ sheetStatus: "sending", updatedAt: t0 }).where(eq(grades.id, r.grade.id)).run();
+      sheet.setMode("ok");
+      expect(await appendGradeToSheet(db, r.grade.id, sheet.p, new Date(t0.getTime() + SENDING_STALE_MS + 1))).toEqual({ status: "appended", sheetRow: 2 });
+      expect(sheet.rows).toHaveLength(1);
     });
   });
 });

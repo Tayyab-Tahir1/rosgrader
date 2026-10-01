@@ -4,17 +4,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AdjustButton, OverrideButton, RecomputeButton, RemoveAdjustmentButton } from "@/components/grades/AdjustmentDialogs";
 import { Table, Td, Th, Tr } from "@/components/data/DataTable";
-import { RetrySheetButton } from "@/components/workspace/RetrySheetButton";
+import { SheetSyncState } from "@/components/grades/SheetSyncState";
 import { PageHeader } from "@/components/shell/AppShell";
 import { loadTask } from "@/lib/allocation/access";
 import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
-import { allocations, type Grade, grades, rubricVersions, students, submissions, users } from "@/lib/db/schema";
+import { allocations, grades, rubricVersions, students, submissions, users } from "@/lib/db/schema";
 import { getTaskRubricVersionId } from "@/lib/rubrics/repo";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatDelta, formatPoints } from "@/lib/grades/score";
 import { taskSettingsOf } from "@/lib/grades/settings";
-import { sheetRetryable } from "@/lib/grades/sheet-append";
 import { cn } from "@/lib/utils";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { retrySheetAction } from "../../../../review/[task]/[student]/actions";
@@ -163,7 +162,11 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
                   </Td>
                   {toSheet && (
                     <Td className="text-xs" data-testid="sheet-state">
-                      <SheetState grade={current.get(sid)} readOnly={readOnly} taskId={taskId} />
+                      {(() => {
+                        const g = current.get(sid);
+                        if (!g || g.sheetStatus === "none") return <span className="text-ink-3">—</span>;
+                        return <SheetSyncState grade={g} action={readOnly ? undefined : retrySheetAction.bind(null, taskId, sid, g.id)} />;
+                      })()}
                     </Td>
                   )}
                   <Td>
@@ -192,20 +195,3 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
   );
 }
 
-/** Where the current grade's responses-sheet row stands; failed or stuck rows can be sent again. */
-function SheetState({ grade, readOnly, taskId }: { grade: Grade | undefined; readOnly: boolean; taskId: number }) {
-  if (!grade || grade.sheetStatus === "none") return <span className="text-ink-3">—</span>;
-  if (grade.sheetStatus === "appended") return <span className="font-mono text-ink-2">row {grade.sheetRow}</span>;
-  const retry = !readOnly && sheetRetryable(grade) && <RetrySheetButton action={retrySheetAction.bind(null, taskId, grade.studentId, grade.id)} />;
-  if (grade.sheetStatus === "failed") {
-    return (
-      <span className="flex flex-wrap items-center gap-1.5">
-        <span className="max-w-48 truncate text-danger" title={grade.sheetError ?? undefined}>
-          failed{grade.sheetError ? ` · ${grade.sheetError}` : ""}
-        </span>
-        {retry}
-      </span>
-    );
-  }
-  return <span className="flex flex-wrap items-center gap-1.5 text-ink-3">{retry ? "not sent" : "sending…"}{retry}</span>;
-}

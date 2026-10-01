@@ -17,6 +17,7 @@ export async function responsesSheet(): Promise<SheetsPort> {
     const sheet = globalFake.rosgraderFakeSheet;
     return {
       header: async () => header,
+      rows: async () => [header, ...sheet.rows],
       append: async (_id, row) => {
         sheet.rows.push(row);
         return { sheetRow: sheet.rows.length + 1 };
