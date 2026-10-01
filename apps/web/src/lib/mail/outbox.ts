@@ -31,7 +31,11 @@ export interface EnqueueOptions {
   createdBy?: number | null;
   /** A second enqueue with the same key is ignored (returns null). */
   dedupeKey?: string;
+  /** Environment for the safe-mode decision (tests); defaults to process.env. */
+  env?: Env;
 }
+
+const SAFE_NOTE = "Not sent — safe mode (address not in ROSGRADER_SAFE_MAIL_TO)";
 
 /** Queue a mail. The payload is validated now and stored encrypted. Returns the outbox id, or null for a duplicate. */
 export function enqueueMail<T extends TemplateName>(
@@ -48,6 +52,27 @@ export function enqueueMail<T extends TemplateName>(
   if (opts.dedupeKey) {
     const existing = db.select({ id: mailOutbox.id }).from(mailOutbox).where(eq(mailOutbox.dedupeKey, opts.dedupeKey)).get();
     if (existing) return null;
+  }
+  // Safe mode is decided here, when the mail is composed: a non-allowlisted recipient is stored as suppressed
+  // (rendered, tokens redacted) and can never be picked up by a later pass, whatever the mode is by then.
+  if (getSafetyMode(db, opts.env).mode === "safe" && !isAllowlisted("mail", address, opts.env)) {
+    const [kept] = db
+      .insert(mailOutbox)
+      .values({
+        toAddress: address,
+        template,
+        payload: "",
+        status: "suppressed",
+        lastError: SAFE_NOTE,
+        transport: "suppressed",
+        devMessage: JSON.stringify(redactTokens(renderTemplate(template, payload))),
+        createdBy: opts.createdBy ?? null,
+        dedupeKey: opts.dedupeKey ?? null,
+        createdAt: now,
+      })
+      .returning({ id: mailOutbox.id })
+      .all();
+    return kept.id;
   }
   const [row] = db
     .insert(mailOutbox)
@@ -126,15 +151,16 @@ export async function processOutbox(db: Db, now: Date = new Date(), transportOve
     .limit(BATCH)
     .all();
   let budget = dailyCap(env) - sentInLast24h(db, now);
-  const safe = getSafetyMode(db, env).mode === "safe";
   for (const row of due) {
+    // re-read per row: a switch to safe mode while the pass is running stops the very next send
+    const safe = getSafetyMode(db, env).mode === "safe";
     // Safe mode: only allowlisted addresses are delivered; everything else is kept as "suppressed" (never sent later).
     if (safe && !isAllowlisted("mail", row.toAddress, env)) {
       try {
         if (!isTemplateName(row.template)) throw new Error(`Unknown template "${row.template}"`);
         const rendered = redactTokens(renderTemplate(row.template, JSON.parse(decrypt(row.payload))));
         db.update(mailOutbox)
-          .set({ status: "suppressed", lastError: "Not sent — safe mode (address not in ROSGRADER_SAFE_MAIL_TO)", nextAttemptAt: null, payload: "", devMessage: JSON.stringify(rendered), transport: "suppressed" })
+          .set({ status: "suppressed", lastError: SAFE_NOTE, nextAttemptAt: null, payload: "", devMessage: JSON.stringify(rendered), transport: "suppressed" })
           .where(eq(mailOutbox.id, row.id))
           .run();
         result.suppressed += 1;
@@ -163,7 +189,7 @@ export async function processOutbox(db: Db, now: Date = new Date(), transportOve
           nextAttemptAt: null,
           transport: transport.kind,
           payload: "",
-          devMessage: transport.kind === "dev" ? JSON.stringify(rendered) : null,
+          devMessage: transport.kind === "dev" ? JSON.stringify(env.MAIL_DEV_KEEP_TOKENS === "1" ? rendered : redactTokens(rendered)) : null,
         })
         .where(eq(mailOutbox.id, row.id))
         .run();

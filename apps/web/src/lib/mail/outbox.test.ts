@@ -4,6 +4,7 @@ import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { appSettings, auditLog, mailOutbox } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
+import { goLive } from "@/lib/safety/mode";
 import { backoffMs, capturedMessage, enqueueMail, listOutbox, MAX_ATTEMPTS, outboxSummary, processOutbox, renderQueued, retryMail, sanitizeError } from "./outbox";
 import type { MailTransport, OutgoingMail } from "./transport";
 
@@ -184,9 +185,11 @@ describe("outbox in safe mode", () => {
     admin = { id: u.id, role: u.role };
   });
 
+  // composed while the allowlist still covered everyone: the send-time check is the second line of defence
+  const wide = { ROSGRADER_SAFE_MODE: "0", ROSGRADER_SAFE_MAIL_TO: "tester@example.test,student@example.test,s0@example.test,s1@example.test,s2@example.test" };
   it("delivers only to allowlisted addresses; everything else is suppressed and never sent later", async () => {
-    const ok = enqueueMail(db, "tester@example.test", "grading_reminder", reminder, {}, t0)!;
-    const student = enqueueMail(db, "student@example.test", "grading_reminder", reminder, {}, t0)!;
+    const ok = enqueueMail(db, "tester@example.test", "grading_reminder", reminder, { env: wide }, t0)!;
+    const student = enqueueMail(db, "student@example.test", "grading_reminder", reminder, { env: wide }, t0)!;
     const transport = fakeTransport();
     const r = await processOutbox(db, t0, transport, env);
     expect(r).toMatchObject({ sent: 1, suppressed: 1 });
@@ -227,11 +230,99 @@ describe("outbox in safe mode", () => {
   });
 
   it("suppressed mail does not use up the daily cap and counts in the summary", async () => {
-    for (let i = 0; i < 3; i++) enqueueMail(db, `s${i}@example.test`, "grading_reminder", reminder, {}, t0);
-    enqueueMail(db, "tester@example.test", "grading_reminder", reminder, {}, t0);
+    for (let i = 0; i < 3; i++) enqueueMail(db, `s${i}@example.test`, "grading_reminder", reminder, { env: wide }, t0);
+    enqueueMail(db, "tester@example.test", "grading_reminder", reminder, { env: wide }, t0);
     const e = { ...env, MAIL_DAILY_CAP: "1" };
     const r = await processOutbox(db, t0, fakeTransport(), e);
     expect(r).toMatchObject({ suppressed: 3, sent: 1 });
     expect(outboxSummary(db, admin, t0, e)).toMatchObject({ suppressed: 3, sent: 1, queued: 0 });
+  });
+});
+
+describe("fix round 1 — item 2: suppression is decided at enqueue and re-checked per row", () => {
+  const env = { ROSGRADER_SAFE_MODE: "0", ROSGRADER_SAFE_MAIL_TO: "tester@example.test" };
+  const link = "https://rosgrader.example.test/invite/SECRETTOKEN_abc-123";
+  const invite = { link, courseName: "IAS0220", inviterName: "Admin", role: "grader" as const, expiresAt: t0.toISOString() };
+  let db: Db;
+  let admin: Actor;
+  const setMode = (mode: "safe" | "live") =>
+    db.insert(appSettings).values({ key: "safety.mode", value: mode, updatedAt: t0 }).onConflictDoUpdate({ target: appSettings.key, set: { value: mode } }).run();
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb({ safe: true });
+    admin = { id: insertUser(db, "admin").id, role: "admin" };
+  });
+
+  it("path 1 (SMTP not configured yet): a mail to a real address composed in safe mode is stored suppressed straight away, so going live can't send it", async () => {
+    const id = enqueueMail(db, "student@example.test", "invite", invite, { env }, t0)!;
+    const row = db.select().from(mailOutbox).where(eq(mailOutbox.id, id)).get()!;
+    expect(row).toMatchObject({ status: "suppressed", payload: "", transport: "suppressed" });
+    expect(row.devMessage).not.toContain("SECRETTOKEN");
+    expect(JSON.parse(row.devMessage!).text).toContain("/invite/[token hidden]");
+    // an allowlisted tester stays queued
+    const ok = enqueueMail(db, "tester@example.test", "invite", invite, { env }, t0)!;
+    expect(db.select().from(mailOutbox).where(eq(mailOutbox.id, ok)).get()?.status).toBe("queued");
+    // later, live: nothing is sent for the suppressed row, even in production with SMTP configured
+    setMode("live");
+    const transport = fakeTransport();
+    await processOutbox(db, t0, transport, { ROSGRADER_SAFE_MODE: "0" });
+    expect(transport.sent.map((m) => m.to)).toEqual(["tester@example.test"]);
+  });
+
+  it("path 2 (more than one batch): a backlog of 25 safe-mode mails never becomes sendable", async () => {
+    for (let i = 0; i < 25; i++) enqueueMail(db, `s${i}@example.test`, "grading_reminder", reminder, { env }, t0);
+    expect(db.select().from(mailOutbox).all().every((m) => m.status === "suppressed")).toBe(true);
+    setMode("live");
+    const transport = fakeTransport();
+    for (let pass = 0; pass < 3; pass++) await processOutbox(db, new Date(t0.getTime() + pass * 60_000), transport, { ROSGRADER_SAFE_MODE: "0" });
+    expect(transport.calls).toBe(0);
+  });
+
+  it("path 3 (a switch mid-pass): the mode is re-read before each send, not once per pass", async () => {
+    setMode("live");
+    for (let i = 0; i < 3; i++) enqueueMail(db, `s${i}@example.test`, "grading_reminder", reminder, { env: { ROSGRADER_SAFE_MODE: "0" } }, t0);
+    expect(db.select().from(mailOutbox).all().every((m) => m.status === "queued")).toBe(true);
+    const sent: string[] = [];
+    const transport: MailTransport = {
+      kind: "smtp",
+      async send(m) {
+        sent.push(m.to);
+        setMode("safe"); // an admin flips back to safe while the first mail is being sent
+      },
+    };
+    const r = await processOutbox(db, t0, transport, { ROSGRADER_SAFE_MODE: "0" });
+    expect(sent).toEqual(["s0@example.test"]);
+    expect(r).toMatchObject({ sent: 1, suppressed: 2 });
+  });
+
+  it("going live suppresses everything still queued (even allowlisted), audited and counted", async () => {
+    enqueueMail(db, "tester@example.test", "grading_reminder", reminder, { env }, t0);
+    // an older queued row from before the switch (e.g. created by a pre-fix build)
+    db.insert(mailOutbox).values({ toAddress: "late@example.test", template: "grading_reminder", payload: "x", status: "queued", createdAt: t0 }).run();
+    const r = goLive(db, admin, { confirm: "LIVE", discardTestGrades: false }, env, t0);
+    expect(r.discardedMails).toBe(2);
+    expect(db.select().from(mailOutbox).all().every((m) => m.status === "suppressed")).toBe(true);
+    expect(db.select().from(auditLog).all().map((a) => a.action)).toContain("safety.suppress_queued_mail");
+    const transport = fakeTransport();
+    await processOutbox(db, t0, transport, { ROSGRADER_SAFE_MODE: "0" });
+    expect(transport.calls).toBe(0);
+  });
+});
+
+describe("fix round 1 — item 8: dev captures redact invite tokens too", () => {
+  it("the captured message never holds a readable token, unless a dev run opts in", async () => {
+    testEnv();
+    const db = memoryDb();
+    const link = "https://rosgrader.example.test/invite/SECRETTOKEN_abc-123";
+    const invite = { link, courseName: null, inviterName: "A", role: "grader" as const, expiresAt: t0.toISOString() };
+    enqueueMail(db, "g@example.test", "invite", invite, {}, t0);
+    await processOutbox(db, t0, undefined, { NODE_ENV: "test", ROSGRADER_SAFE_MODE: "0" });
+    const row = db.select().from(mailOutbox).get()!;
+    expect(row.transport).toBe("dev");
+    expect(row.devMessage).not.toContain("SECRETTOKEN");
+    expect(row.devMessage).toContain("[token hidden]");
+    enqueueMail(db, "h@example.test", "invite", invite, {}, t0);
+    await processOutbox(db, t0, undefined, { NODE_ENV: "test", ROSGRADER_SAFE_MODE: "0", MAIL_DEV_KEEP_TOKENS: "1" });
+    expect(db.select().from(mailOutbox).where(eq(mailOutbox.toAddress, "h@example.test")).get()?.devMessage).toContain("SECRETTOKEN_abc-123");
   });
 });
