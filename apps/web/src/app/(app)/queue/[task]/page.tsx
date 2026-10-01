@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { EyeOff, History, Inbox, RefreshCw } from "lucide-react";
+import { EyeOff, History, Inbox, RefreshCw, Undo2 } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { type QueueRowView, QueueTable } from "@/components/queue/QueueTable";
@@ -55,6 +55,7 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
     others: rotationEntries(row.others, row.studentId, () => false, { private: true }),
     needsConfirm: row.mine.length > 0 && !confirmed.has(row.studentId) && row.state !== "graded",
     canDrop: row.canDrop,
+    review: row.review ? { kind: row.review.kind, note: row.review.note, editedBy: row.review.editedBy, changed: row.review.changedAfterApproval } : null,
     href: `/review/${taskId}/${row.studentId}`,
   };
 }
@@ -158,6 +159,21 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
                 {hideBefore ? "Show students I graded before" : "Hide students I graded before"}
               </Link>
             </div>
+          )}
+          {rows.some((r) => r.review?.kind === "returned") && (
+            <section aria-label="Returned for changes" data-testid="returned-notes" className="mx-5 mt-3 grid gap-1 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem]">
+              {rows
+                .filter((r) => r.review?.kind === "returned")
+                .map((r) => (
+                  <p key={r.studentId} className="flex flex-wrap items-baseline gap-x-2">
+                    <Undo2 className="size-4 shrink-0 self-center text-warn" aria-hidden />
+                    <strong className="font-medium">Returned: {r.review?.note}</strong>
+                    <Link href={`/review/${taskId}/${r.studentId}`} className="text-xs font-medium text-accent hover:underline">
+                      {r.name}
+                    </Link>
+                  </p>
+                ))}
+            </section>
           )}
           <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
             <nav aria-label="Filter queue" className="flex gap-1">

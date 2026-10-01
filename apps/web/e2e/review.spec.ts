@@ -83,7 +83,7 @@ test("a grader grades a student end-to-end: analysis on open, pre-filled sheet, 
 
   await page.goto(`/queue/${demo.tasks.t2.id}`);
   const row = page.locator(`[data-testid=queue-row][data-student="${student.fullName}"]`);
-  await expect(row).toContainText("Graded");
+  await expect(row.getByTestId("review-chip")).toHaveText("Submitted");
   await expect(row).toContainText(/auto/);
   await expect(row.getByTestId("queue-points")).toHaveText(points);
   expect(errors).toEqual([]);

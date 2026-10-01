@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { SafetyBanner } from "@/components/safety/SafetyBanner";
 import { GovernanceBanner } from "@/components/governance/GovernanceBanner";
 import { ReviewerBanner } from "@/components/review/ReviewerBanner";
-import { reviewerFallbacks } from "@/lib/review/reviewer";
+import { effectiveReviewer, reviewerFallbacks } from "@/lib/review/reviewer";
+import { reviewCount } from "@/lib/review/review";
 import { AppShell } from "@/components/shell/AppShell";
 import { CourseSwitcher, LiveTaskSwitcher } from "@/components/shell/ContextSwitchers";
 import { navFor } from "@/components/shell/nav";
@@ -25,10 +26,13 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const course = await currentCourse();
   const courseOptions = listCourses().map((c) => ({ id: c.id, label: courseLabel(c), archived: c.status === "archived" }));
   const tasks = course ? courseTasks(course.id).map((t) => ({ id: t.id, title: t.title })) : [];
+  // the reviewer's badge: grades waiting for them in the course they are looking at
+  const waiting = course && user.role === "admin" && effectiveReviewer(getDb(), course.id)?.id === user.id ? reviewCount(getDb(), course.id) : 0;
+  const nav = navFor(user.role).map((item) => (item.key === "review" && waiting > 0 ? { ...item, badge: waiting } : item));
   return (
     <AppShell
       user={{ name: user.fullName, email: user.email, role: user.role }}
-      nav={navFor(user.role)}
+      nav={nav}
       homeHref={homeFor(user)}
       profileHref="/profile"
       aboutHref="/about"

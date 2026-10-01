@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocationDrops, allocations, auditLog, courses, gradeAdjustments, gradingMarks, scoreOverrides, users } from "@/lib/db/schema";
+import { allocationDrops, allocations, auditLog, courses, gradeAdjustments, grades, gradingMarks, scoreOverrides, users } from "@/lib/db/schema";
+import { commentHash } from "@/lib/review/state";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { eq } from "drizzle-orm";
 import { assertStudentAccess } from "./access";
@@ -36,6 +37,40 @@ function world(db: Db) {
 }
 
 const actor = (u: { id: number; role: "admin" | "grader" }) => ({ id: u.id, role: u.role });
+
+describe("queue: review status of graded rows (S9)", () => {
+  it("shows Submitted / Returned / Approved / Published with the return note; ungraded rows have none", () => {
+    testEnv();
+    const db = memoryDb();
+    const w = world(db);
+    const [a, b, c, d, e] = w.s;
+    for (const st of [a, b, c, d, e]) makeAllocation(db, w.t2.id, st.id, w.alpha.id);
+    makeGrade(db, w.t2.id, a.id, w.alpha.id, 7);
+    const gb = makeGrade(db, w.t2.id, b.id, w.alpha.id, 7);
+    const gc = makeGrade(db, w.t2.id, c.id, w.alpha.id, 7);
+    const gd = makeGrade(db, w.t2.id, d.id, w.alpha.id, 7);
+    db.update(grades).set({ reviewStatus: "returned", reviewNote: "Check the wheel rows", reviewedBy: w.admin.id }).where(eq(grades.id, gb.id)).run();
+    const hash = commentHash("Good work overall.\nSee the notes on the timer period.");
+    db.update(grades).set({ reviewStatus: "approved", approvedFinal: 7, approvedCommentHash: hash, reviewedBy: w.admin.id }).where(eq(grades.id, gc.id)).run();
+    db.update(grades).set({ reviewStatus: "approved", approvedFinal: 7, approvedCommentHash: hash, publishedAt: new Date() }).where(eq(grades.id, gd.id)).run();
+    const by = new Map(loadQueue(db, actor(w.alpha), w.t2.id).map((r) => [r.name, r.review]));
+    expect(by.get("Student 01")).toMatchObject({ kind: "submitted", note: null });
+    expect(by.get("Student 02")).toMatchObject({ kind: "returned", note: "Check the wheel rows" });
+    expect(by.get("Student 03")).toMatchObject({ kind: "approved" });
+    expect(by.get("Student 04")).toMatchObject({ kind: "published" });
+    expect(by.get("Student 05")).toBeNull();
+  });
+
+  it("an approved grade whose score changed since is shown as Submitted again; edited-by is reported", () => {
+    testEnv();
+    const db = memoryDb();
+    const w = world(db);
+    makeAllocation(db, w.t2.id, w.s[0].id, w.alpha.id);
+    const g = makeGrade(db, w.t2.id, w.s[0].id, w.alpha.id, 7);
+    db.update(grades).set({ reviewStatus: "approved", approvedFinal: 6, approvedCommentHash: commentHash(g.commentStudent), editedBy: w.admin.id }).where(eq(grades.id, g.id)).run();
+    expect(loadQueue(db, actor(w.alpha), w.t2.id)[0].review).toMatchObject({ kind: "submitted", changedAfterApproval: true, editedBy: "Admin Bootstrap" });
+  });
+});
 
 describe("grader queue", () => {
   let db: Db;

@@ -22,6 +22,8 @@ export interface ReviewSheet {
   /** The grade was made with an older sheet version than the task's assigned one. */
   notice?: string | null;
   canResubmit: boolean;
+  reviewerEdit?: boolean;
+  banner?: ReactNode;
   toSheet: boolean;
   nextHref: string | null;
   commentSnippets: string[];

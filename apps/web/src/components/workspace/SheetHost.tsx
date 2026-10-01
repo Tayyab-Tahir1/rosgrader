@@ -30,6 +30,10 @@ export interface SheetHostProps {
   notice?: string | null;
   /** Admin or the grader who submitted: "Edit & resubmit" is offered in view mode. */
   canResubmit: boolean;
+  /** The reviewing admin: the edit button reads "Edit and approve" and saving approves the new version. */
+  reviewerEdit?: boolean;
+  /** Shown on top of the sheet in both modes (the reviewer's return note, the review state). */
+  banner?: ReactNode;
   /** The task appends to a Google responses sheet (Submit label and summary say so). */
   toSheet: boolean;
   nextHref: string | null;
@@ -172,7 +176,7 @@ export function SheetHost(props: SheetHostProps) {
       onLayoutChange={changeLayout}
       onChange={onChange}
       onSubmit={() => setSummaryOpen(true)}
-      submitLabel={resubmit ? "Review & resubmit" : "Review & submit"}
+      submitLabel={props.reviewerEdit ? "Review & approve" : resubmit ? "Review & resubmit" : "Review & submit"}
       submitting={submitting}
       lockedKeys={props.lockedKeys}
       showPoints
@@ -183,7 +187,7 @@ export function SheetHost(props: SheetHostProps) {
             {props.submittedInfo}
             {props.canResubmit && (
               <Button size="xs" variant="outline" onClick={() => setConfirmEdit(true)}>
-                <FilePenLine aria-hidden /> Edit &amp; resubmit
+                <FilePenLine aria-hidden /> {props.reviewerEdit ? "Edit and approve" : "Edit & resubmit"}
               </Button>
             )}
             {props.nextHref && (
@@ -213,7 +217,13 @@ export function SheetHost(props: SheetHostProps) {
           </span>
         ) : undefined
       }
-      footerNote={props.toSheet ? "Submit saves the grade in ROSGrader and appends it to the task's responses sheet." : "Submit saves the grade in ROSGrader."}
+      footerNote={
+        props.reviewerEdit
+          ? "Saving stores your edits as a new version, approves it and tells the grader what changed."
+          : props.toSheet
+            ? "Submit saves the grade in ROSGrader; once the reviewing admin approves it, it is appended to the task's responses sheet."
+            : "Submit saves the grade in ROSGrader and sends it to the reviewing admin."
+      }
     />
   );
 
@@ -236,16 +246,19 @@ export function SheetHost(props: SheetHostProps) {
       <AiSuggestionsPanel config={props.ai} answered={aiAnswered} onAccept={(key, option) => onChange({ ...answers, [key]: option })} onUseNarrative={useNarrative} />
     ) : null;
 
+  const banner = props.banner ? <div data-testid="review-banner">{props.banner}</div> : null;
   const withNotice = props.notice ? (
     <>
+      {banner}
       <p role="note" className="mx-4 mt-3 flex items-start gap-1.5 rounded-[var(--p-radius-2)] border border-warn/30 bg-warn-bg px-3 py-2 text-xs text-warn" data-testid="older-sheet-notice">
         <History className="mt-px size-3.5 shrink-0" aria-hidden /> {props.notice}
       </p>
       {aiPanel}
       {sheet}
     </>
-  ) : aiPanel ? (
+  ) : aiPanel || banner ? (
     <>
+      {banner}
       {aiPanel}
       {sheet}
     </>
@@ -259,13 +272,13 @@ export function SheetHost(props: SheetHostProps) {
       <Dialog open={summaryOpen} onOpenChange={setSummaryOpen}>
         <DialogContent className="max-w-lg" data-testid="submit-summary">
           <DialogHeader>
-            <DialogTitle>{resubmit ? "Resubmit this grade?" : "Submit this grade?"}</DialogTitle>
+            <DialogTitle>{props.reviewerEdit ? "Save and approve this grade?" : resubmit ? "Resubmit this grade?" : "Submit this grade?"}</DialogTitle>
             <DialogDescription>
-              {resubmit
-                ? `The earlier grade stays in the history${props.toSheet ? "; a correction row is appended to the responses sheet." : "."}`
-                : props.toSheet
-                  ? "The grade is stored in ROSGrader and appended to the task's responses sheet."
-                  : "The grade is stored in ROSGrader."}
+              {props.reviewerEdit
+                ? "Your edits become a new version that is approved straight away. The grader stays the grader and is told what changed; the earlier version stays in the history."
+                : resubmit
+                  ? "The earlier grade stays in the history and the reviewing admin looks at the new version."
+                  : "The grade is stored in ROSGrader and waits for the reviewing admin's approval."}
             </DialogDescription>
           </DialogHeader>
           <dl className="grid gap-1.5 text-[0.8125rem]">
@@ -298,7 +311,7 @@ export function SheetHost(props: SheetHostProps) {
               <Button variant="outline">Keep editing</Button>
             </DialogClose>
             <Button onClick={doSubmit} disabled={submitting} data-testid="confirm-submit">
-              <Send aria-hidden /> {submitting ? "Submitting…" : props.toSheet ? "Submit to responses sheet" : "Submit grade"}
+              <Send aria-hidden /> {submitting ? "Submitting…" : props.reviewerEdit ? "Save and approve" : resubmit ? "Resubmit for review" : "Submit for review"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -307,11 +320,12 @@ export function SheetHost(props: SheetHostProps) {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <CircleCheckBig className="size-4 text-graded" aria-hidden /> Edit a submitted grade?
+              <CircleCheckBig className="size-4 text-graded" aria-hidden /> {props.reviewerEdit ? "Edit and approve this grade?" : "Edit a submitted grade?"}
             </DialogTitle>
             <DialogDescription>
-              You can change the answers and submit again. The earlier grade stays in the history
-              {props.toSheet ? " and a correction row is appended to the responses sheet (the old row is not changed)." : "."}
+              {props.reviewerEdit
+                ? "Change the answers or comments, then save: the result is approved at once and the grader is told. The earlier version stays in the history."
+                : "You can change the answers and submit again; the reviewing admin looks at the new version. The earlier grade stays in the history."}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -325,7 +339,7 @@ export function SheetHost(props: SheetHostProps) {
                 setMode("complete");
               }}
             >
-              Edit &amp; resubmit
+              {props.reviewerEdit ? "Edit and approve" : "Edit & resubmit"}
             </Button>
           </DialogFooter>
         </DialogContent>

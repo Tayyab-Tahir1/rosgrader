@@ -1,0 +1,85 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import type { SubmitResult } from "@/components/workspace/SheetHost";
+import { actorOf, requireUser } from "@/lib/auth/server";
+import { AccessDeniedError, DomainError } from "@/lib/auth/types";
+import { getDb } from "@/lib/db/db";
+import { approveAll, approveGrade, editAndApprove, remindMe, returnGrade } from "@/lib/review/review";
+import type { Answers } from "@/lib/rubrics/model";
+
+export type ReviewActionResult = { ok?: true; error?: string; message?: string };
+
+/**
+ * Every action here only forwards to `lib/review`, which re-checks that the signed-in user is the course's
+ * effective reviewer, that the course is writable and that the grade is still current — a direct POST by another
+ * admin or a grader is refused there, whatever the page showed.
+ */
+function refusal(error: unknown): { error: string } {
+  if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
+  throw error;
+}
+
+function refresh(taskId?: number) {
+  revalidatePath("/admin/review");
+  revalidatePath("/", "layout");
+  if (taskId) revalidatePath(`/queue/${taskId}`);
+}
+
+export async function approveAction(gradeId: number): Promise<ReviewActionResult> {
+  const user = await requireUser();
+  try {
+    approveGrade(getDb(), actorOf(user), Number(gradeId));
+  } catch (error) {
+    return refusal(error);
+  }
+  refresh();
+  return { ok: true };
+}
+
+export async function returnAction(gradeId: number, note: string): Promise<ReviewActionResult> {
+  const user = await requireUser();
+  try {
+    returnGrade(getDb(), actorOf(user), Number(gradeId), String(note ?? ""));
+  } catch (error) {
+    return refusal(error);
+  }
+  refresh();
+  return { ok: true };
+}
+
+/** "Edit and approve": saves the edited sheet as a new version of the grader's grade and approves it. */
+export async function editApproveAction(taskId: number, studentId: number, answers: Answers, versionId: number): Promise<SubmitResult> {
+  const user = await requireUser();
+  let result;
+  try {
+    result = editAndApprove(getDb(), actorOf(user), { taskId: Number(taskId), studentId: Number(studentId), answers, rubricVersionId: Number(versionId), confirmResubmit: true });
+  } catch (error) {
+    return refusal(error);
+  }
+  revalidatePath(`/review/${taskId}/${studentId}`);
+  refresh(Number(taskId));
+  return { ok: true, points: result.points };
+}
+
+export async function approveAllAction(taskId: number): Promise<ReviewActionResult> {
+  const user = await requireUser();
+  try {
+    const r = approveAll(getDb(), actorOf(user), Number(taskId));
+    refresh(Number(taskId));
+    return { ok: true, message: `Approved ${r.approved} grade${r.approved === 1 ? "" : "s"}; ${r.held} need${r.held === 1 ? "s" : ""} a look.` };
+  } catch (error) {
+    return refusal(error);
+  }
+}
+
+export async function remindMeAction(courseId: number): Promise<ReviewActionResult> {
+  const user = await requireUser();
+  try {
+    const r = remindMe(getDb(), actorOf(user), Number(courseId));
+    refresh();
+    return { ok: true, message: r.count === 0 ? "Nothing is waiting for you." : r.queued ? `A reminder about ${r.count} grade${r.count === 1 ? "" : "s"} is on its way.` : "You were already reminded today." };
+  } catch (error) {
+    return refusal(error);
+  }
+}
