@@ -240,6 +240,8 @@ export const allocations = sqliteTable(
     assignedBy: integer("assigned_by").references(() => users.id),
     assignedAt: timestamp("assigned_at").notNull(),
     overrideConfirmed: integer("override_confirmed", { mode: "boolean" }).notNull().default(false),
+    /** First time the grader opened the review workspace for this student (drives "avg time" and "in progress"). */
+    openedAt: timestamp("opened_at"),
   },
   (t) => [
     uniqueIndex("allocations_task_student_unique").on(t.taskId, t.studentId),
@@ -266,6 +268,14 @@ export const grades = sqliteTable(
     points: real("points"),
     /** Rubric version the grade was given with (native sheets); null for legacy form-only grades. */
     rubricVersionId: integer("rubric_version_id").references((): AnySQLiteColumn => rubricVersions.id),
+    /** The checker's suggestion per row key (what "auto said"), kept to measure checker agreement. */
+    autoAnswers: text("auto_answers", { mode: "json" }).$type<Record<string, string>>(),
+    /** The analysis run the auto answers came from. */
+    analysisRunId: integer("analysis_run_id").references((): AnySQLiteColumn => analysisRuns.id),
+    /** Optional append to the task's Google responses sheet: none (toggle off) · pending · appended · failed. */
+    sheetStatus: text("sheet_status", { enum: ["none", "pending", "sending", "appended", "failed", "unknown"] }).notNull().default("none"),
+    sheetError: text("sheet_error"),
+    sheetAttempts: integer("sheet_attempts").notNull().default(0),
     sheetRow: integer("sheet_row"),
     isCurrent: integer("is_current", { mode: "boolean" }).notNull().default(true),
     publishedAt: timestamp("published_at"),
@@ -466,6 +476,158 @@ export const taskRubric = sqliteTable("task_rubric", {
   assignedAt: timestamp("assigned_at").notNull(),
 });
 
+/** A student a grader dropped from their list; stays in the admin's Unassigned pool until reassigned. */
+export const allocationDrops = sqliteTable(
+  "allocation_drops",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    /** The grader who dropped the student. */
+    graderId: integer("grader_id")
+      .notNull()
+      .references(() => users.id),
+    reason: text("reason"),
+    droppedAt: timestamp("dropped_at").notNull(),
+    resolvedAt: timestamp("resolved_at"),
+    resolvedBy: integer("resolved_by").references(() => users.id),
+    /** Grader the student was reassigned to. */
+    resolvedTo: integer("resolved_to").references(() => users.id),
+  },
+  (t) => [
+    index("allocation_drops_task_idx").on(t.taskId),
+    uniqueIndex("allocation_drops_open_unique")
+      .on(t.taskId, t.studentId)
+      .where(sql`${t.resolvedAt} is null`),
+  ],
+);
+
+export const DISTRIBUTION_KINDS = ["distribute", "distribute_new", "rebalance"] as const;
+export type DistributionKind = (typeof DISTRIBUTION_KINDS)[number];
+
+/** One applied Distribute / Distribute new / Rebalance; `extraGraderIds` got the +1 of the remainder. */
+export const distributionRuns = sqliteTable(
+  "distribution_runs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    kind: text("kind", { enum: DISTRIBUTION_KINDS }).notNull(),
+    counts: text("counts", { mode: "json" }).$type<Record<string, number>>().notNull(),
+    extraGraderIds: text("extra_grader_ids", { mode: "json" }).$type<number[]>().notNull(),
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [index("distribution_runs_task_idx").on(t.taskId)],
+);
+
+export const ADJUSTMENT_KINDS = ["manual", "late_penalty"] as const;
+export type AdjustmentKind = (typeof ADJUSTMENT_KINDS)[number];
+
+/** ± points on a student's task result (bonus, penalty), always with a reason. Survives re-saves of the grade. */
+export const gradeAdjustments = sqliteTable(
+  "grade_adjustments",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    kind: text("kind", { enum: ADJUSTMENT_KINDS }).notNull(),
+    points: real("points").notNull(),
+    reason: text("reason").notNull(),
+    /** Null for system adjustments (automatic late penalty). */
+    createdBy: integer("created_by").references(() => users.id),
+    createdAt: timestamp("created_at").notNull(),
+    removedAt: timestamp("removed_at"),
+    removedBy: integer("removed_by").references(() => users.id),
+  },
+  (t) => [index("grade_adjustments_task_student_idx").on(t.taskId, t.studentId)],
+);
+
+/** Exceptional final-score override (replaces rubric score + adjustments); one active per task × student. */
+export const scoreOverrides = sqliteTable(
+  "score_overrides",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    value: real("value").notNull(),
+    reason: text("reason").notNull(),
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at").notNull(),
+    clearedAt: timestamp("cleared_at"),
+    clearedBy: integer("cleared_by").references(() => users.id),
+  },
+  (t) => [
+    uniqueIndex("score_overrides_active_unique")
+      .on(t.taskId, t.studentId)
+      .where(sql`${t.clearedAt} is null`),
+  ],
+);
+
+export interface LatePenaltyConfig {
+  enabled: boolean;
+  /** Points removed per started day late (positive number). */
+  pointsPerDay: number;
+  /** Maximum total penalty (positive number); null = no cap. */
+  cap: number | null;
+  graceMinutes: number;
+}
+
+/** Per-task grading settings owned by S4 (late penalty, similarity thresholds, sheet output). */
+export const taskSettings = sqliteTable("task_settings", {
+  taskId: integer("task_id")
+    .primaryKey()
+    .references(() => tasks.id),
+  latePenalty: text("late_penalty", { mode: "json" }).$type<LatePenaltyConfig>(),
+  /** Final scores may go below 0 only when this is set. */
+  allowNegative: integer("allow_negative", { mode: "boolean" }).notNull().default(false),
+  similarityFlag: real("similarity_flag").notNull().default(0.5),
+  similarityStrong: real("similarity_strong").notNull().default(0.8),
+  /** Append saved grades to the task's Google responses sheet (legacy output). */
+  appendToSheet: integer("append_to_sheet", { mode: "boolean" }).notNull().default(false),
+  updatedBy: integer("updated_by").references(() => users.id),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
+/** Server-side autosave of a grader's unfinished grading sheet (one per task × student × grader). */
+export const gradeDrafts = sqliteTable(
+  "grade_drafts",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    graderId: integer("grader_id")
+      .notNull()
+      .references(() => users.id),
+    answers: text("answers", { mode: "json" }).$type<Record<string, string | string[]>>().notNull(),
+    commentStudent: text("comment_student"),
+    commentTeachers: text("comment_teachers"),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (t) => [uniqueIndex("grade_drafts_unique").on(t.taskId, t.studentId, t.graderId)],
+);
+
 export type User = typeof users.$inferSelect;
 export type Invite = typeof invites.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
@@ -473,6 +635,12 @@ export type Course = typeof courses.$inferSelect;
 export type Task = typeof tasks.$inferSelect;
 export type Student = typeof students.$inferSelect;
 export type Submission = typeof submissions.$inferSelect;
+export type Allocation = typeof allocations.$inferSelect;
+export type Grade = typeof grades.$inferSelect;
+export type AllocationDrop = typeof allocationDrops.$inferSelect;
+export type GradeAdjustment = typeof gradeAdjustments.$inferSelect;
+export type ScoreOverride = typeof scoreOverrides.$inferSelect;
+export type TaskSettings = typeof taskSettings.$inferSelect;
 export type AdminRemovalProposal = typeof adminRemovalProposals.$inferSelect;
 export type MediaRow = typeof media.$inferSelect;
 export type RubricRow = typeof rubrics.$inferSelect;

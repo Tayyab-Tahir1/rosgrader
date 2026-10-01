@@ -14,6 +14,8 @@ process.env.E2E_RELAY_SECRET ??= randomBytes(24).toString("hex");
 
 /** Synthetic Uni-ID stack (services/relay/scripts/e2e-stack.ts): relay + fake Moodle + fake Microsoft IdP. */
 export const RELAY_STACK = { relay: 3291, moodle: 3292, idp: 3293 } as const;
+/** Hermetic checker stub (e2e/support/fake-checker.ts) serving reports built from the checker's golden answers. */
+export const FAKE_CHECKER_PORT = 3294;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -25,6 +27,9 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"]],
   timeout: 60_000,
+  // The suite runs against `next dev`, which compiles each route on its first visit: on CI runners a first
+  // client navigation can take longer than Playwright's 5 s default for a single assertion.
+  expect: { timeout: 15_000 },
   use: {
     baseURL: BASE_URL,
     trace: "retain-on-failure",
@@ -47,6 +52,13 @@ export default defineConfig({
       },
     },
     {
+      command: "npx tsx e2e/support/fake-checker.ts",
+      url: `http://127.0.0.1:${FAKE_CHECKER_PORT}/health`,
+      timeout: 60_000,
+      reuseExistingServer: false,
+      env: { E2E_CHECKER_PORT: String(FAKE_CHECKER_PORT) },
+    },
+    {
       // Dev server: the dev login stub is impossible under NODE_ENV=production (next start).
       command: `npx next dev -p ${PORT}`,
       url: `${BASE_URL}/login`,
@@ -62,6 +74,9 @@ export default defineConfig({
         ROSGRADER_RELAY_URL: `http://127.0.0.1:${RELAY_STACK.relay}`,
         MOODLE_URL: `http://127.0.0.1:${RELAY_STACK.moodle}`,
         RELAY_SHARED_SECRET: process.env.E2E_RELAY_SECRET,
+        CHECKER_URL: `http://127.0.0.1:${FAKE_CHECKER_PORT}`,
+        // in-memory responses sheet (app/(app)/_lib/sheets.ts), never in production
+        E2E_FAKE_SHEETS: "1",
         NEXT_TELEMETRY_DISABLED: "1",
       },
     },

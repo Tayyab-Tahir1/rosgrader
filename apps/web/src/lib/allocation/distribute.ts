@@ -1,0 +1,218 @@
+/**
+ * Pure allocation planner (PLAN §3 "Allocation (updated)" + "Balancing"):
+ * - fair targets: everyone gets ⌊total/g⌋, the remainder r goes as +1 to r people — those who got the +1 on the
+ *   previous task go last, ties by fewer students this course, then id (rotates the +1 across tasks);
+ * - students are then assigned within those capacities minimising repeat grader–student pairs, exactly (min-cost
+ *   flow; the numbers are tiny: ~70 students × ~10 graders).
+ */
+
+export interface PlanGrader {
+  id: number;
+  /** Students already allocated to this grader on this task. */
+  load: number;
+  /** Students allocated to this grader across the course so far (tie-break for the +1). */
+  courseTotal: number;
+  /** Got the +1 of the remainder on the previous task's distribution. */
+  gotExtraLast: boolean;
+}
+
+export interface PlanStudent {
+  id: number;
+  /** graderId → number of earlier tasks that grader graded this student. */
+  prior: ReadonlyMap<number, number>;
+  /** Graders who must not get this student (e.g. the grader who dropped them). */
+  forbidden?: readonly number[];
+}
+
+export interface PlanAssignment {
+  studentId: number;
+  graderId: number;
+  /** The grader graded this student before (a repeat pair the planner could not avoid). */
+  repeat: boolean;
+}
+
+export interface Plan {
+  assignments: PlanAssignment[];
+  /** Target load per grader after the plan (their fair share). */
+  targets: Map<number, number>;
+  /** Final load per grader (existing + new). */
+  loads: Map<number, number>;
+  /** Graders holding the +1 of the remainder after the plan (what the next task rotates on). */
+  extras: number[];
+  repeats: number;
+  /** Students no allowed grader could take. */
+  unassigned: number[];
+}
+
+/** Order in which graders receive the +1 of an uneven split. */
+export function extraOrder(graders: readonly PlanGrader[]): PlanGrader[] {
+  return [...graders].sort(
+    (a, b) => Number(a.gotExtraLast) - Number(b.gotExtraLast) || a.courseTotal - b.courseTotal || a.id - b.id,
+  );
+}
+
+/** Fair share of `total` students among the graders: ⌊total/g⌋ each, +1 for the first r in `extraOrder`. */
+export function fairTargets(total: number, graders: readonly PlanGrader[]): { targets: Map<number, number>; extras: number[] } {
+  const targets = new Map<number, number>();
+  if (graders.length === 0) return { targets, extras: [] };
+  const base = Math.floor(total / graders.length);
+  const r = total % graders.length;
+  const extras = extraOrder(graders)
+    .slice(0, r)
+    .map((g) => g.id);
+  for (const g of graders) targets.set(g.id, base + (extras.includes(g.id) ? 1 : 0));
+  return { targets, extras };
+}
+
+/** Capacity up to each grader's fair target (someone already above target gets none). */
+function capacities(graders: readonly PlanGrader[], targets: Map<number, number>): Map<number, number> {
+  return new Map(graders.map((g) => [g.id, Math.max(0, (targets.get(g.id) ?? 0) - g.load)]));
+}
+
+/** Overflow beyond the fair target is allowed but costs more than any repeat pair, rising with the final load. */
+const OVERFLOW_COST = 1000;
+const OVERFLOW_STEP = 50;
+
+interface Edge {
+  to: number;
+  cap: number;
+  cost: number;
+  rev: number;
+}
+
+/** Successive-shortest-path min-cost max-flow (Bellman–Ford; costs are small non-negative integers). */
+function minCostFlow(nodes: number, edges: Edge[][], s: number, t: number): void {
+  for (;;) {
+    const dist = new Array<number>(nodes).fill(Infinity);
+    const prev = new Array<[number, number] | null>(nodes).fill(null);
+    dist[s] = 0;
+    for (let changed = true, i = 0; changed && i < nodes; i++) {
+      changed = false;
+      for (let u = 0; u < nodes; u++) {
+        if (dist[u] === Infinity) continue;
+        edges[u].forEach((e, k) => {
+          if (e.cap > 0 && dist[u] + e.cost < dist[e.to]) {
+            dist[e.to] = dist[u] + e.cost;
+            prev[e.to] = [u, k];
+            changed = true;
+          }
+        });
+      }
+    }
+    if (dist[t] === Infinity) return;
+    for (let v = t; v !== s; ) {
+      const [u, k] = prev[v]!;
+      edges[u][k].cap -= 1;
+      edges[v][edges[u][k].rev].cap += 1;
+      v = u;
+    }
+  }
+}
+
+/**
+ * Assign `students` to `graders`. `totalAfter` = students on this task after the plan (existing allocations +
+ * these), which fixes everyone's fair target. Deterministic for the same input.
+ */
+export function planDistribution(students: readonly PlanStudent[], graders: readonly PlanGrader[]): Plan {
+  const existing = graders.reduce((s, g) => s + g.load, 0);
+  const { targets } = fairTargets(existing + students.length, graders);
+  const loads = new Map(graders.map((g) => [g.id, g.load]));
+  const sortedStudents = [...students].sort((a, b) => a.id - b.id);
+  const sortedGraders = [...graders].sort((a, b) => a.id - b.id);
+  if (sortedGraders.length === 0 || sortedStudents.length === 0) {
+    return { assignments: [], targets, loads, extras: plusOneHolders(loads), repeats: 0, unassigned: sortedStudents.map((s) => s.id) };
+  }
+  const cap = capacities(sortedGraders, targets);
+
+  // nodes: 0 = source, 1..S = students, S+1..S+G = graders, S+G+1 = sink
+  const S = sortedStudents.length;
+  const G = sortedGraders.length;
+  const sink = S + G + 1;
+  const edges: Edge[][] = Array.from({ length: sink + 1 }, () => []);
+  const add = (u: number, v: number, c: number, cost: number) => {
+    edges[u].push({ to: v, cap: c, cost, rev: edges[v].length });
+    edges[v].push({ to: u, cap: 0, cost: -cost, rev: edges[u].length - 1 });
+  };
+  sortedStudents.forEach((st, i) => {
+    add(0, 1 + i, 1, 0);
+    sortedGraders.forEach((g, j) => {
+      if (st.forbidden?.includes(g.id)) return;
+      // Each earlier task the grader graded this student in costs 10; ties resolve by id order (deterministic).
+      add(1 + i, S + 1 + j, 1, (st.prior.get(g.id) ?? 0) * 10);
+    });
+  });
+  sortedGraders.forEach((g, j) => {
+    const c = cap.get(g.id) ?? 0;
+    add(S + 1 + j, sink, c, 0);
+    // Only used when the fair capacities cannot place everyone (someone above target, or forbidden pairs):
+    // the k-th extra student costs more the fuller that grader already is, so overflow spreads evenly.
+    for (let k = 1; k <= S; k++) add(S + 1 + j, sink, 1, OVERFLOW_COST + OVERFLOW_STEP * (g.load + c + k));
+  });
+  minCostFlow(sink + 1, edges, 0, sink);
+
+  const assignments: PlanAssignment[] = [];
+  const unassigned: number[] = [];
+  sortedStudents.forEach((st, i) => {
+    const e = edges[1 + i].find((x) => x.to > S && x.to <= S + G && x.cap === 0);
+    if (!e) {
+      unassigned.push(st.id);
+      return;
+    }
+    const g = sortedGraders[e.to - S - 1];
+    const repeat = (st.prior.get(g.id) ?? 0) > 0;
+    assignments.push({ studentId: st.id, graderId: g.id, repeat });
+    loads.set(g.id, (loads.get(g.id) ?? 0) + 1);
+  });
+  return { assignments, targets, loads, extras: plusOneHolders(loads), repeats: assignments.filter((a) => a.repeat).length, unassigned };
+}
+
+/** Who holds the +1 of an uneven split: loads above ⌊total/g⌋ (empty when everyone has the same). */
+export function plusOneHolders(loads: ReadonlyMap<number, number>): number[] {
+  if (loads.size === 0) return [];
+  const total = [...loads.values()].reduce((s, n) => s + n, 0);
+  const base = Math.floor(total / loads.size);
+  return [...loads]
+    .filter(([, n]) => n > base)
+    .map(([id]) => id)
+    .sort((a, b) => a - b);
+}
+
+/** "9 · 9 · 8 · 8 · 8" — loads in descending order, as the preview shows them. */
+export function loadSummary(loads: Map<number, number>): string {
+  return [...loads.values()].sort((a, b) => b - a).join(" · ");
+}
+
+export interface GraderSuggestion {
+  graderId: number;
+  load: number;
+  target: number;
+  /** How many more students this grader can take before reaching their fair share (≥ 0). */
+  canTake: number;
+  /** Earlier tasks this grader graded the student in. */
+  repeats: number;
+  forbidden: boolean;
+}
+
+/** Reassign dialog order: below fair share first (largest gap), then no repeat pair, then lighter load, then id. */
+export function suggestGraders(
+  graders: readonly { id: number; load: number; target: number }[],
+  student: Pick<PlanStudent, "prior" | "forbidden">,
+): GraderSuggestion[] {
+  return graders
+    .map((g) => ({
+      graderId: g.id,
+      load: g.load,
+      target: g.target,
+      canTake: Math.max(0, g.target - g.load),
+      repeats: student.prior.get(g.id) ?? 0,
+      forbidden: student.forbidden?.includes(g.id) ?? false,
+    }))
+    .sort(
+      (a, b) =>
+        Number(a.forbidden) - Number(b.forbidden) ||
+        b.canTake - a.canTake ||
+        Number(a.repeats > 0) - Number(b.repeats > 0) ||
+        a.load - b.load ||
+        a.graderId - b.graderId,
+    );
+}

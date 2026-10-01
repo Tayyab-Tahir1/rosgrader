@@ -1,0 +1,113 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import type { AnalyseResult } from "@/components/workspace/AnalysisRunner";
+import type { SubmitResult } from "@/components/workspace/SheetHost";
+import { assertStudentAccess } from "@/lib/allocation/access";
+import { actorOf, requireUser } from "@/lib/auth/server";
+import { AccessDeniedError, DomainError } from "@/lib/auth/types";
+import { checkerClientFromEnv } from "@/lib/checker-client/client";
+import { eq } from "drizzle-orm";
+import { dataDir, getDb } from "@/lib/db/db";
+import { grades } from "@/lib/db/schema";
+import { ensureAnalysis } from "@/lib/grades/analysis";
+import { saveGrade, saveGradeDraft } from "@/lib/grades/save";
+import { appendGradeToSheet, sheetRetryable } from "@/lib/grades/sheet-append";
+import { MoodleClient } from "@/lib/moodle/client";
+import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import type { Answers } from "@/lib/rubrics/model";
+import { responsesSheet } from "../../../_lib/sheets";
+import { ownMoodleToken } from "../../../_lib/sync";
+
+function refusal(error: unknown): { error: string } {
+  if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
+  throw error;
+}
+
+/** Run (or re-run) the checker for this student; only the holder of the student or an admin. */
+export async function analyseAction(taskId: number, studentId: number, force: boolean): Promise<AnalyseResult> {
+  const user = await requireUser();
+  try {
+    const r = await ensureAnalysis(
+      // no MOODLE_URL (dev): only already-cached files can be analysed
+      { db: getDb(), moodle: new MoodleClient({ baseUrl: process.env.MOODLE_URL || "https://moodle.invalid" }), checker: checkerClientFromEnv(), dataDir: dataDir() },
+      actorOf(user),
+      Number(taskId),
+      Number(studentId),
+      ownMoodleToken(user) ?? "",
+      { force: Boolean(force) },
+    );
+    revalidatePath(`/review/${taskId}/${studentId}`);
+    return { state: r.state, message: r.state === "failed" ? r.message : undefined };
+  } catch (error) {
+    if (error instanceof DomainError || error instanceof AccessDeniedError) return { state: "failed", message: error.message };
+    console.error("analyseAction", { taskId, studentId }, error);
+    return { state: "failed", message: "The analysis failed (internal error) — try again, or tell an admin if it keeps failing" };
+  }
+}
+
+/** Server-side draft autosave (per grader × student). */
+export async function saveDraftAction(taskId: number, studentId: number, answers: unknown): Promise<{ ok?: boolean; error?: string }> {
+  const user = await requireUser();
+  try {
+    saveGradeDraft(getDb(), actorOf(user), Number(taskId), Number(studentId), answers);
+    return { ok: true };
+  } catch (error) {
+    return refusal(error);
+  }
+}
+
+/** Submit: validate + score + save in one transaction, then (optionally) append to the responses sheet. */
+export async function submitGradeAction(taskId: number, studentId: number, answers: Answers, versionId: number, confirmResubmit: boolean): Promise<SubmitResult> {
+  const user = await requireUser();
+  let result;
+  try {
+    result = saveGrade(getDb(), actorOf(user), {
+      taskId: Number(taskId),
+      studentId: Number(studentId),
+      answers,
+      rubricVersionId: Number(versionId),
+      confirmResubmit: Boolean(confirmResubmit),
+    });
+  } catch (error) {
+    return refusal(error);
+  }
+  let sheet = "not sent";
+  if (result.appendPending) {
+    const outcome = await appendGradeToSheet(getDb(), result.grade.id, responsesSheet);
+    sheet =
+      outcome.status === "appended"
+        ? `row ${outcome.sheetRow}`
+        : outcome.status === "failed"
+          ? `failed: ${outcome.error}`
+          : outcome.status === "unknown"
+            ? `may already be in the sheet: ${outcome.error}`
+            : "skipped";
+  }
+  revalidatePath(`/review/${taskId}/${studentId}`);
+  revalidatePath(`/queue/${taskId}`);
+  return { ok: true, points: result.points, sheet };
+}
+
+/**
+ * Retry a failed responses-sheet append of the current grade, or reconcile an ambiguous one (look for the row
+ * first, append only if it is not there): the grader who saved it, or an admin.
+ */
+export async function retrySheetAction(taskId: number, studentId: number, gradeId: number): Promise<{ ok?: boolean; error?: string }> {
+  const user = await requireUser();
+  const db = getDb();
+  const g = db.select().from(grades).where(eq(grades.id, Number(gradeId))).get();
+  if (!g || g.taskId !== Number(taskId) || g.studentId !== Number(studentId) || (user.role !== "admin" && g.graderId !== user.id)) return { error: "Not allowed" };
+  try {
+    assertStudentAccess(db, actorOf(user), g.taskId, g.studentId);
+    assertTaskWritable(db, g.taskId);
+  } catch (error) {
+    return refusal(error);
+  }
+  if (!sheetRetryable(g)) return { error: g.isCurrent ? "The row is already in the sheet or being sent" : "A newer grade replaced this one" };
+  const outcome = await appendGradeToSheet(db, g.id, responsesSheet);
+  revalidatePath(`/review/${taskId}/${studentId}`);
+  if (outcome.status === "appended") return { ok: true };
+  if (outcome.status === "unknown") return { error: `It may already be in the sheet, and the sheet could not be checked (${outcome.error}) — try again later` };
+  return { error: outcome.status === "failed" ? outcome.error : outcome.reason };
+}

@@ -118,6 +118,11 @@
   --status-graded-bg: var(--p-teal-100);
   --status-in-progress: var(--p-ultramarine-600);
   --status-in-progress-bg: var(--p-ultramarine-100);
+  /* "You graded this student before" — amber, distinct from late (orange) and warn chips by the row treatment */
+  --status-rotation: var(--p-amber-700);
+  --status-rotation-bg: var(--p-amber-100);
+  --status-rotation-bar: #c98a00;
+  --status-rotation-row: #fdf8ea;
 
   --code-keyword: #7a2db8;
   --code-string: #1e7b45;
@@ -166,6 +171,10 @@
   --status-graded-bg: var(--p-teal-900);
   --status-in-progress: var(--p-ultramarine-300);
   --status-in-progress-bg: var(--p-ultramarine-900);
+  --status-rotation: var(--p-amber-300);
+  --status-rotation-bg: var(--p-amber-900);
+  --status-rotation-bar: #e0a935;
+  --status-rotation-row: #1f1a0e;
 
   --code-keyword: #c9a2f2;
   --code-string: #6fd39a;
@@ -232,6 +241,10 @@
   --color-graded-bg: var(--status-graded-bg);
   --color-in-progress: var(--status-in-progress);
   --color-in-progress-bg: var(--status-in-progress-bg);
+  --color-rotation: var(--status-rotation);
+  --color-rotation-bg: var(--status-rotation-bg);
+  --color-rotation-bar: var(--status-rotation-bar);
+  --color-rotation-row: var(--status-rotation-row);
 
   /* shadcn/ui semantic names, mapped onto the ROSGrader layer */
   --color-background: var(--bg);

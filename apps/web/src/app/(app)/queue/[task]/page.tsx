@@ -1,0 +1,203 @@
+import { and, eq } from "drizzle-orm";
+import { EyeOff, History, Inbox, RefreshCw } from "lucide-react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { type QueueRowView, QueueTable } from "@/components/queue/QueueTable";
+import { PageHeader } from "@/components/shell/AppShell";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { Kbd } from "@/components/ui/kbd";
+import { loadTask } from "@/lib/allocation/access";
+import { arrangeQueue, loadQueue, type QueueFilter, type QueueRow } from "@/lib/allocation/queue";
+import { taskListLabel } from "@/lib/allocation/rotation";
+import { actorOf, requireUser } from "@/lib/auth/server";
+import { getDb } from "@/lib/db/db";
+import { allocations } from "@/lib/db/schema";
+import { formatPoints } from "@/lib/grades/score";
+import { cn } from "@/lib/utils";
+import { notFoundOn, taskIdParam } from "../../_lib/context";
+import { syncIfStale } from "../../_lib/sync";
+import { duration, rotationEntries, shortDate, shortDateTime } from "../../_lib/view";
+import { confirmRotationAction, dropStudentAction } from "./actions";
+
+export const metadata: Metadata = { title: "My queue" };
+
+const FILTERS: { key: QueueFilter; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "to-do", label: "To do" },
+  { key: "in-progress", label: "In progress" },
+  { key: "graded", label: "Graded" },
+];
+
+function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId: number): QueueRowView {
+  const pct = (n: number) => `${Math.round(n * 100)}%`;
+  return {
+    studentId: row.studentId,
+    name: row.name,
+    code: row.code,
+    submittedAt: shortDateTime(row.submittedAt),
+    late: row.lateByMs ? duration(row.lateByMs) : null,
+    extension: row.extensionUntil ? `until ${shortDate(row.extensionUntil)}` : null,
+    state: row.state,
+    points: formatPoints(row.points),
+    checks: row.checks,
+    similarity: row.similarity
+      ? {
+          label: `Similar to ${row.similarity.name} · ${pct(row.similarity.score)}`,
+          shortLabel: `Similar · ${pct(row.similarity.score)}`,
+          strong: row.similarity.level === "strong",
+          title: `High similarity — review. ${row.similarity.name}${row.similarity.code ? ` (${row.similarity.code})` : ""} scores ${pct(row.similarity.score)}.`,
+        }
+      : null,
+    rotationLabel: row.mine.length > 0 ? `You graded in ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
+    rotationShort: row.mine.length > 0 ? `You: ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
+    mine: rotationEntries(row.mine, row.studentId, (p) => p.graderId === viewerId),
+    others: rotationEntries(row.others, row.studentId, () => false, { private: true }),
+    needsConfirm: row.mine.length > 0 && !confirmed.has(row.studentId) && row.state !== "graded",
+    canDrop: row.canDrop,
+    href: `/review/${taskId}/${row.studentId}`,
+  };
+}
+
+export default async function TaskQueuePage({ params, searchParams }: PageProps<"/queue/[task]">) {
+  const user = await requireUser();
+  const taskId = taskIdParam((await params).task);
+  const sp = await searchParams;
+  const db = getDb();
+  let task;
+  let rows: QueueRow[];
+  try {
+    task = loadTask(db, taskId);
+    const notice = task.courseStatus === "active" && task.courseId ? await syncIfStale(user, task.courseId) : null;
+    rows = loadQueue(db, actorOf(user), taskId);
+    task = { ...task, notice };
+  } catch (error) {
+    notFoundOn(error);
+  }
+  const filter = FILTERS.find((f) => f.key === sp.show)?.key ?? "all";
+  const hideBefore = sp.before === "hide";
+  const shown = arrangeQueue(rows, { filter, hideGradedBefore: hideBefore });
+  const confirmed = new Set(
+    db
+      .select({ studentId: allocations.studentId })
+      .from(allocations)
+      .where(and(eq(allocations.taskId, taskId), eq(allocations.graderId, user.id), eq(allocations.overrideConfirmed, true)))
+      .all()
+      .map((a) => a.studentId),
+  );
+  const graded = rows.filter((r) => r.state === "graded").length;
+  const before = rows.filter((r) => r.mine.length > 0).length;
+  const qs = (next: Record<string, string | undefined>) => {
+    const merged = { show: filter === "all" ? undefined : filter, before: hideBefore ? "hide" : undefined, ...next };
+    const s = new URLSearchParams(Object.entries(merged).filter((e): e is [string, string] => !!e[1])).toString();
+    return `/queue/${taskId}${s ? `?${s}` : ""}`;
+  };
+
+  return (
+    <>
+      <PageHeader
+        title={`My queue · ${task.title}`}
+        description={
+          <>
+            {user.fullName}&apos;s students for {task.title}
+            {task.dueAt ? `, due ${shortDateTime(task.dueAt)}` : ""}. Checks run when you open a student.
+            {task.courseStatus === "archived" && " This course is archived (read-only)."}
+          </>
+        }
+        actions={
+          rows.length > 0 && (
+            <div className="w-40">
+              <div className="flex justify-between text-xs text-ink-2">
+                <span>Graded</span>
+                <span className="font-mono tabular-nums">
+                  {graded}/{rows.length}
+                </span>
+              </div>
+              <div className="mt-1 h-1.5 bg-sunken" role="progressbar" aria-valuenow={graded} aria-valuemin={0} aria-valuemax={rows.length} aria-label="Graded">
+                <div className="h-full bg-graded transition-[width]" style={{ width: `${(graded / rows.length) * 100}%` }} />
+              </div>
+            </div>
+          )
+        }
+      />
+      {task.notice && (
+        <p role="status" className="mx-5 mt-3 flex items-center gap-2 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">
+          <RefreshCw className="size-4" aria-hidden />
+          {task.notice.kind === "relogin" ? (
+            <>
+              Your Moodle sign-in expired, so the list may be out of date.{" "}
+              <Link href={`/login?next=/queue/${taskId}`} className="font-medium underline">
+                Sign in again
+              </Link>
+            </>
+          ) : (
+            <>Could not refresh from Moodle ({task.notice.message}). Showing the last synced data.</>
+          )}
+        </p>
+      )}
+      {rows.length === 0 ? (
+        <EmptyState icon={Inbox} title="No students assigned to you for this task">
+          An admin distributes submitted work with “Distribute”. Students appear here as soon as they are assigned to you.
+        </EmptyState>
+      ) : (
+        <>
+          {before > 0 && (
+            <div
+              data-testid="rotation-summary"
+              className="mx-5 mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[var(--panel-radius)] border border-rotation-bar/50 bg-rotation-row px-3 py-2 text-[0.8125rem] shadow-[inset_4px_0_0_var(--status-rotation-bar)]"
+            >
+              <History className="size-4 text-rotation" aria-hidden />
+              <span>
+                <strong className="font-semibold">
+                  {before} of your {rows.length} students
+                </strong>{" "}
+                were graded by you before. They are listed last; you can still grade them or drop them.
+              </span>
+              <Link href={qs({ before: hideBefore ? undefined : "hide" })} className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline">
+                <EyeOff className="size-3.5" aria-hidden />
+                {hideBefore ? "Show students I graded before" : "Hide students I graded before"}
+              </Link>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+            <nav aria-label="Filter queue" className="flex gap-1">
+              {FILTERS.map((f) => {
+                const count = f.key === "all" ? rows.length : rows.filter((r) => r.state === f.key).length;
+                const active = f.key === filter;
+                return (
+                  <Link
+                    key={f.key}
+                    href={qs({ show: f.key === "all" ? undefined : f.key })}
+                    aria-current={active ? "true" : undefined}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1.5 rounded-[var(--p-radius-1)] border px-2.5 text-xs font-medium transition-colors",
+                      active ? "border-ink bg-ink text-bg" : "border-rule-strong text-ink-2 hover:bg-sunken",
+                    )}
+                  >
+                    {f.label}
+                    <span className="font-mono tabular-nums opacity-70">{count}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+            <p className="flex items-center gap-1.5 text-xs text-ink-3">
+              <Kbd>j</Kbd>
+              <Kbd>k</Kbd> move <Kbd>↵</Kbd> open
+            </p>
+          </div>
+          <div className="border-t border-rule bg-surface">
+            {shown.length === 0 ? (
+              <p className="px-5 py-6 text-[0.8125rem] text-ink-2">No students match this filter.</p>
+            ) : (
+              <QueueTable
+                taskId={taskId}
+                rows={shown.map((r) => toView(r, taskId, confirmed, user.id))}
+                confirmAction={confirmRotationAction}
+                dropAction={dropStudentAction}
+              />
+            )}
+          </div>
+        </>
+      )}
+    </>
+  );
+}

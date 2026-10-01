@@ -1,3 +1,4 @@
+import { Sparkles } from "lucide-react";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/shell/AppShell";
 import { RoleBadge } from "@/components/shell/RoleBadge";
@@ -28,6 +29,16 @@ export default async function ProfilePage() {
           ))}
         </dl>
         <GraderCodeForm current={user.graderCode} locked={user.role !== "admin" && !!user.graderCode} />
+        {/* Slot for S5: bring-your-own AI key (Groq / Gemini / OpenRouter) with guided "get key → paste → test". */}
+        <section aria-labelledby="ai-key-title" className="max-w-xl rounded-[var(--panel-radius)] border border-dashed border-rule-strong p-4" data-testid="ai-key-slot">
+          <h2 id="ai-key-title" className="flex items-center gap-2 text-sm font-semibold">
+            <Sparkles className="size-4 text-ink-3" aria-hidden /> AI suggestions key
+          </h2>
+          <p className="mt-1 text-[0.8125rem] text-ink-2">
+            Optional and not available yet: you will be able to add your own free AI key here to get suggestions for rows that need you. Only code and
+            screenshots are ever sent — never names or emails.
+          </p>
+        </section>
       </div>
     </>
   );

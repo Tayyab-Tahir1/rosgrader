@@ -1,0 +1,299 @@
+import { and, eq } from "drizzle-orm";
+import { ClipboardX, History, Lock, UserMinus } from "lucide-react";
+import type { Metadata } from "next";
+import { cookies } from "next/headers";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { RotationCard } from "@/components/allocation/RotationCard";
+import { ScoreBreakdown } from "@/components/grades/ScoreBreakdown";
+import { SheetSyncState } from "@/components/grades/SheetSyncState";
+import { EmptyState } from "@/components/shell/EmptyState";
+import { StatusChip } from "@/components/status/StatusChip";
+import { Button } from "@/components/ui/button";
+import { AnalysisRunner } from "@/components/workspace/AnalysisRunner";
+import { ReviewClient, type ReviewSheet } from "@/components/workspace/ReviewClient";
+import { LAYOUT_COOKIE } from "@/components/workspace/SheetHost";
+import type { WsEntry, WsEvidence } from "@/components/workspace/types";
+import { assertStudentAccess, loadTask } from "@/lib/allocation/access";
+import { markOpened, rotationUnconfirmed } from "@/lib/allocation/drops";
+import { arrangeQueue, loadQueue } from "@/lib/allocation/queue";
+import { priorGradings, taskListLabel } from "@/lib/allocation/rotation";
+import { actorOf, requireUser } from "@/lib/auth/server";
+import { AccessDeniedError } from "@/lib/auth/types";
+import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
+import { dataDir, getDb } from "@/lib/db/db";
+import { allocations, analysisRuns, grades, rubricVersions, students, submissions } from "@/lib/db/schema";
+import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
+import { loadScores, scoreKey } from "@/lib/grades/repo";
+import { formatPoints } from "@/lib/grades/score";
+import { currentGrade, identityAnswers, loadGradeDraft, olderSheetNotice, sheetUnits } from "@/lib/grades/save";
+import { taskSettingsOf } from "@/lib/grades/settings";
+import { listSubmission } from "@/lib/grades/submission-view";
+import { isEffectivelyLate } from "@/lib/moodle/sync";
+import { type Answers, rubricSchema, unitsOf } from "@/lib/rubrics/model";
+import { getTaskRubricVersionId, getVersionForGrading } from "@/lib/rubrics/repo";
+import { seedAnswers } from "@/lib/rubrics/sheet";
+import { notFoundOn, taskIdParam } from "../../../_lib/context";
+import { flaggedEntries, workspaceAnalysis } from "../../../_lib/review-view";
+import { duration, rotationEntries, scoreView, shortDate, shortDateTime } from "../../../_lib/view";
+import { confirmRotationAction } from "../../../queue/[task]/actions";
+import { analyseAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
+
+export const metadata: Metadata = { title: "Review" };
+
+export default async function ReviewPage({ params, searchParams }: PageProps<"/review/[task]/[student]">) {
+  const user = await requireUser();
+  const p = await params;
+  const taskId = taskIdParam(p.task);
+  const studentId = taskIdParam(p.student);
+  const viewOnly = (await searchParams).view === "1";
+  const db = getDb();
+  let task;
+  try {
+    task = loadTask(db, taskId);
+  } catch (error) {
+    notFoundOn(error);
+  }
+  let access;
+  try {
+    access = assertStudentAccess(db, actorOf(user), taskId, studentId);
+  } catch (error) {
+    if (!(error instanceof AccessDeniedError)) throw error;
+    return (
+      <EmptyState
+        icon={Lock}
+        title="This student is not allocated to you"
+        level={1}
+        action={
+          <Button asChild variant="outline" size="sm">
+            <Link href={`/queue/${taskId}`}>Back to my queue</Link>
+          </Button>
+        }
+      >
+        Graders see only the students assigned to them. Ask an admin if you think this is wrong.
+      </EmptyState>
+    );
+  }
+  const student = db.select().from(students).where(eq(students.id, studentId)).get();
+  if (!student) notFound();
+  const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
+  const current = db
+    .select()
+    .from(grades)
+    .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
+    .get();
+  const prior = priorGradings(db, taskId, [studentId]).get(studentId) ?? [];
+  const mine = prior.filter((g) => g.graderId === user.id);
+  const archived = task.courseStatus === "archived";
+  const ownAllocation = alloc?.graderId === user.id;
+
+  // Rotation: ask before the workspace loads and before any analysis runs (PLAN §3) — whoever holds the student,
+  // admins included. Archived courses are read-only, so there is nothing to confirm.
+  // `?view=1` does not skip it for the holder: viewing the work waits for the confirmation too (admins browse freely).
+  if (!archived && rotationUnconfirmed(db, user.id, taskId, studentId) && !(viewOnly && access.via === "admin")) {
+    return (
+      <div className="mx-auto max-w-xl px-5 py-10" data-testid="rotation-interstitial">
+        <h1 className="flex items-center gap-2 text-xl font-semibold">
+          <History className="size-5 text-rotation" aria-hidden /> You graded {student.fullName} before
+        </h1>
+        <p className="mt-2 text-[0.8125rem] text-ink-2">
+          Nothing has been loaded or analysed yet. Graders rotate so every student gets fresh eyes — you can still grade {student.fullName}, or go
+          back and drop them so an admin reassigns them.
+        </p>
+        <ul className="mt-4 grid gap-1">
+          {mine.map((m) => (
+            <li key={m.taskId} className="flex justify-between rounded-[var(--p-radius-1)] border-l-4 border-rotation-bar bg-rotation-row px-3 py-2 text-[0.8125rem]">
+              <span className="font-medium">{m.taskTitle}</span>
+              <span className="font-mono text-xs text-ink-2">
+                {formatPoints(m.points)} pts · {m.gradedAt ? shortDate(m.gradedAt) : "—"}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <form action={confirmRotationAction} className="mt-5 flex gap-2">
+          <input type="hidden" name="taskId" value={taskId} />
+          <input type="hidden" name="studentId" value={studentId} />
+          <Button type="submit">Open anyway</Button>
+          <Button asChild variant="outline">
+            <Link href={`/queue/${taskId}`}>
+              <UserMinus aria-hidden /> Back to queue
+            </Link>
+          </Button>
+        </form>
+      </div>
+    );
+  }
+
+  // Who may complete the sheet: the holder or an admin, on a writable course, unless browsing (?view=1).
+  const canGrade = !viewOnly && !archived && access.via !== "history" && (ownAllocation || user.role === "admin");
+  if (canGrade && ownAllocation) markOpened(db, actorOf(user), taskId, studentId);
+
+  const settings = taskSettingsOf(db, taskId);
+  const state = currentAnalysis(db, taskId, studentId);
+  const run = state.state === "done" ? db.select().from(analysisRuns).where(eq(analysisRuns.id, state.runId)).get() : undefined;
+  const analysis = workspaceAnalysis(db, state, studentId, settings.similarity, run?.finishedAt ?? null);
+  const cached = await cachedSubmission(db, dataDir(), taskId, studentId);
+  let entries: WsEntry[] = [];
+  let filesNote: string | null = cached ? null : "Files are downloaded when the analysis starts.";
+  if (cached) {
+    try {
+      entries = flaggedEntries(await listSubmission(cached), analysis);
+      filesNote = `${cached.files.map((f) => f.name).join(", ")} · ${entries.length} files`;
+    } catch (error) {
+      filesNote = error instanceof Error ? error.message : "The archive could not be read";
+    }
+  }
+
+  // Grading sheet: the grade's own version in view mode, else the task's assigned version.
+  let sheet: ReviewSheet | null = null;
+  let sheetMissing = false;
+  const versionId = current?.rubricVersionId ?? getTaskRubricVersionId(db, taskId);
+  const notGradedYet = !current && !canGrade;
+  if (versionId && !notGradedYet) {
+    const rubric = current?.rubricVersionId
+      ? rubricSchema.parse(db.select().from(rubricVersions).where(eq(rubricVersions.id, versionId)).get()?.content)
+      : getVersionForGrading(db, actorOf(user), versionId);
+    const units = unitsOf(rubric);
+    const auto = state.state === "done" ? autoAnswersFor(state.report, sheetUnits(units)).byKey : {};
+    const evidenceByKey: Record<string, WsEvidence> = {};
+    if (state.state === "done") {
+      const checks = new Map(state.report.checks.map((c) => [c.id, c]));
+      const byNorm = new Map(units.map((u) => [u.keyNorm, u.key]));
+      for (const row of state.report.rubric) {
+        const key = byNorm.get(row.row_key_norm.replace(/\s+/g, " ").trim());
+        const ev = row.check_ids.flatMap((id) => checks.get(id)?.evidence ?? [])[0];
+        if (key && ev) evidenceByKey[key] = { path: ev.path, line: ev.line ?? null, excerpt: ev.excerpt ?? null };
+      }
+    }
+    const identity = identityAnswers(rubric, user.graderCode, student.code);
+    const draft = canGrade && !current ? loadGradeDraft(db, user.id, taskId, studentId) : undefined;
+    const initial: Answers = current ? (current.answers as Answers) : seedAnswers(rubric, auto, { ...((draft?.answers as Answers) ?? {}), ...identity });
+    const graderName = current ? currentGrade(db, taskId, studentId)?.graderName : null;
+    const canActOnSheet = Boolean(current) && !archived && (user.role === "admin" || current?.graderId === user.id);
+    sheet = {
+      rubric,
+      versionId,
+      initialAnswers: initial,
+      initialLayout: (await cookies()).get(LAYOUT_COOKIE)?.value === "full" ? "full" : "panel",
+      autoAnswers: auto,
+      evidenceByKey,
+      lockedKeys: units.filter((u) => u.role === "grader_code" || u.role === "student_code").map((u) => u.key),
+      mode: current || !canGrade ? "view" : "complete",
+      submittedInfo: current ? (
+        <span key="submitted">
+          Submitted by <strong className="font-medium">{graderName}</strong> · {shortDateTime(current.createdAt)}
+          {current.sheetStatus !== "none" && (
+            <span key="sheet">
+              {" · "}
+              <SheetSyncState grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
+            </span>
+          )}
+        </span>
+      ) : undefined,
+      notice: current ? (olderSheetNotice(db, current)?.text ?? null) : null,
+      canResubmit: Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id),
+      toSheet: settings.appendToSheet && Boolean(task.responsesSheetId),
+      nextHref: null,
+      commentSnippets:
+        state.state === "done"
+          ? state.report.checks
+              .filter((c) => c.status === "fail" && c.details?.optional !== true)
+              .map((c) => `${c.title || c.id}${c.summary ? `: ${c.summary}` : ""}`)
+              .slice(0, 20)
+          : [],
+      saveDraft: saveDraftAction.bind(null, taskId, studentId),
+      submit: submitGradeAction.bind(null, taskId, studentId),
+    };
+  } else if (!versionId) {
+    sheetMissing = true;
+  }
+
+  // Prev / next in the viewer's own queue order.
+  let nav = { prev: null as string | null, next: null as string | null, position: "" };
+  if (ownAllocation) {
+    const order = arrangeQueue(loadQueue(db, actorOf(user), taskId));
+    const i = order.findIndex((r) => r.studentId === studentId);
+    const href = (k: number) => (order[k] ? `/review/${taskId}/${order[k].studentId}` : null);
+    nav = { prev: href(i - 1), next: href(i + 1), position: `${i + 1} / ${order.length}` };
+    if (sheet) sheet.nextHref = nav.next;
+  }
+
+  const sub = db.select().from(submissions).where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId))).get();
+  const deadline = task.dueAt ? Math.max(task.dueAt.getTime(), sub?.extensionUntil?.getTime() ?? 0) : null;
+  const lateBy = sub && deadline !== null && sub.timemodified && isEffectivelyLate(sub) ? sub.timemodified.getTime() - deadline : null;
+  const score = loadScores(db, [taskId]).get(scoreKey(taskId, studentId)) ?? null;
+  const autoStart = canGrade && (state.state === "failed" ? state.runId === null : false);
+
+  return (
+    <ReviewClient
+      shell={{
+        base: `/review/${taskId}/${studentId}`,
+        queueHref: `/queue/${taskId}`,
+        title: (
+          <span key="title" className="contents">
+            <h1 key="n" className="text-base font-semibold">{student.fullName}</h1>
+            <span key="c" className="font-mono text-xs text-ink-2">{student.code ?? "no code"}</span>
+            <span key="t" className="text-xs text-ink-3">{task.title}</span>
+          </span>
+        ),
+        chips: (
+          <span key="chips" className="contents">
+            {sub?.timemodified && <StatusChip key="s" status="submitted" label={`Submitted ${shortDateTime(sub.timemodified)}`} />}
+            {lateBy && lateBy > 0 && <StatusChip key="l" status="late" label={`Late ${duration(lateBy)}`} />}
+            {sub?.extensionUntil && <StatusChip key="e" status="extension" label={`Ext. until ${shortDate(sub.extensionUntil)}`} />}
+            {current ? <StatusChip key="g" status="graded" /> : <StatusChip key="g" status="in-progress" />}
+            {access.via === "history" && <span key="h" className="text-xs text-ink-3">your earlier grade · read-only</span>}
+            {viewOnly && access.via !== "history" && <span key="v" className="text-xs text-ink-3">view only</span>}
+            {mine.length > 0 && (
+              <RotationCard
+                key="r"
+                label={`You graded in ${taskListLabel(mine.map((m) => m.taskTitle))}`}
+                heading={`You graded ${student.fullName} before`}
+                mine={rotationEntries(mine, studentId, () => true)}
+                others={rotationEntries(prior.filter((g) => g.graderId !== user.id), studentId, () => false, { private: user.role !== "admin" })}
+              />
+            )}
+          </span>
+        ),
+        nav,
+        entries,
+        filesNote,
+        analysis,
+        runner: canGrade ? (
+          <AnalysisRunner
+            key="runner"
+            autoStart={autoStart}
+            running={state.state === "running"}
+            failed={state.state === "failed" && state.runId !== null ? state.message : analysis.state === "failed" ? analysis.message : undefined}
+            action={analyseAction.bind(null, taskId, studentId)}
+          />
+        ) : analysis.state !== "done" ? (
+          <p key="runner" className="px-4 py-3 text-[0.8125rem] text-ink-3">{state.state === "no_submission" ? "No submission." : "Not analysed (analysis runs when the grader opens the student)."}</p>
+        ) : null,
+      }}
+      sheet={sheet}
+      panelExtra={
+        <div key="panel-extra">
+          {score && (score.rubricScore !== null || score.adjustments.length > 0 || score.override) && (
+            <section key="points" aria-labelledby="points-title" className="border-t border-rule px-4 py-3">
+              <h2 id="points-title" className="mb-2 text-[0.8125rem] font-semibold">
+                Points
+              </h2>
+              <ScoreBreakdown score={scoreView(score)} />
+            </section>
+          )}
+          {notGradedYet && (
+            <p key="ng" className="border-t border-rule px-4 py-3 text-[0.8125rem] text-ink-2" data-testid="not-graded-yet">
+              Not graded yet.
+            </p>
+          )}
+          {sheetMissing && (
+            <EmptyState key="nosheet" icon={ClipboardX} title="No grading sheet assigned">
+              An admin assigns the task&apos;s sheet under Grading sheets (import the Google Form or build one).
+            </EmptyState>
+          )}
+        </div>
+      }
+    />
+  );
+}

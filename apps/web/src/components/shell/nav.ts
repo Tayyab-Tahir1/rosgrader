@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   ListChecks,
   type LucideIcon,
+  ScanSearch,
   ScrollText,
   Shuffle,
   UserRound,
@@ -33,6 +34,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
   users: KeyRound,
   "import-export": ArrowDownUp,
   audit: ScrollText,
+  similarity: ScanSearch,
 };
 
 export const GRADER_NAV: NavItem[] = [
@@ -42,11 +44,14 @@ export const GRADER_NAV: NavItem[] = [
 
 export const ADMIN_NAV: NavItem[] = [
   { key: "overview", label: "Overview", href: "/admin/overview" },
+  // Every admin is always a grader too (PLAN §3 "Allocation").
+  { key: "queue", label: "My queue", href: "/queue" },
   { key: "tasks", label: "Tasks", href: "/admin/tasks" },
   { key: "rubrics", label: "Grading sheets", href: "/admin/rubrics" },
   { key: "allocation", label: "Allocation", href: "/admin/allocation" },
   { key: "graders", label: "Graders", href: "/admin/graders" },
   { key: "students", label: "Students", href: "/admin/students" },
+  { key: "similarity", label: "Similarity", href: "/admin/similarity" },
   { key: "users", label: "Users & invites", href: "/admin/users" },
   { key: "import-export", label: "Import/Export", href: "/admin/import-export" },
   { key: "audit", label: "Audit log", href: "/admin/audit" },

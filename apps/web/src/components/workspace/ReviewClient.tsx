@@ -1,0 +1,58 @@
+"use client";
+
+import { type ReactNode, useState } from "react";
+import type { Answers, Rubric } from "@/lib/rubrics/model";
+import type { AutoAnswers } from "@/lib/rubrics/sheet";
+import { ReviewShell, type ReviewShellProps } from "./ReviewShell";
+import { SheetHost, type SubmitResult } from "./SheetHost";
+import type { WsEvidence } from "./types";
+
+export interface ReviewSheet {
+  rubric: Rubric;
+  versionId: number;
+  initialAnswers: Answers;
+  initialLayout: "panel" | "full";
+  autoAnswers: AutoAnswers;
+  /** unit key → first evidence of its checks (clicking the sheet's evidence opens it). */
+  evidenceByKey: Record<string, WsEvidence>;
+  lockedKeys: string[];
+  mode: "view" | "complete";
+  submittedInfo?: ReactNode;
+  /** The grade was made with an older sheet version than the task's assigned one. */
+  notice?: string | null;
+  canResubmit: boolean;
+  toSheet: boolean;
+  nextHref: string | null;
+  commentSnippets: string[];
+  saveDraft: (answers: Answers) => Promise<{ ok?: boolean; error?: string }>;
+  submit: (answers: Answers, versionId: number, confirmResubmit: boolean) => Promise<SubmitResult>;
+}
+
+/** The review workspace with the grading sheet in the side panel, or full width (the sheet's layout toggle). */
+export function ReviewClient({ shell, sheet, panelExtra }: { shell: Omit<ReviewShellProps, "panel" | "fullSheet" | "focus">; sheet: ReviewSheet | null; panelExtra: ReactNode }) {
+  const [focus, setFocus] = useState<{ path: string; line: number | null; seq: number } | null>(null);
+  if (!sheet) return <ReviewShell {...shell} panel={panelExtra} />;
+  return (
+    <SheetHost
+      {...sheet}
+      onEvidence={(key) => {
+        const e = sheet.evidenceByKey[key];
+        if (e) setFocus((f) => ({ path: e.path, line: e.line, seq: (f?.seq ?? 0) + 1 }));
+      }}
+    >
+      {(node, layout) => (
+        <ReviewShell
+          {...shell}
+          focus={focus}
+          panel={
+            <>
+              {panelExtra}
+              {layout === "panel" && <div className="border-t border-rule">{node}</div>}
+            </>
+          }
+          fullSheet={layout === "full" ? <div className="mx-auto max-w-4xl px-5 py-6">{node}</div> : undefined}
+        />
+      )}
+    </SheetHost>
+  );
+}
