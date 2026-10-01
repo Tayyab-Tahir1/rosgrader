@@ -254,3 +254,42 @@ test("keyboard on an opened grade: a approves and moves on; r opens the return d
   await second.getByTestId("tab-approved").click();
   await expect(second.locator(`[data-testid=review-row][data-student="${demo.students[12].fullName}"]`)).toBeVisible();
 });
+
+test("direct action POSTs by another admin and by a grader are refused, whatever the page showed", async ({ browser }) => {
+  const t2 = demo.tasks.t2.id;
+  gradeForScreens(demo, 15);
+  gradeForScreens(demo, 18);
+  gradeForScreens(demo, 21);
+  const db = e2eDb();
+  const current = (i: number) => db.select().from(grades).where(and(eq(grades.studentId, demo.students[i].id), eq(grades.taskId, t2), eq(grades.isCurrent, true))).get()!;
+  const isAction = (r: { method(): string; headers(): Record<string, string> }) => r.method() === "POST" && Boolean(r.headers()["next-action"]);
+
+  // Admin Second is the reviewer (set earlier): capture the real Approve and Return requests of their page…
+  const reviewer = await signIn(browser, SECOND_ADMIN);
+  await reviewer.goto(`/review/${t2}/${demo.students[15].id}?review=1&tab=to_review&task=${t2}`);
+  const approveSent = reviewer.waitForRequest(isAction);
+  await reviewer.getByTestId("approve-button").click();
+  const approve = await approveSent;
+  await expect.poll(() => current(15).reviewStatus).toBe("approved");
+  await reviewer.goto(`/review/${t2}/${demo.students[18].id}?review=1&tab=to_review&task=${t2}`);
+  await reviewer.getByTestId("return-button").click();
+  await reviewer.getByLabel("Note for the grader").fill("Looks off — please re-check.");
+  const returnSent = reviewer.waitForRequest(isAction);
+  await reviewer.getByTestId("confirm-return").click();
+  const ret = await returnSent;
+  await expect.poll(() => current(18).reviewStatus).toBe("returned");
+
+  // …and replay them, aimed at a third grade, as the first admin (no longer the reviewer) and as a grader
+  const target = current(21).id;
+  for (const email of ["admin.bootstrap@example.test", "grader.alpha@example.test"]) {
+    const page = await signIn(browser, email);
+    for (const [req, body] of [[approve, [target]], [ret, [target, "sneaky note"]]] as const) {
+      const res = await page.request.post(req.url(), {
+        headers: { "next-action": req.headers()["next-action"], "content-type": req.headers()["content-type"], accept: "text/x-component" },
+        data: JSON.stringify(body),
+      });
+      expect(await res.text(), `${email} must be refused`).toMatch(/Only Admin Second reviews|Admin role required/);
+    }
+  }
+  expect(current(21)).toMatchObject({ reviewStatus: "submitted", reviewNote: null });
+});

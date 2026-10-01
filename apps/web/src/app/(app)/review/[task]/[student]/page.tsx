@@ -213,31 +213,6 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
               <SheetSyncState live={getSafetyMode(db).mode === "live"} approved={bucket === "approved"} grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
             </span>
           )}
-          {bucket && (
-            <span key="review" className="ml-1.5 inline-flex flex-wrap items-center gap-1.5">
-              <ReviewStatusChip bucket={bucket} published={Boolean(current.publishedAt)} />
-              {editor && <span data-testid="edited-by" className="text-xs text-ink-2">edited by {editor}</span>}
-            </span>
-          )}
-          {reviewMode && reviewer && !iAmReviewer && (
-            <span key="reviewer" data-testid="reviewer-readonly" className="ml-1.5 text-xs text-ink-2">
-              Reviewer: <strong className="font-medium">{reviewer.fullName}</strong> · read-only
-            </span>
-          )}
-          {iAmReviewer && bucket && (
-            <span key="actions" className="ml-1.5">
-              <ReviewActions
-                gradeId={current.id}
-                studentName={student.fullName}
-                approvable={bucket === "to_review" || bucket === "changed"}
-                returnable
-                nextHref={reviewNext}
-                listHref={reviewHref(sp.tab as string | undefined)}
-                approve={approveAction}
-                returnToGrader={returnAction}
-              />
-            </span>
-          )}
         </span>
       ) : undefined,
       banner:
@@ -309,7 +284,30 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {sub?.timemodified && <StatusChip key="s" status="submitted" label={`Submitted ${shortDateTime(sub.timemodified)}`} />}
             {lateBy && lateBy > 0 && <StatusChip key="l" status="late" label={`Late ${duration(lateBy)}`} />}
             {sub?.extensionUntil && <StatusChip key="e" status="extension" label={`Ext. until ${shortDate(sub.extensionUntil)}`} />}
-            {current ? <StatusChip key="g" status="graded" /> : <StatusChip key="g" status="in-progress" />}
+            {current && bucket ? <ReviewStatusChip key="g" bucket={bucket} published={Boolean(current.publishedAt)} /> : <StatusChip key="g" status="in-progress" />}
+            {editor && (
+              <span key="edited" data-testid="edited-by" className="text-xs text-ink-2">
+                edited by {editor}
+              </span>
+            )}
+            {reviewMode && reviewer && !iAmReviewer && (
+              <span key="reviewer" data-testid="reviewer-readonly" className="text-xs text-ink-2">
+                Reviewer: <strong className="font-medium">{reviewer.fullName}</strong> · read-only
+              </span>
+            )}
+            {iAmReviewer && current && bucket && (
+              <ReviewActions
+                key="actions"
+                gradeId={current.id}
+                studentName={student.fullName}
+                approvable={bucket === "to_review" || bucket === "changed"}
+                returnable
+                nextHref={reviewNext}
+                listHref={reviewHref(sp.tab as string | undefined)}
+                approve={approveAction}
+                returnToGrader={returnAction}
+              />
+            )}
             {access.via === "history" && <span key="h" className="text-xs text-ink-3">your earlier grade · read-only</span>}
             {viewOnly && access.via !== "history" && <span key="v" className="text-xs text-ink-3">view only</span>}
             {mine.length > 0 && (
