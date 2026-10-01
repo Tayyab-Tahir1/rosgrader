@@ -122,6 +122,9 @@ export const invites = sqliteTable(
   (t) => [uniqueIndex("invites_token_hash_unique").on(t.tokenHash)],
 );
 
+export const REVIEW_STATUSES = ["submitted", "returned", "approved"] as const;
+export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+
 export const COURSE_STATUSES = ["active", "archived"] as const;
 export type CourseStatus = (typeof COURSE_STATUSES)[number];
 
@@ -134,6 +137,11 @@ export const courses = sqliteTable(
     term: text("term"),
     status: text("status", { enum: COURSE_STATUSES }).notNull().default("active"),
     createdBy: integer("created_by").references(() => users.id),
+    /**
+     * The admin the first admin chose to review this course's grades before publishing. Only a hint: the effective
+     * reviewer is this user while they are an active admin, else the first (most senior) active admin.
+     */
+    reviewerUserId: integer("reviewer_user_id").references((): AnySQLiteColumn => users.id),
     createdAt: timestamp("created_at").notNull(),
     lastSyncedAt: timestamp("last_synced_at"),
   },
@@ -306,6 +314,17 @@ export const grades = sqliteTable(
     isCurrent: integer("is_current", { mode: "boolean" }).notNull().default(true),
     /** The grade this one replaced when it was saved (a resubmission); lets Go live restore exactly that grade. */
     supersededGradeId: integer("superseded_grade_id").references((): AnySQLiteColumn => grades.id),
+    /** Admin review (S9): a grader's Submit sets `submitted`; the reviewer approves it or returns it with a note. */
+    reviewStatus: text("review_status", { enum: REVIEW_STATUSES }).notNull().default("submitted"),
+    reviewedBy: integer("reviewed_by").references(() => users.id),
+    reviewedAt: timestamp("reviewed_at"),
+    /** The return note, or — for an "Edit and approve" — the summary of what the reviewer changed. */
+    reviewNote: text("review_note"),
+    /** The final score and the student-comment hash at the last approval; a later difference = "changed after approval". */
+    approvedFinal: real("approved_final"),
+    approvedCommentHash: text("approved_comment_hash"),
+    /** Set when the reviewer saved this version through "Edit and approve" (the grader stays `graderId`). */
+    editedBy: integer("edited_by").references(() => users.id),
     /** Saved while safe mode was on: never published to Moodle in live mode, never appended to a real sheet. */
     isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
     /** Soft delete (Go live → discard test grades); a discarded grade is also no longer current. */

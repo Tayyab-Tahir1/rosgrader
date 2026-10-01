@@ -28,6 +28,10 @@ const TEMPLATE_LABEL: Record<string, string> = {
   governance_opened: "Admin vote opened",
   governance_decided: "Admin vote decided",
   grading_reminder: "Grading reminder",
+  reviewer_assigned: "Reviewer assigned",
+  review_returned: "Grade returned",
+  review_edited: "Grade edited by reviewer",
+  review_digest: "Review digest",
 };
 
 function SuppressedMessage({ message }: { message: { subject: string; text: string } | null }) {

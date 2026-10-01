@@ -33,6 +33,32 @@ export const TEMPLATES = {
     remaining: z.number().int().min(1),
     link: z.string().url(),
   }),
+  reviewer_assigned: z.object({
+    courseName: z.string(),
+    assignedByName: z.string(),
+    link: z.string().url(),
+  }),
+  /** Student code only: mail never carries a student's name. */
+  review_returned: z.object({
+    studentCode: z.string(),
+    taskTitle: z.string(),
+    reviewerName: z.string(),
+    note: z.string(),
+    link: z.string().url(),
+  }),
+  review_edited: z.object({
+    studentCode: z.string(),
+    taskTitle: z.string(),
+    reviewerName: z.string(),
+    /** One line per changed row ("Wheel layout — Wheels are coaxial: No → Yes"), at most 20. */
+    changes: z.array(z.string()).max(20),
+    link: z.string().url(),
+  }),
+  review_digest: z.object({
+    courseName: z.string(),
+    count: z.number().int().min(1),
+    link: z.string().url(),
+  }),
 } as const;
 
 export type TemplateName = keyof typeof TEMPLATES;
@@ -136,6 +162,36 @@ const RENDERERS: { [T in TemplateName]: (data: TemplateData<T>) => RenderedMail 
       paragraphs: [`You have ${d.remaining} student${d.remaining === 1 ? "" : "s"} left to grade for ${d.taskTitle} (${d.courseName}).`],
       button: { label: "Open my queue", href: d.link },
       afterButton: ["You can switch these reminders off under Profile → Notifications."],
+    }),
+  reviewer_assigned: (d) =>
+    layout({
+      subject: `You review the grades of ${d.courseName}`,
+      paragraphs: [
+        `${d.assignedByName} made you the reviewing admin of ${d.courseName}.`,
+        "Graders' submitted grades wait for your approval; only approved grades can be published to Moodle, and only you can publish them.",
+      ],
+      button: { label: "Open the review list", href: d.link },
+    }),
+  review_returned: (d) =>
+    layout({
+      subject: `Returned: your grade for student ${d.studentCode}, ${d.taskTitle}`,
+      paragraphs: [`${d.reviewerName} returned your grade for student ${d.studentCode} (${d.taskTitle}) with this note:`, d.note, "Please adjust it and submit it again."],
+      button: { label: "Open my queue", href: d.link },
+    }),
+  review_edited: (d) =>
+    layout({
+      subject: `Your grade for student ${d.studentCode}, ${d.taskTitle} was edited by ${d.reviewerName}`,
+      paragraphs: [
+        `Your grade for student ${d.studentCode} (${d.taskTitle}) was edited by ${d.reviewerName} and approved.`,
+        d.changes.length > 0 ? `What changed:\n${d.changes.map((c) => `• ${c}`).join("\n")}` : "The answers stayed the same; the comments or adjustments changed.",
+      ],
+      button: { label: "Open my queue", href: d.link },
+    }),
+  review_digest: (d) =>
+    layout({
+      subject: `${d.count} grade${d.count === 1 ? "" : "s"} waiting for your review`,
+      paragraphs: [`${d.count} submitted grade${d.count === 1 ? "" : "s"} of ${d.courseName} wait${d.count === 1 ? "s" : ""} for your review.`],
+      button: { label: "Open the review list", href: d.link },
     }),
 };
 

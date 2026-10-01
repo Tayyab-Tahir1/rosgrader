@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { SafetyBanner } from "@/components/safety/SafetyBanner";
 import { GovernanceBanner } from "@/components/governance/GovernanceBanner";
+import { ReviewerBanner } from "@/components/review/ReviewerBanner";
+import { reviewerFallbacks } from "@/lib/review/reviewer";
 import { AppShell } from "@/components/shell/AppShell";
 import { CourseSwitcher, LiveTaskSwitcher } from "@/components/shell/ContextSwitchers";
 import { navFor } from "@/components/shell/nav";
@@ -45,6 +47,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       }
     >
       <GovernanceBanner proposals={proposals} additions={additions} />
+      {user.role === "admin" && <ReviewerBanner fallbacks={reviewerFallbacks(getDb())} />}
       {children}
     </AppShell>
   );

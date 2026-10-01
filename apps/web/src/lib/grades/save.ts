@@ -17,6 +17,7 @@ import { currentAnalysis } from "./analysis";
 import { taskSettingsOf } from "./settings";
 
 type Reader = Pick<Db, "select">;
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export const DRAFT_MAX_BYTES = 256 * 1024;
 
@@ -90,7 +91,17 @@ export interface SaveGradeResult {
  * audit. The optional responses-sheet append runs afterwards (`appendGradeToSheet`).
  */
 export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new Date()): SaveGradeResult {
-  return db.transaction((tx) => {
+  return db.transaction((tx) => saveGradeIn(tx, actor, input, now));
+}
+
+export interface SaveGradeOptions {
+  /** The reviewer saving through "Edit and approve": recorded on the new version (the grader stays the grader). */
+  editedBy?: number;
+}
+
+/** `saveGrade` inside the caller's transaction (the reviewer's "Edit and approve" approves in the same one). */
+export function saveGradeIn(tx: Tx, actor: Actor, input: SaveGradeInput, now = new Date(), opts: SaveGradeOptions = {}): SaveGradeResult {
+  {
     const access = assertStudentAccess(tx, actor, input.taskId, input.studentId);
     if (access.via === "history") throw new AccessDeniedError("This student is no longer allocated to you — the earlier grade is read-only");
     assertTaskWritable(tx, input.taskId);
@@ -174,6 +185,14 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
         points: score.points,
         rubricVersionId: versionId,
         supersededGradeId: existing?.id ?? null,
+        // a new version is always submitted for review; an earlier approval is remembered, so a later difference
+        // shows as "changed after approval"
+        reviewStatus: "submitted",
+        approvedFinal: existing?.approvedFinal ?? null,
+        approvedCommentHash: existing?.approvedFinal !== null && existing?.approvedFinal !== undefined ? existing.approvedCommentHash : null,
+        reviewedBy: existing?.approvedFinal !== null && existing?.approvedFinal !== undefined ? existing.reviewedBy : null,
+        reviewedAt: existing?.approvedFinal !== null && existing?.approvedFinal !== undefined ? existing.reviewedAt : null,
+        editedBy: opts.editedBy ?? null,
         sheetStatus: appendPending ? "pending" : "none",
         // saved while safe mode is on = a test grade: never published, never appended to a real sheet
         isTest: getSafetyMode(tx).mode === "safe",
@@ -196,7 +215,7 @@ export function saveGrade(db: Db, actor: Actor, input: SaveGradeInput, now = new
       now,
     );
     return { grade, points: score.points, counts, resubmitted: Boolean(existing), appendPending };
-  });
+  }
 }
 
 /** Server-side autosave of an unfinished sheet (per grader × student); answers are stored as given. */
