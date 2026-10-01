@@ -98,3 +98,16 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **Review (Opus)**: 0 CRITICAL; HIGH duplicate-option score inflation, sheets on archived tasks — fixed; imported
   score now equals S2 `scoreFromWeights` (blank = 0, unrounded option points).
 - **Next**: S4 (running, slices 1–4 pushed) merges main and builds slice 5 (review + grading sheet + grade save).
+
+## 2026-10-01 — S4 Full UI — ACCEPTED, merged (PR #6)
+- **Evidence (supervisor, fresh checkout `ab05c1c`)**: lint ✓ · typecheck ✓ · 70 files / **662 tests** ✓ · build ✓ ·
+  **64 e2e** ✓ (106 opt-in screenshot specs skipped). Migrations 0000→0007.
+- **Built**: grader queue (rotation highlight + hover card, drops, course switcher), Distribute/Distribute new/drops
+  pool/rebalance with rotating +1, admin overview/graders/students timeline/tasks & courses/import-export/similarity/
+  audit, point adjustments + overrides + late penalty, review workspace on S8's GradingSheet with analysis-on-open,
+  grade save transaction (server validateAnswers, assigned version, markVersionGraded, audit), responses-sheet append
+  with reconcile-before-retry, similarity side-by-side.
+- **Review (Opus)**: APPROVE — 0 CRITICAL/HIGH; MEDIUM duplicate sheet rows on ambiguous retry — fixed; LOW
+  similarity payload, rotation gate on viewing, older-version notice — fixed.
+- **Note**: S4 ran out of session mid-slice-5; finished via `docs/briefs/S4b-grading.md` on the same branch.
+- **Next**: S5 (AI BYOK + chatgpt-plan slot, Moodle publish, Gmail mailer/emailed invites); then live Uni-ID test and S7.
