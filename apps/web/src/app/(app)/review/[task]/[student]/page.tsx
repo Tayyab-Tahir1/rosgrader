@@ -23,6 +23,7 @@ import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
 import { dataDir, getDb } from "@/lib/db/db";
 import { allocations, analysisRuns, grades, rubricVersions, students, submissions } from "@/lib/db/schema";
+import { getSafetyMode } from "@/lib/safety/mode";
 import { modelSupportsVision } from "@/lib/ai/providers";
 import { activeKeyInfo } from "@/lib/ai/vault";
 import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
@@ -192,7 +193,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           {current.sheetStatus !== "none" && (
             <span key="sheet">
               {" · "}
-              <SheetSyncState grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
+              <SheetSyncState live={getSafetyMode(db).mode === "live"} grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
             </span>
           )}
         </span>

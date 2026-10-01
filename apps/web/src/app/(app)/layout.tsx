@@ -8,15 +8,15 @@ import { SignOutItem } from "@/components/shell/SignOutItem";
 import { openProposalsForBanner, recentAdminAdditions } from "@/lib/auth/governance";
 import { actorOf, homeFor, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
-import { ensureMailWorker } from "@/lib/mail/worker";
 import { getSafetyMode } from "@/lib/safety/mode";
+import { ensureBackgroundWork } from "./_lib/background";
 import { switchCourseAction } from "./_lib/actions";
 import { courseLabel, courseTasks, currentCourse, listCourses } from "./_lib/context";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const user = await requireUser();
   // the in-process mail sender starts with the first signed-in page view after a restart
-  ensureMailWorker();
+  ensureBackgroundWork();
   const proposals = openProposalsForBanner(getDb(), actorOf(user));
   const additions = recentAdminAdditions(getDb(), actorOf(user));
   const safety = getSafetyMode(getDb());

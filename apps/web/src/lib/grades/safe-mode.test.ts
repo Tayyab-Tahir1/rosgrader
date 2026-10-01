@@ -11,7 +11,8 @@ import { MODE_KEY } from "@/lib/safety/mode";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { updateTaskSettings } from "./settings";
 import { saveGrade } from "./save";
-import { appendGradeToSheet, sheetRetryable, type SheetsPort } from "./sheet-append";
+import { SafeModeBlocked } from "@/lib/safety/guard";
+import { appendGradeToSheet, sheetRetryable, type SheetsPort, sweepSkippedSheetRows } from "./sheet-append";
 import { assignFixtureRubric } from "./testing/rubric";
 
 const SHEET = "1SyntheticResponsesSheet0123456789";
@@ -110,5 +111,73 @@ describe("safe mode: grades and the responses sheet", () => {
     expect(real.grade.isTest).toBe(false);
     expect(await appendGradeToSheet(db, real.grade.id, sheet.port)).toMatchObject({ status: "appended" });
     expect(sheet.rows).toHaveLength(1);
+  });
+});
+
+describe("fix round 1 — item 6: a real grade is never stuck at skipped_safe_mode", () => {
+  const setMode = (db: Db, mode: "safe" | "live") =>
+    db.insert(appSettings).values({ key: MODE_KEY, value: mode, updatedAt: new Date() }).onConflictDoUpdate({ target: appSettings.key, set: { value: mode } }).run();
+
+  it("a non-test grade skipped while the app was briefly safe is retryable and sent once live — by hand and by the sweeper", async () => {
+    const db = memoryDb(); // live
+    const w = world(db);
+    const real = w.save();
+    expect(real.grade.isTest).toBe(false);
+    setMode(db, "safe"); // an admin flips to safe between the save and the append
+    const sheet = fakeSheet();
+    expect(await appendGradeToSheet(db, real.grade.id, sheet.port)).toMatchObject({ status: "skipped" });
+    let g = db.select().from(grades).where(eq(grades.id, real.grade.id)).get()!;
+    expect(g.sheetStatus).toBe("skipped_safe_mode");
+    expect(sheetRetryable(g, new Date(), false)).toBe(false); // still safe: nothing to do
+    setMode(db, "live");
+    expect(sheetRetryable(g, new Date(), true)).toBe("retry");
+
+    // the automatic path
+    expect(await sweepSkippedSheetRows(db, sheet.port)).toEqual({ retried: 1, appended: 1 });
+    g = db.select().from(grades).where(eq(grades.id, real.grade.id)).get()!;
+    expect(g).toMatchObject({ sheetStatus: "appended", sheetRow: 2 });
+    expect(sheet.rows).toHaveLength(1);
+    // idempotent
+    expect(await sweepSkippedSheetRows(db, sheet.port)).toEqual({ retried: 0, appended: 0 });
+  });
+
+  it("a test grade stays skipped, whatever the mode", async () => {
+    const db = memoryDb({ safe: true });
+    const test = world(db).save();
+    const sheet = fakeSheet();
+    await appendGradeToSheet(db, test.grade.id, sheet.port);
+    setMode(db, "live");
+    const g = db.select().from(grades).where(eq(grades.id, test.grade.id)).get()!;
+    expect(sheetRetryable(g, new Date(), true)).toBe(false);
+    expect(await sweepSkippedSheetRows(db, sheet.port)).toEqual({ retried: 0, appended: 0 });
+    expect(sheet.calls.append).toBe(0);
+  });
+
+  it("the sweeper does nothing while the app is in safe mode", async () => {
+    const db = memoryDb();
+    const real = world(db).save();
+    setMode(db, "safe");
+    const sheet = fakeSheet();
+    await appendGradeToSheet(db, real.grade.id, sheet.port);
+    expect(await sweepSkippedSheetRows(db, sheet.port)).toEqual({ retried: 0, appended: 0 });
+  });
+
+  it("SafeModeBlocked from the sheets client — before or at the send — is 'skipped_safe_mode', never 'unknown'", async () => {
+    for (const where of ["header", "append"] as const) {
+      const db = memoryDb();
+      const real = world(db).save();
+      const sheet = fakeSheet();
+      const blocked = new SafeModeBlocked("sheet_write", SHEET, "Safe mode is on");
+      const port: SheetsPort = {
+        ...sheet.port,
+        header: where === "header" ? async () => { throw blocked; } : sheet.port.header,
+        append: where === "append" ? async () => { throw blocked; } : sheet.port.append,
+      };
+      expect(await appendGradeToSheet(db, real.grade.id, port)).toMatchObject({ status: "skipped" });
+      const g = db.select().from(grades).where(eq(grades.id, real.grade.id)).get()!;
+      expect(g.sheetStatus, where).toBe("skipped_safe_mode");
+      expect(g.sheetAttempts).toBe(0);
+      expect(sheet.rows).toHaveLength(0);
+    }
   });
 });

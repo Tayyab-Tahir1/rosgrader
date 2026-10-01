@@ -13,6 +13,7 @@ import { dataDir, getDb } from "@/lib/db/db";
 import { grades } from "@/lib/db/schema";
 import { ensureAnalysis } from "@/lib/grades/analysis";
 import { saveGrade, saveGradeDraft } from "@/lib/grades/save";
+import { getSafetyMode } from "@/lib/safety/mode";
 import { appendGradeToSheet, sheetRetryable } from "@/lib/grades/sheet-append";
 import { gatherReviewMaterial } from "@/lib/ai/gather";
 import { requestSuggestions } from "@/lib/ai/suggest";
@@ -111,7 +112,7 @@ export async function retrySheetAction(taskId: number, studentId: number, gradeI
   } catch (error) {
     return refusal(error);
   }
-  if (!sheetRetryable(g)) return { error: g.isCurrent ? "The row is already in the sheet or being sent" : "A newer grade replaced this one" };
+  if (!sheetRetryable(g, new Date(), getSafetyMode(db).mode === "live")) return { error: g.isCurrent ? "The row is already in the sheet or being sent" : "A newer grade replaced this one" };
   const outcome = await appendGradeToSheet(db, g.id, responsesSheet);
   revalidatePath(`/review/${taskId}/${studentId}`);
   if (outcome.status === "appended") return { ok: true };
