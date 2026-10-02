@@ -140,9 +140,10 @@ gmail-noreply, moodle-publish, uniid-live-test) → `services/checker/README.md`
    don't expose ports beyond 127.0.0.1, Funnel only on 8443 → 7810, no secrets in logs, the CLI is safe with
    spaces in paths, the lock file). Fix what it finds.
 
-## Approved by the user
-The user asked to do S7 now. Still announce each step from the "Ask the supervisor first" list before doing it; the
-user can stop any of them.
+## Approved by the user (2026-10-02)
+Only **(a) `sudo apt install python3.12-venv`** (the user runs it) is approved so far. Items (b)–(f) and the AppArmor
+profile are **not yet approved**: ask the supervisor and wait before each one. Do all the repo work and the newpc
+file layout that needs none of them first (CLI, units, release tooling, tests, runbooks, install script).
 
 ## Definition of Done (paste in the PR and the reply)
 - Repo:
