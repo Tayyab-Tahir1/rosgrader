@@ -6,6 +6,7 @@ Where bwrap or ROS 2 Jazzy is missing, or unprivileged user namespaces are block
 
 from __future__ import annotations
 
+import logging
 import os
 import resource
 import shlex
@@ -15,17 +16,41 @@ import subprocess
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Callable
 
 from .models import BuildResult
 
+log = logging.getLogger(__name__)
+
 GIB = 1024 ** 3
+DEFAULT_NPROC = 64
+NPROC_ENV = "CHECKER_SANDBOX_NPROC"
+MAX_NPROC = 65536
 OUTPUT_CAP = 1024 * 1024  # bytes of build output kept (the tail); the rest is discarded while streaming
 RO_BINDS = ("/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
             "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/localtime", "/etc/ssl", "/etc/ros")
 USR_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
+
+
+def nproc_from_env() -> int:
+    """RLIMIT_NPROC for the build. It counts every task of the uid, so a host that runs other things as the same user
+    (newpc: a desktop session, ~600 tasks) needs a higher value than the default; the scope's TasksMax is the real cap."""
+    raw = os.environ.get(NPROC_ENV)
+    if raw is None:
+        return DEFAULT_NPROC
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        value = 0
+    if value <= 0:
+        log.warning("%s must be a positive integer, got %r; using %d", NPROC_ENV, raw, DEFAULT_NPROC)
+        return DEFAULT_NPROC
+    if value > MAX_NPROC:
+        log.warning("%s=%d is above the maximum; using %d", NPROC_ENV, value, MAX_NPROC)
+        return MAX_NPROC
+    return value
 
 
 @dataclass(frozen=True)
@@ -35,7 +60,7 @@ class SandboxConfig:
     timeout_s: float = 120.0
     cpu_s: int = 300
     address_space: int = 4 * GIB
-    nproc: int = 64
+    nproc: int = field(default_factory=nproc_from_env)
     file_size: int = 512 * 1024 * 1024
     tmpfs_bytes: int = 1024 * 1024 * 1024
     log_lines: int = 200
@@ -92,7 +117,7 @@ def build_command(cfg: SandboxConfig, package_dir: Path, package_name: str, cgro
         "source {setup} && colcon build --event-handlers console_direct+ 2>&1"
     ).format(pkg=shlex.quote(package_name), setup=shlex.quote(str(cfg.ros_setup)))
     return (scope_prefix(cfg) if cgroup else []) + [
-        str(cfg.bwrap), "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
+        str(cfg.bwrap), "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
         *_root_binds(),
         "--ro-bind", str(cfg.ros_dir), str(cfg.ros_dir),
         "--ro-bind", str(package_dir), "/submission",
@@ -110,7 +135,10 @@ def rlimits(cfg: SandboxConfig) -> Callable[[], None]:
     def apply() -> None:
         resource.setrlimit(resource.RLIMIT_CPU, (cfg.cpu_s, cfg.cpu_s))
         resource.setrlimit(resource.RLIMIT_AS, (cfg.address_space, cfg.address_space))
-        resource.setrlimit(resource.RLIMIT_NPROC, (cfg.nproc, cfg.nproc))
+        # A soft limit above the hard one makes setrlimit fail in the child, which would abort the whole build.
+        hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+        nproc = cfg.nproc if hard == resource.RLIM_INFINITY else min(cfg.nproc, hard)
+        resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
         resource.setrlimit(resource.RLIMIT_FSIZE, (cfg.file_size, cfg.file_size))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
@@ -197,6 +225,8 @@ def run_build(package_dir: Path | None, package_name: str | None, cfg: SandboxCo
             result = run(build_command(cfg, package_dir, package_name, False), cfg.timeout_s, rlimits(cfg))
     except OSError as exc:
         return BuildResult(status="skipped", reason=f"could not start sandbox: {exc}")
+    except subprocess.SubprocessError as exc:  # e.g. an rlimit could not be applied in the child (preexec_fn)
+        return BuildResult(status="error", reason=f"sandbox setup failed: {exc}")
     out = interpret(result, time.monotonic() - start, cfg)
     out.details = {"cgroup": cgroup, **({"cgroup_note": note} if note else {})}
     return out

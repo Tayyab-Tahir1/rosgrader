@@ -1,0 +1,28 @@
+[Unit]
+Description=ROSGrader web (Next.js on 127.0.0.1:7810)
+After=network-online.target rosgrader-checker.service
+PartOf=rosgrader.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/rosgrader/current/apps/web
+EnvironmentFile=%h/.config/rosgrader/env
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# Loopback only: the app is reached through Tailscale Funnel (:8443 -> 7810), never directly.
+ExecStart=/usr/bin/env node node_modules/next/dist/bin/next start -p 7810 -H 127.0.0.1
+Restart=on-failure
+RestartSec=5
+UMask=0077
+LimitCORE=0
+MemoryMax=2G
+TasksMax=512
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=rosgrader.target

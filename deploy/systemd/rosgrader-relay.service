@@ -1,0 +1,29 @@
+[Unit]
+Description=ROSGrader Uni-ID relay (headless Chrome, 127.0.0.1:7790)
+After=network-online.target
+PartOf=rosgrader.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/rosgrader/current/services/relay
+EnvironmentFile=%h/.config/rosgrader/env
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=RELAY_PORT=7790
+# System Google Chrome, headless (RELAY_BROWSER_CHANNEL defaults to "chrome"). Never run `playwright install` here.
+ExecStart=/usr/bin/env node node_modules/.bin/tsx src/main.ts
+# Only the web app needs these; the env file is shared. (Defence in depth: same-uid code can still read the file.)
+UnsetEnvironment=ROSGRADER_SECRET_KEY ROSGRADER_BOOTSTRAP_ADMIN_EMAIL SMTP_USER SMTP_APP_PASSWORD GOOGLE_SA_JSON
+Restart=on-failure
+RestartSec=5
+UMask=0077
+LimitCORE=0
+# Chrome keeps its throwaway profiles in /tmp.
+PrivateTmp=yes
+MemoryMax=1500M
+TasksMax=512
+
+[Install]
+WantedBy=rosgrader.target

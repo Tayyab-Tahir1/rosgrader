@@ -1,0 +1,6 @@
+[Unit]
+Description=ROSGrader (web, Uni-ID relay, checker)
+Wants=rosgrader-checker.service rosgrader-relay.service rosgrader-web.service
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Record that the ROSGrader backup failed (shown by `rosgrader status`)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'date +%%Y-%%m-%%dT%%H:%%M:%%S%%z > %h/Projects/rosgrader/shared/backup-failed'

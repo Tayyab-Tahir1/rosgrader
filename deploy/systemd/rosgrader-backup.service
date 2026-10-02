@@ -1,0 +1,7 @@
+[Unit]
+Description=ROSGrader database backup
+OnFailure=rosgrader-backup-failed.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/rosgrader backup --daily
