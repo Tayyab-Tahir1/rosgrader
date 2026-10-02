@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -210,6 +210,43 @@ describe("migrations", () => {
       expect(() => sqlite.prepare("update users set ms_oid = 'oid-1' where id = 2").run()).toThrow(/UNIQUE/);
       const columns = (sqlite.prepare("pragma table_info(sessions)").all() as { name: string }[]).map((c) => c.name);
       expect(columns).toContain("auth_method");
+    });
+  });
+  describe("0018 (S19 codes, history, pending graders) on an existing 0017 database", () => {
+    function at17() {
+      const sqlite = new Database(":memory:");
+      sqlite.pragma("foreign_keys = ON");
+      migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(17) });
+      sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1000)").run();
+      sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at) values (1, 'C', 'active', 1)").run();
+      sqlite.prepare("insert into tasks (course_id, slug, title, sort_order, created_at) values (1, 'task-1', 'Task 1', 0, 1)").run();
+      sqlite.prepare("insert into students (full_name, created_at) values ('S1', 1)").run();
+      sqlite.prepare("insert into grading_marks (task_id, student_id, done, comments, source, updated_at) values (1, 1, 1, 'ok', 'excel', 5)").run();
+      sqlite.prepare("insert into invites (token_hash, role, created_by, created_at, expires_at) values ('h', 'grader', 1, 1, 2)").run();
+      return sqlite;
+    }
+
+    it("is additive: existing marks and invites keep their data, the new columns start empty", () => {
+      const sqlite = at17();
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      expect(sqlite.prepare("select done, comments, hw_submitted, overview_done from grading_marks").get()).toEqual({ done: 1, comments: "ok", hw_submitted: null, overview_done: null });
+      expect(sqlite.prepare("select token_hash, pending_grader_id from invites").get()).toEqual({ token_hash: "h", pending_grader_id: null });
+    });
+
+    it("keeps one pending grader per name per course, one pending row per task and student, one external grade per source", () => {
+      const sqlite = at17();
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      const pg = sqlite.prepare("insert into pending_graders (course_id, excel_name, name_key, created_at) values (1, ?, ?, 1)");
+      pg.run("Dimitris", "dimitris");
+      expect(() => pg.run("DIMITRIS", "dimitris")).toThrow(/UNIQUE/);
+      const pa = sqlite.prepare("insert into pending_allocations (task_id, student_id, pending_grader_id) values (1, 1, ?)");
+      pa.run(1);
+      expect(() => pa.run(1)).toThrow(/UNIQUE/);
+      expect(() => sqlite.prepare("insert into invites (token_hash, role, created_by, created_at, expires_at, pending_grader_id) values ('h2', 'grader', 1, 1, 2, 99)").run()).toThrow(/FOREIGN KEY/);
+      const eg = sqlite.prepare("insert into external_grades (task_id, student_id, source, grade, imported_at) values (1, 1, ?, 7.5, 1)");
+      eg.run("moodle");
+      eg.run("excel");
+      expect(() => eg.run("moodle")).toThrow(/UNIQUE/);
     });
   });
 });
