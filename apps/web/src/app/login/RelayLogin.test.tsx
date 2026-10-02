@@ -46,7 +46,7 @@ async function signIn(email = "grader@example.test") {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   await user.type(screen.getByLabelText("Uni-ID email"), email);
   await user.type(screen.getByLabelText("Password"), PASSWORD);
-  await user.click(screen.getByRole("button", { name: /Sign in with Uni-ID/ }));
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
 }
 
 describe("RelayLogin", () => {
@@ -201,6 +201,21 @@ describe("RelayLogin", () => {
       expect(submit.mock.contexts[0]).toBe(form);
     });
 
+    it("submits at most once: Continue stops the countdown, and a second click is ignored", async () => {
+      const submit = vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => undefined);
+      mockServer([{ state: "handoff", loginHint: "a@example.test" }]);
+      render(<RelayLogin microsoft />);
+      await signIn("a@example.test");
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      const form = (await screen.findByRole("button", { name: /Continue/ })).closest("form")!;
+      // fireEvent answers false when the submission was cancelled (preventDefault).
+      expect(fireEvent.submit(form)).toBe(true);
+      expect(fireEvent.submit(form)).toBe(false);
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("handoff-countdown")).toBeNull();
+    });
+
     it("stops polling the relay once handed off", async () => {
       vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => undefined);
       const calls = mockServer([{ state: "handoff", loginHint: "a@example.test" }]);
@@ -246,7 +261,7 @@ describe("before hydration (fix round 1, item 1)", () => {
   it("server HTML posts the form to /login/nojs (never a GET) and keeps the submit button disabled", async () => {
     const { renderToString } = await import("react-dom/server");
     const html = renderToString(<RelayLogin />);
-    const form = new DOMParser().parseFromString(html, "text/html").querySelector('form[aria-label="Sign in with Uni-ID"]')!;
+    const form = new DOMParser().parseFromString(html, "text/html").querySelector('form[aria-label="Sign in with your TalTech account"]')!;
     expect(form.getAttribute("method")).toBe("post");
     expect(form.getAttribute("action")).toBe("/login/nojs");
     expect(form.querySelector('button[type="submit"]')!.hasAttribute("disabled")).toBe(true);

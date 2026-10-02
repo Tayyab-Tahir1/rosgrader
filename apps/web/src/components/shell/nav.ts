@@ -4,6 +4,7 @@ import {
   ClipboardList,
   GraduationCap,
   KeyRound,
+  Link2,
   Mail,
   LayoutGrid,
   ListChecks,
@@ -40,6 +41,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
   "import-export": ArrowDownUp,
   audit: ScrollText,
   outbox: Mail,
+  moodle: Link2,
   settings: Settings,
   similarity: ScanSearch,
   review: ShieldCheck,
@@ -65,6 +67,7 @@ export const ADMIN_NAV: NavItem[] = [
   { key: "import-export", label: "Import/Export", href: "/admin/import-export" },
   { key: "outbox", label: "Outbox", href: "/admin/outbox" },
   { key: "audit", label: "Audit log", href: "/admin/audit" },
+  { key: "moodle", label: "Moodle connection", href: "/admin/moodle" },
   { key: "settings", label: "Settings", href: "/admin/settings" },
 ];
 

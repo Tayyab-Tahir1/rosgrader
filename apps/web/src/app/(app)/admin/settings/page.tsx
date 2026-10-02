@@ -17,6 +17,7 @@ import { getAiDefaults } from "@/lib/ai/vault";
 import { activeAdmins, seniorAdminId } from "@/lib/auth/admin-rules";
 import { effectiveReviewer } from "@/lib/review/reviewer";
 import { signInOptions } from "@/lib/auth/signin-options";
+import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { courseLabel, listCourses } from "../../_lib/context";
 import { goLiveAction, goSafeAction, setAiDefaultsAction, setReviewerAction, setSignInOptionAction } from "./actions";
 
@@ -60,6 +61,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
   const { switched, ai, aierror, reviewer, reviewerror, signin: signinSaved } = await searchParams;
   const db = getDb();
   const signin = signInOptions(db);
+  const manualLogin = manualLoginEnabled(db);
   const admins = activeAdmins(db);
   const firstAdminId = seniorAdminId(db);
   const courseRows = listCourses().map((c) => ({ course: c, effective: effectiveReviewer(db, c.id) }));
@@ -90,8 +92,19 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
               on={signin.password}
               locked={!signin.microsoft}
               label="Password sign-in"
-              help="Uni-ID email + password on the sign-in page, relayed to Microsoft; when Microsoft needs a step only the user's browser can do, it hands over to Microsoft. Off: only the Microsoft button shows."
+              help="Uni-ID email + password on the sign-in page, relayed to Microsoft; when Microsoft needs a step only the user's browser can do, it hands over to Microsoft. Off: the password form is hidden and password attempts are refused. Manual token sign-in is a separate switch (below)."
             />
+            <p className="border-b border-rule pb-3" data-testid="signin-manual">
+              Manual token sign-in is <strong data-testid="signin-manual-status">{manualLogin ? "on" : "off"}</strong>
+              <span className="text-ink-2">
+                {" "}
+                — the escape hatch with a pasted Moodle token link, switched in{" "}
+                <Link href="/admin/users" className="font-medium text-accent hover:underline">
+                  Admin → Users → Sign-in options
+                </Link>
+                {manualLogin ? ". While it is on, turning password sign-in off does not make sign-in Microsoft-only." : "."}
+              </span>
+            </p>
             <SignInSwitch
               option="guided"
               on={signin.guided}

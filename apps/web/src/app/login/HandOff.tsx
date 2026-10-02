@@ -12,22 +12,35 @@ export const HANDOFF_SECONDS = 2;
  */
 export function HandOff({ loginHint, invite, next }: { loginHint: string; invite?: string; next?: string }) {
   const form = useRef<HTMLFormElement>(null);
+  const sent = useRef(false);
   const [left, setLeft] = useState(HANDOFF_SECONDS);
+  const [submitted, setSubmitted] = useState(false);
+
+  // At most one submission, by the timer or by "Continue": whichever comes first stops the countdown.
+  function onSubmit(event: React.FormEvent<HTMLFormElement>) {
+    if (sent.current) {
+      event.preventDefault();
+      return;
+    }
+    sent.current = true;
+    setSubmitted(true);
+  }
 
   useEffect(() => {
+    if (submitted) return;
     if (left <= 0) {
       form.current?.requestSubmit();
       return;
     }
     const timer = setTimeout(() => setLeft((n) => n - 1), 1000);
     return () => clearTimeout(timer);
-  }, [left]);
+  }, [left, submitted]);
 
   return (
     <div className="rounded-[var(--panel-radius)] border border-rule bg-surface p-6" data-testid="handoff">
       <div className="mb-5 flex items-center gap-2 text-[0.8125rem] text-ink-2">
         <ShieldCheck className="size-4 text-accent" aria-hidden />
-        TalTech Uni-ID
+        TalTech account
       </div>
       <div role="status" aria-live="polite" className="grid gap-4">
         <div>
@@ -39,7 +52,7 @@ export function HandOff({ loginHint, invite, next }: { loginHint: string; invite
           <span className="font-mono text-sm break-all">{loginHint}</span>
           <span className="text-xs text-ink-2">Use your passkey, Face ID, Authenticator or set up your security info there. Microsoft then brings you back here, signed in.</span>
         </div>
-        <form ref={form} method="post" action="/login/microsoft" className="grid gap-2">
+        <form ref={form} method="post" action="/login/microsoft" className="grid gap-2" onSubmit={onSubmit}>
           <input type="hidden" name="login_hint" value={loginHint} />
           {invite && <input type="hidden" name="invite" value={invite} />}
           {next && <input type="hidden" name="next" value={next} />}
@@ -47,7 +60,7 @@ export function HandOff({ loginHint, invite, next }: { loginHint: string; invite
             Continue <ArrowRight aria-hidden />
           </Button>
           <p className="text-center text-xs text-ink-3 tabular-nums" aria-live="off">
-            {left > 0 ? (
+            {left > 0 && !submitted ? (
               <>
                 Going on in <span data-testid="handoff-countdown">{left}</span> s
               </>

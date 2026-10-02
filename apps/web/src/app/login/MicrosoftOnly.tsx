@@ -8,7 +8,7 @@ export function MicrosoftOnly({ invite, next, manualHref }: { invite?: string; n
     <div className="rounded-[var(--panel-radius)] border border-rule bg-surface p-6">
       <div className="mb-5 flex items-center gap-2 text-[0.8125rem] text-ink-2">
         <ShieldCheck className="size-4 text-accent" aria-hidden />
-        TalTech Uni-ID
+        TalTech account
       </div>
       <h1 className="text-xl font-semibold tracking-[-0.01em]">Sign in</h1>
       <p className="mt-1 mb-4 text-[0.8125rem] text-ink-2">
