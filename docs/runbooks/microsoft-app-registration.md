@@ -28,13 +28,19 @@ into newpc's settings file, never into chat or the repository.
    ```
    ssh -t newpc 'nano ~/.config/rosgrader/env'
    ```
-   and add these lines:
+   `install.sh` already left three commented lines there (`# MS_TENANT_ID=` …): remove the `# ` in front of each and
+   fill them in (or add the lines if they are missing):
    ```
    MS_TENANT_ID=<Directory (tenant) ID>
    MS_CLIENT_ID=<Application (client) ID>
    MS_CLIENT_SECRET=<the Value you copied>
    ```
-   Save (Ctrl+O, Enter) and exit (Ctrl+X). Tell the supervisor "registered"; don't paste the secret.
+   Save (Ctrl+O, Enter) and exit (Ctrl+X), then restart: `ssh newpc 'systemctl --user restart rosgrader-web'`.
+   Tell the supervisor "registered"; don't paste the secret.
+   - The feature stays **off** until all three are set and valid (tenant and client id must be GUIDs). The server log
+     then says `Sign in with Microsoft is off: …`, naming the key, never its value.
+   - ROSGrader's redirect URI is always `<ROSGRADER_BASE_URL>/login/microsoft/callback`; it must be listed in step 2.2.
+   - `MS_AUTHORITY` is not needed: it defaults to `https://login.microsoftonline.com/<tenant>/v2.0`.
 6. The first time you sign in through ROSGrader, Microsoft may ask you to **accept the permissions** ("View your basic
    profile"). If it says **"Need admin approval"**, TalTech requires IT to approve apps: see section 3, step 2.
 
@@ -47,6 +53,38 @@ into newpc's settings file, never into chat or the repository.
    > https://rosgrader.tail7ead09.ts.net/login/microsoft/callback, or grant admin consent to the one I registered?
    > Client ID: … Thank you, Tayyab Tahir.
 2. While waiting, admins can still sign in with the paste-a-link fallback; graders wait for the app.
+
+## What people see after this
+- **Sign-in page:** Uni-ID email + password first (the relay). Below it, **Sign in with Microsoft instead** opens
+  Microsoft's own page in the user's browser (account picker; passkeys, Face ID and Authenticator all work there).
+- **Hand-off:** if Microsoft asks the relay for something only the user's browser can do (a passkey or "face,
+  fingerprint, PIN or security key", security-info setup, an unknown page), the relay attempt is cancelled at once and
+  the page says *"Microsoft needs you to finish one more step yourself. Taking you to Microsoft…"*; after 2 s (or on
+  **Continue**) Microsoft opens with the typed email pre-filled, and then sends the user back, signed in.
+- **Admin → Settings → Sign-in options:** *Password sign-in* (on by default; off = only the Microsoft button) and the
+  *Guided step* (off by default while Microsoft is configured; on = show unknown Microsoft pages to the user instead of
+  handing off). Without the three `MS_*` values both stay on, as before.
+- **Moodle access is separate** from sign-in: admins connect it in Admin → Moodle connection
+  (`docs/runbooks/moodle-connection.md`). Graders never need it.
+- The gate is unchanged: invite-only, bootstrap admin, deactivation and admin governance. The first Microsoft sign-in
+  binds the account's Entra object id to the ROSGrader user (audited, `auth.ms_bound`); a different Microsoft account
+  for the same email is refused afterwards. ROSGrader keeps no Microsoft access or refresh token, only the identity.
+
+## When sign-in with Microsoft fails
+| Message on the sign-in page | Meaning / what to do |
+| --- | --- |
+| "TalTech needs to approve ROSGrader — admins: see the runbook" | `AADSTS65001` / `AADSTS90094`: users may not consent. Section 3, step 2 (admin consent). |
+| "That Microsoft account isn't a TalTech account" | Wrong tenant (`tid`/issuer), or a personal or guest account (`AADSTS50020`). Guests invited into the TalTech tenant (an `idp` claim or a `#EXT#` UPN) are refused too: their email is chosen outside TalTech. |
+| "That sign-in took too long or was started in another tab" | The 10-minute flow cookie expired or did not match; start again. |
+| "Microsoft's answer couldn't be verified" | ID token signature, audience, nonce or expiry failed. Check the server clock and `MS_CLIENT_ID`. |
+| "Microsoft didn't complete the sign-in" | Token exchange refused: usually an expired or wrong `MS_CLIENT_SECRET` (see below). |
+| "You're signed in, but not invited" | Not an active user, invite or the bootstrap admin. Send an invite (bound to their UPN or email). |
+
+Turning password sign-in off (Admin → Settings → Sign-in options) hides the Uni-ID password form and refuses relay
+attempts. The manual token sign-in stays as the escape hatch; switch it off separately if it is on.
+
+Every outcome is in Admin → Audit log as `login.microsoft` (`result`: success, refused or failed, with the reason);
+hand-offs are `login.handoff`.
 
 ## Renewing the secret
 Secrets expire (24 months). A month before, create a new one in the same place, replace `MS_CLIENT_SECRET` on the

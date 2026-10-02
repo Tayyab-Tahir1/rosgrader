@@ -93,6 +93,17 @@ ensure_env() {
   # RLIMIT_NPROC counts every task of this uid (a desktop session included); the sandbox scope's TasksMax is the cap.
   ensure_key CHECKER_SANDBOX_NPROC 4096
   ensure_key CHECKER_DATA_ROOT "$ROOT/shared/data"
+  # Sign in with Microsoft: the values come from the app registration (docs/runbooks/microsoft-app-registration.md).
+  # Listed commented out, once, so the feature stays off until all three are filled in.
+  if ! grep -Eq '^#? *MS_TENANT_ID=' "$ENV_FILE"; then
+    printf '%s
+' \
+      '# Sign in with Microsoft (docs/runbooks/microsoft-app-registration.md): remove the "# " and fill in all three.' \
+      '# MS_TENANT_ID=' \
+      '# MS_CLIENT_ID=' \
+      '# MS_CLIENT_SECRET=' \
+      >>"$ENV_FILE"
+  fi
   chmod 600 "$ENV_FILE"
   if [ "$created" = 1 ]; then say "created $ENV_FILE (0600) with generated secrets"; else say "kept existing $ENV_FILE (added only missing keys)"; fi
   if ! grep -q '^ROSGRADER_BOOTSTRAP_ADMIN_EMAIL=.' "$ENV_FILE"; then
