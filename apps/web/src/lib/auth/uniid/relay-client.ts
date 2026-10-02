@@ -1,3 +1,5 @@
+import type { GuidedStepView } from "./view";
+
 /** Typed HTTP client for services/relay (loopback, shared-secret header). Uses fetch only. */
 
 export type RelayErrorCode =
@@ -17,6 +19,7 @@ export type RelayStatus =
   | { state: "mfa_number"; number: string }
   | { state: "push_wait" }
   | { state: "totp_required"; retry: boolean }
+  | { state: "guided_step"; step: GuidedStepView }
   | { state: "done"; token: string; privateToken?: string }
   | { state: "done"; consumed: true }
   | { state: "error"; code: RelayErrorCode; message: string };
@@ -31,7 +34,13 @@ export type CreateAttemptResult =
   | { ok: true; attemptId: string }
   | { ok: false; error: "rate_limited" | "busy" | "invalid" | "unavailable"; retryAfterSec?: number };
 
-export type CommandResult = "accepted" | "not_found" | "not_waiting" | "invalid" | "unavailable";
+export type CommandResult = "accepted" | "not_found" | "not_waiting" | "invalid" | "stale" | "rate_limited" | "unavailable";
+
+export interface GuidedActionRequest {
+  step: number;
+  handle: number;
+  value?: string;
+}
 
 type Fetch = typeof fetch;
 
@@ -68,9 +77,13 @@ export class RelayClient {
     return { ok: false, error: "unavailable" };
   }
 
-  /** null when the relay no longer knows the attempt (expired, cancelled, relay restarted). */
-  async get(attemptId: string): Promise<RelayAttemptView | null> {
-    const response = await this.call(`/attempts/${encodeURIComponent(attemptId)}`, { method: "GET" });
+  /**
+   * null when the relay no longer knows the attempt (expired, cancelled, relay restarted). `seenStep`: the guided
+   * step the caller already has, whose screenshot the relay then leaves out.
+   */
+  async get(attemptId: string, seenStep?: number): Promise<RelayAttemptView | null> {
+    const query = seenStep === undefined ? "" : `?step=${seenStep}`;
+    const response = await this.call(`/attempts/${encodeURIComponent(attemptId)}${query}`, { method: "GET" });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`relay status ${response.status}`);
     return (await response.json()) as RelayAttemptView;
@@ -88,6 +101,10 @@ export class RelayClient {
 
   submitTotp(attemptId: string, code: string): Promise<CommandResult> {
     return this.command(`/attempts/${encodeURIComponent(attemptId)}/totp`, { code });
+  }
+
+  guided(attemptId: string, action: GuidedActionRequest): Promise<CommandResult> {
+    return this.command(`/attempts/${encodeURIComponent(attemptId)}/guided`, action);
   }
 
   useCode(attemptId: string): Promise<CommandResult> {

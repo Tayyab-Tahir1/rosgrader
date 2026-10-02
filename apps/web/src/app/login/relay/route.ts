@@ -6,6 +6,7 @@ import { attemptCookieName, attemptCookieOptions, openAttempt, sealAttempt } fro
 import { BodyTooLargeError, readJsonLimited } from "@/lib/auth/uniid/body";
 import { clientKey, startLimiter } from "@/lib/auth/uniid/client-limit";
 import { loginMode } from "@/lib/auth/uniid/config";
+import { auditGuidedStep } from "@/lib/auth/uniid/guided";
 import { finishUniIdLogin } from "@/lib/auth/uniid/finish";
 import { type LoginErrorCode, loginErrorMessage } from "@/lib/auth/uniid/messages";
 import { UniIdRelayProvider } from "@/lib/auth/uniid/relay-provider";
@@ -86,8 +87,14 @@ export async function GET(request: Request) {
   const store = await cookies();
   const pending = openAttempt(store.get(attemptCookieName())?.value);
   if (!pending) return view({ state: "idle" });
-  const { progress, expiresAt } = await UniIdRelayProvider.fromEnv().progress(pending.attemptId);
+  const seen = new URL(request.url).searchParams.get("step");
+  const seenStep = seen !== null && /^\d{1,9}$/.test(seen) ? Number(seen) : undefined;
+  const { progress, expiresAt } = await UniIdRelayProvider.fromEnv().progress(pending.attemptId, seenStep);
   switch (progress.state) {
+    case "guided_step":
+      // The screenshot comes only with a step the browser has not seen: that is also when the step is audited.
+      if (progress.step.screenshot !== null) auditGuidedStep(getDb(), progress.step);
+      return view({ state: "guided_step", step: progress.step, expiresAt });
     case "working":
       return view({ state: "working", expiresAt });
     case "mfa_number":

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-export type LoginState = "credentials" | "working" | "mfa-number" | "push-wait" | "totp";
+export type LoginState = "credentials" | "working" | "mfa-number" | "push-wait" | "totp" | "guided";
 
 /** Optional wiring; without handlers the panel is purely presentational (the mockup renders it that way). */
 export interface LoginPanelHandlers {
@@ -30,6 +30,8 @@ export interface LoginPanelProps extends LoginPanelHandlers {
   ready?: boolean;
   /** The last verification code was wrong. */
   codeRetry?: boolean;
+  /** Content of the "guided" state (a Microsoft page shown to the user). */
+  guided?: ReactNode;
 }
 
 /** Uni-ID relay sign-in, one view per relay state. /login wires the handlers to the relay; the mockup shows every state. */
@@ -51,6 +53,7 @@ export function LoginPanel(props: LoginPanelProps) {
       {state === "mfa-number" && <NumberMatch {...props} number={number} />}
       {state === "push-wait" && <PushWait {...props} />}
       {state === "totp" && <Totp {...props} />}
+      {state === "guided" && props.guided}
       {notice && <div className="mt-4 border-t border-rule pt-4 text-[0.8125rem] text-ink-2">{notice}</div>}
     </div>
   );

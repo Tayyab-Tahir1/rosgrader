@@ -6,7 +6,7 @@ import { attemptCookieName, openAttempt } from "@/lib/auth/uniid/attempt-cookie"
 import { loginMode } from "@/lib/auth/uniid/config";
 import { UniIdRelayProvider } from "@/lib/auth/uniid/relay-provider";
 
-const STATUS = { accepted: 202, invalid: 400, not_found: 410, not_waiting: 409, unavailable: 503 } as const;
+const STATUS = { accepted: 202, invalid: 400, not_found: 410, not_waiting: 409, stale: 409, rate_limited: 429, unavailable: 503 } as const;
 
 /** Shared by /login/relay/totp and /login/relay/use-code: forward a user command to this browser's attempt. */
 export async function forwardCommand(

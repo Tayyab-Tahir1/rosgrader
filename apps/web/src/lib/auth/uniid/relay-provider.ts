@@ -7,7 +7,8 @@ import { storeCapabilities } from "./capabilities";
 import { moodleUrl, relaySecret, relayUrl } from "./config";
 import type { LoginErrorCode } from "./messages";
 import { identityLogins, resolveMoodleIdentity, type ResolvedIdentity } from "./moodle-identity";
-import { type CommandResult, type CreateAttemptResult, RelayClient } from "./relay-client";
+import { type CommandResult, type CreateAttemptResult, type GuidedActionRequest, RelayClient } from "./relay-client";
+import type { GuidedStepView } from "./view";
 
 /** What the login page needs to render next. */
 export type UniIdProgress =
@@ -15,6 +16,7 @@ export type UniIdProgress =
   | { state: "mfa_number"; number: string }
   | { state: "push_wait" }
   | { state: "totp_required"; retry: boolean }
+  | { state: "guided_step"; step: GuidedStepView }
   | { state: "verified"; resolved: ResolvedIdentity }
   | { state: "failed"; code: LoginErrorCode };
 
@@ -51,10 +53,11 @@ export class UniIdRelayProvider implements IdentityProvider {
     return this.client.create(email.trim().toLowerCase(), password);
   }
 
-  async progress(attemptId: string): Promise<ProgressView> {
+  /** `seenStep`: the guided step the browser already has; its screenshot is not sent again. */
+  async progress(attemptId: string, seenStep?: number): Promise<ProgressView> {
     let view;
     try {
-      view = await this.client.get(attemptId);
+      view = await this.client.get(attemptId, seenStep);
     } catch {
       return { progress: { state: "failed", code: "relay_unavailable" } };
     }
@@ -71,6 +74,8 @@ export class UniIdRelayProvider implements IdentityProvider {
         return { progress: { state: "push_wait" }, expiresAt };
       case "totp_required":
         return { progress: { state: "totp_required", retry: status.retry }, expiresAt };
+      case "guided_step":
+        return { progress: { state: "guided_step", step: status.step }, expiresAt };
       case "error":
         return { progress: { state: "failed", code: status.code } };
       case "done": {
@@ -87,6 +92,10 @@ export class UniIdRelayProvider implements IdentityProvider {
 
   submitTotp(attemptId: string, code: string): Promise<CommandResult> {
     return this.client.submitTotp(attemptId, code);
+  }
+
+  guided(attemptId: string, action: GuidedActionRequest): Promise<CommandResult> {
+    return this.client.guided(attemptId, action);
   }
 
   useCode(attemptId: string): Promise<CommandResult> {

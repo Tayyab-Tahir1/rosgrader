@@ -97,6 +97,79 @@ describe("RelayLogin", () => {
     expect(await screen.findByLabelText("Password")).toBeInTheDocument();
   });
 
+  describe("guided step (a Microsoft page the relay does not know)", () => {
+    const SHOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+    const step = (screenshot: string | null) => ({
+      id: 3,
+      title: "Verify •••",
+      headings: ["Confirm it's you", "We sent a code to •••"],
+      actions: [],
+      controls: [
+        { handle: 0, label: "Text •••", kind: "button" as const },
+        { handle: 1, label: "Use a different method", kind: "link" as const },
+        { handle: 2, label: "Code", kind: "tel" as const },
+      ],
+      screenshot,
+    });
+    const guidedViews = (): RelayClientView[] => [
+      { state: "guided_step", step: step(SHOT), expiresAt: new Date(Date.now() + 150_000).toISOString() },
+      { state: "guided_step", step: step(null) },
+      { state: "done", redirect: "/queue" },
+    ];
+
+    async function reachGuided(calls: Call[]) {
+      render(<RelayLogin />);
+      await signIn();
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      await screen.findByTestId("guided-screenshot");
+      return calls;
+    }
+
+    it("shows the screenshot with alt text from the headings, and the controls — no password field", async () => {
+      const calls = mockServer(guidedViews());
+      await reachGuided(calls);
+      const image = screen.getByTestId("guided-screenshot");
+      expect(image).toHaveAttribute("src", `data:image/png;base64,${SHOT}`);
+      expect(image).toHaveAttribute("alt", expect.stringContaining("Confirm it's you"));
+      expect(screen.getByRole("button", { name: "Text •••" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Use a different method" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Code")).toBeInTheDocument();
+      expect(document.querySelector('input[type="password"]')).toBeNull();
+    });
+
+    it("posts a click by step and control number only, and fields send their text", async () => {
+      const calls = mockServer(guidedViews());
+      await reachGuided(calls);
+      fireEvent.click(screen.getByRole("button", { name: "Use a different method" }));
+      await waitFor(() => expect(calls.some((c) => c.url === "/login/relay/guided" && c.body === JSON.stringify({ step: 3, handle: 1 }))).toBe(true));
+      const code = screen.getByLabelText("Code");
+      fireEvent.change(code, { target: { value: "123456" } });
+      fireEvent.submit(code.closest("form")!);
+      await waitFor(() => expect(calls.some((c) => c.url === "/login/relay/guided" && c.body === JSON.stringify({ step: 3, handle: 2, value: "123456" }))).toBe(true));
+    });
+
+    it("asks only for steps it has not seen, keeps the screenshot meanwhile, and follows the redirect when done", async () => {
+      const calls = mockServer(guidedViews());
+      await reachGuided(calls);
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      expect(calls.filter((c) => c.method === "GET").some((c) => c.url === "/login/relay?step=3")).toBe(true);
+      expect(screen.getByTestId("guided-screenshot")).toHaveAttribute("src", `data:image/png;base64,${SHOT}`);
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("/queue"));
+    });
+
+    it("says so when the page changed under the user or the actions come too fast", async () => {
+      const calls = mockServer(guidedViews());
+      await reachGuided(calls);
+      vi.mocked(fetch).mockImplementationOnce(async () => Response.json({ result: "stale" }, { status: 409 }));
+      fireEvent.click(screen.getByRole("button", { name: "Text •••" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/page changed/i);
+      vi.mocked(fetch).mockImplementationOnce(async () => Response.json({ result: "rate_limited" }, { status: 429 }));
+      fireEvent.click(screen.getByRole("button", { name: "Text •••" }));
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/one step a second/i));
+    });
+  });
+
   it("offers the manual fallback link when enabled", () => {
     mockServer([]);
     render(<RelayLogin manualHref="/login/manual" />);

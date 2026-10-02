@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { GuidedStepPanel } from "@/components/auth/GuidedStepPanel";
 import { LoginPanel, type LoginState } from "@/components/auth/LoginPanel";
 import { loginErrorMessage } from "@/lib/auth/uniid/messages";
 import type { RelayClientView } from "@/lib/auth/uniid/view";
@@ -13,7 +14,7 @@ const noopSubscribe = () => () => {};
 function useHydrated(): boolean {
   return useSyncExternalStore(noopSubscribe, () => true, () => false);
 }
-const ACTIVE = new Set<RelayClientView["state"]>(["working", "mfa_number", "push_wait", "totp_required"]);
+const ACTIVE = new Set<RelayClientView["state"]>(["working", "mfa_number", "push_wait", "totp_required", "guided_step"]);
 
 const PANEL_STATE: Record<RelayClientView["state"], LoginState> = {
   idle: "credentials",
@@ -23,6 +24,7 @@ const PANEL_STATE: Record<RelayClientView["state"], LoginState> = {
   mfa_number: "mfa-number",
   push_wait: "push-wait",
   totp_required: "totp",
+  guided_step: "guided",
 };
 
 async function readView(response: Response): Promise<RelayClientView> {
@@ -49,6 +51,8 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState<string | undefined>(undefined);
   const [polls, setPolls] = useState(0);
+  /** The guided step's screenshot: the relay sends it once per step, so it is kept here until the step changes. */
+  const [shot, setShot] = useState<{ step: number; data: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const hydrated = useHydrated();
 
@@ -67,6 +71,8 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
       setView({ state: "idle" });
       return;
     }
+    if (next.state === "guided_step" && next.step.screenshot) setShot({ step: next.step.id, data: next.step.screenshot });
+    if (next.state !== "guided_step") setShot(null);
     setView(next);
     setPolls((n) => n + 1);
   }, []);
@@ -86,12 +92,14 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
   }, [apply]);
 
   const active = ACTIVE.has(view.state);
+  // The step whose screenshot this page already holds: the server then leaves it out of the poll answer.
+  const haveStep = shot?.step;
 
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const response = await fetch("/login/relay", { cache: "no-store" }).catch(() => null);
+      const response = await fetch(haveStep === undefined ? "/login/relay" : `/login/relay?step=${haveStep}`, { cache: "no-store" }).catch(() => null);
       const next = response ? await readView(response) : ({ state: "working" } as RelayClientView);
       if (!cancelled) apply(next);
     }, POLL_MS);
@@ -99,7 +107,7 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [active, polls, apply]);
+  }, [active, polls, apply, haveStep]);
 
   useEffect(() => {
     if (!active) return;
@@ -139,6 +147,18 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
     setPolls((n) => n + 1);
   }
 
+  async function guidedAction(handle: number, value?: string) {
+    if (view.state !== "guided_step") return;
+    setBusy(true);
+    setError(null);
+    const response = await post("/login/relay/guided", { step: view.step.id, handle, ...(value !== undefined ? { value } : {}) });
+    setBusy(false);
+    if (response?.status === 409) setError("The page changed while you were choosing. Look at the new page and choose again.");
+    else if (response?.status === 429) setError("One step a second, please. Try again.");
+    else if (response && response.status !== 202) setError("That could not be done. Try again, or cancel and start over.");
+    setPolls((n) => n + 1);
+  }
+
   async function switchToCode() {
     setBusy(true);
     await post("/login/relay/use-code");
@@ -169,6 +189,11 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
       onSubmitCode={submitCode}
       onCancel={cancel}
       onUseCode={switchToCode}
+      guided={
+        view.state === "guided_step" ? (
+          <GuidedStepPanel step={view.step} screenshot={shot?.step === view.step.id ? shot.data : null} onAction={guidedAction} onCancel={cancel} busy={busy} timeLeft={formatLeft(expiresAt, now)} />
+        ) : undefined
+      }
       notice={
         manualHref && view.state === "idle" ? (
           <>
