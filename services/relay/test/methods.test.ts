@@ -49,7 +49,7 @@ describe("passkey page → other ways to sign in", () => {
     h = await harness();
     const id = start(h.manager, "pk.choice@example.test");
     await waitFor(h.manager, id, isState("choose_method"));
-    expect(h.manager.choose(id, "PhoneAppNotification")).toBe("accepted");
+    expect(h.manager.choose(id, "PhoneAppNotification").result).toBe("accepted");
     expect((await waitFor(h.manager, id, isState("mfa_number"))).status).toEqual({ state: "mfa_number", number: "47" });
     h.fake.approve();
     expect(h.fake.tokens.get(tokenOf(await waitFor(h.manager, id, settled)))?.id).toBe(7014);
@@ -129,7 +129,7 @@ describe("methods", () => {
     h = await harness();
     const id = start(h.manager, "pk.choice@example.test");
     await waitFor(h.manager, id, isState("choose_method"));
-    expect(h.manager.choose(id, "PhoneAppOTP")).toBe("accepted");
+    expect(h.manager.choose(id, "PhoneAppOTP").result).toBe("accepted");
     expect((await waitFor(h.manager, id, isState("totp_required"))).status).toEqual({ state: "totp_required", retry: false, via: "app" });
   });
 
@@ -164,19 +164,19 @@ describe("choose command", () => {
     h = await harness();
     const id = start(h.manager, "pk.choice@example.test");
     await waitFor(h.manager, id, isState("choose_method"));
-    for (const forged of ["FidoKey", "Passkey", '"] , *', 42, undefined, "#0"]) expect(h.manager.choose(id, forged)).toBe("invalid");
+    for (const forged of ["FidoKey", "Passkey", '"] , *', 42, undefined, "#0"]) expect(h.manager.choose(id, forged).result).toBe("invalid");
     expect(h.manager.get(id)?.status.state).toBe("choose_method");
     expect(h.logs.filter((l) => l.includes("attempt.choose_refused")).length).toBe(6);
-    expect(h.manager.choose(id, "PhoneAppOTP")).toBe("accepted");
-    expect(h.manager.choose(id, "PhoneAppOTP")).toBe("not_waiting");
+    expect(h.manager.choose(id, "PhoneAppOTP")).toEqual({ result: "accepted", type: "app_code" });
+    expect(h.manager.choose(id, "PhoneAppOTP").result).toBe("not_waiting");
   });
 
   it("not waiting for a choice → not_waiting; unknown attempt → not_found", async () => {
     h = await harness();
     const id = start(h.manager, "number@example.test");
     await waitFor(h.manager, id, isState("mfa_number"));
-    expect(h.manager.choose(id, "PhoneAppOTP")).toBe("not_waiting");
-    expect(h.manager.choose("nope", "PhoneAppOTP")).toBe("not_found");
+    expect(h.manager.choose(id, "PhoneAppOTP").result).toBe("not_waiting");
+    expect(h.manager.choose("nope", "PhoneAppOTP").result).toBe("not_found");
   });
 
   it("an unanswered chooser ends as mfa_timeout after the wait limit", async () => {

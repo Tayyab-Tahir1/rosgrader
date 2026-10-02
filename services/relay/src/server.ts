@@ -53,7 +53,7 @@ const COMMAND_STATUS: Record<CommandResult, number> = { accepted: 202, not_found
  *   GET    /attempts/:id[?step=N] → 200 AttemptView (a guided step N the reader already has comes without its screenshot)
  *   POST   /attempts/:id/totp     {code} → 202
  *   POST   /attempts/:id/use-code → 202 (switch from push/number match to a code)
- *   POST   /attempts/:id/choose   {id} → 202 (one of the options of the current choose_method state)
+ *   POST   /attempts/:id/choose   {id} → 202 {result, type} (one of the options of the current choose_method state)
  *   POST   /attempts/:id/guided   {step, handle, value?} → 202 (click / fill+Enter on a control of the current guided step)
  *   DELETE /attempts/:id          → 204
  */
@@ -109,8 +109,8 @@ export function createRelayServer(manager: AttemptManager, secret: string, log: 
     }
     if (parts[2] === "choose") {
       const body = await readJson(req);
-      const result = manager.choose(id, body.id);
-      return send(res, COMMAND_STATUS[result], { result });
+      const chosen = manager.choose(id, body.id);
+      return send(res, COMMAND_STATUS[chosen.result], chosen);
     }
     if (parts[2] === "use-code") {
       const result = manager.useCode(id);

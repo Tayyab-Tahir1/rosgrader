@@ -45,6 +45,8 @@ interface RawOption {
 export function relayableOptions(raw: readonly RawOption[]): MethodOption[] {
   const out: MethodOption[] = [];
   raw.forEach((option, index) => {
+    // An option without a plain data-value is never a known type, so in practice ids are always data-values; the
+    // index form only keeps unknown options distinguishable (they are dropped below).
     const id = PLAIN_ID.test(option.dataValue) ? option.dataValue : `#${index}`;
     const type = methodTypeOf(option.dataValue);
     if (type === "other" || DEVICE_BOUND.test(option.label)) return;

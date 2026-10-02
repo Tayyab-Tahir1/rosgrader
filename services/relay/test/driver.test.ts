@@ -81,7 +81,7 @@ describe("happy paths", () => {
     h = await harness();
     const id = start(h.manager, "choice@example.test");
     await waitFor(h.manager, id, isState("choose_method"));
-    expect(h.manager.choose(id, "PhoneAppNotification")).toBe("accepted");
+    expect(h.manager.choose(id, "PhoneAppNotification").result).toBe("accepted");
     await waitFor(h.manager, id, isState("push_wait"));
     h.fake.approve();
     expect(tokenOf(await waitFor(h.manager, id, settled))).toBeTruthy();
