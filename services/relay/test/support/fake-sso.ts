@@ -70,7 +70,26 @@ const PROOF_LABELS: Record<string, string> = {
  * (S16 follow-ups review): a step counter, a screen-reader-only digit, a phone suffix in a sentence, an error code, a
  * countdown; "blink" shows and hides the number every 150 ms; "heading" shows the number as a heading.
  */
-export type ApproveVariant = "number" | "push" | "step" | "sronly" | "phone" | "error" | "countdown" | "blink" | "heading";
+export type ApproveVariant =
+  | "number"
+  | "push"
+  | "step"
+  | "sronly"
+  | "phone"
+  | "error"
+  | "countdown"
+  | "blink"
+  | "heading"
+  // A stand-alone digit and no words asking for a number (last review round): all must read as push.
+  | "stepsplit"
+  | "phoneline"
+  | "errordiv"
+  | "countdowndiv"
+  | "formfooter"
+  // With the words asking for a number: two numbers (→ push), a digit outside <main> or under an opacity:0 parent (→ 47).
+  | "twonumbers"
+  | "outside"
+  | "opacity";
 
 export type LaunchMode = "redirect" | "html" | "bad_siteid" | "no_token";
 
@@ -205,6 +224,22 @@ function approveBlock(variant: ApproveVariant, n: string): string {
       return `${push}<div>Request expires in <span role="timer" aria-live="polite" id="t">59</span> s</div><div class="clock" aria-live="polite"><div id="c">59</div></div><script>let t=59;setInterval(()=>{t-=1;document.getElementById("t").textContent=String(t);document.getElementById("c").textContent=String(t);},200)</script>`;
     case "blink":
       return `${number}<script>setInterval(()=>{const e=document.getElementById("num");e.style.display=e.style.display==="none"?"block":"none";},150)</script>`;
+    case "stepsplit":
+      return `<div class="progress"><span>1</span><span>of 2</span></div>${push}`;
+    case "phoneline":
+      return `<p>We sent a notification to your phone ending in</p><div>34</div>${push}`;
+    case "errordiv":
+      return `<div>500</div>${push}`;
+    case "countdowndiv":
+      return `${push}<div id="c">59</div><script>let c=59;setInterval(()=>{c-=1;document.getElementById("c").textContent=String(c);},200)</script>`;
+    case "formfooter":
+      return `${push}<div class="card-footer"><div>12</div></div>`;
+    case "twonumbers":
+      return `${number}<div>12</div>`;
+    case "outside":
+      return number;
+    case "opacity":
+      return `<div style="opacity:0"><div>5</div></div>${number}`;
     case "heading":
       return `<div class="ext-display-sign" role="heading" aria-level="2">${n}</div><p>Open your Authenticator app, and enter the number shown to sign in.</p>`;
   }
@@ -502,7 +537,15 @@ export class FakeSso {
       }, this.options.autoApproveMs);
     }
     const asNumber = method === "number" || user.mfa === "number" || (user.mfa === "choice" && method !== "push");
-    if (user.approveUi) return html(res, page("ms-approve", { state }, { numberBlock: approveBlock(user.approveUi, escape(user.number ?? "47")) }));
+    if (user.approveUi) {
+      const variant = user.approveUi;
+      const raw = {
+        numberBlock: approveBlock(variant, escape(user.number ?? "47")),
+        card: variant === "formfooter" ? "form" : "main",
+        afterCard: variant === "outside" ? '<div class="aside"><div>8</div></div>' : "",
+      };
+      return html(res, page("ms-approve", { state }, raw));
+    }
     if (asNumber) return html(res, page("ms-number", { state, number: user.number ?? "47" }));
     return html(res, page("ms-push", { state }));
   }

@@ -1,5 +1,5 @@
 import type { Page } from "playwright-core";
-import { FIND_NUMBER_SOURCE } from "./detect";
+import { FIND_HEADING_SOURCE, FIND_NUMBER_SOURCE } from "./detect";
 import { HEADING_SELECTORS, maskText } from "./pagetext";
 import { MS, PAGE_RULES } from "./selectors";
 
@@ -139,6 +139,8 @@ export interface ApproveShape {
   /** Elements that passed the number rules; detection reads a number only when there is exactly one. */
   candidates: ElementShape[];
   picked: ElementShape | null;
+  /** The card's text asks for a number (MS.numberShape.cues). The text itself is never returned. */
+  cue: boolean;
   otherWay: ElementShape[];
 }
 
@@ -158,16 +160,17 @@ export async function approveShape(page: Page): Promise<ApproveShape> {
       classes: Array.from(el.classList).map(plain).filter(Boolean).slice(0, 5),
     });
     const other = new RegExp(arg.other, "i");
-    const heading = Array.from(document.querySelectorAll(arg.headings)).find((el) =>
-      arg.sources.some((s) => new RegExp(s, "i").test((el.textContent || "").trim())),
-    ) || null;
-    const container = heading ? heading.closest(arg.shape.container) || heading.parentElement : null;
-    const candidates = findNumber(arg.shape, heading);
+    // The same heading and card as detection.
+    const heading = (${FIND_HEADING_SOURCE})(arg.headings, arg.sources);
+    const found = findNumber(arg.shape, heading);
+    const container = heading ? found.root : null;
+    const candidates = found.candidates;
     const controls = Array.from(document.querySelectorAll(arg.candidates)).filter((el) => other.test(el.textContent || ""));
     return {
       container: container ? shape(container) : null,
       candidates: candidates.slice(0, 5).map(shape),
-      picked: candidates.length === 1 ? shape(candidates[0]) : null,
+      picked: found.cue && candidates.length === 1 ? shape(candidates[0]) : null,
+      cue: found.cue,
       otherWay: controls.slice(0, 5).map(shape),
     };
   }`;

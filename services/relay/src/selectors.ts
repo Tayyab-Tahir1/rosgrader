@@ -66,10 +66,13 @@ export const MS = {
    * - a visible element with no child elements whose own text is only 1–3 digits, at least 4×4 px, not clipped, standing
    *   alone (its parent holds no text of its own: a "phone ending in 34" inside a sentence is not a number);
    * - nothing inside `exclude` (links, buttons, labels, timers, live regions, alerts, hidden-from-AT parts);
-   * - exactly one such element, else none: 0 or ≥ 2 candidates read as push (never a guess).
+   * - exactly one such element, else none: 0 or ≥ 2 candidates read as push (never a guess);
+   * - and only when the card's text asks for a number (`cues`): without one the page is push.
    */
   numberShape: {
     digits: "^\\d{1,3}$",
+    /** Case-insensitive regex sources: the card's own words asking the user to type a number. */
+    cues: ["enter the number", "number shown", "type the number", "matching number"], // ? (live: wording of the new UI not yet seen)
     container: 'main, form, [role="main"]',
     exclude:
       'footer, #footer, .footer, [role="contentinfo"], a, button, label, legend, time, [role="timer"], [aria-live], [role="alert"], [aria-hidden="true"]',

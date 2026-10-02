@@ -115,6 +115,12 @@ describe("number by shape: only an unambiguous number (S16 follow-ups review)", 
   it.each([
     ["approve.phone@example.test", "a phone suffix inside a sentence"],
     ["approve.countdown@example.test", "a countdown (timer, live region)"],
+    ["approve.stepsplit@example.test", "a step counter split over spans, no number cue"],
+    ["approve.phoneline@example.test", "a phone suffix on its own line, no number cue"],
+    ["approve.errordiv@example.test", "an error code in a plain div, no number cue"],
+    ["approve.countdowndiv@example.test", "a countdown in a plain div, no number cue"],
+    ["approve.formfooter@example.test", "digits in an unknown footer inside a <form> card, no number cue"],
+    ["approve.twonumbers@example.test", "two numbers in the card, with a number cue"],
   ])("%s (%s), no number shown: push wait, and it stays push wait", async (email) => {
     h = await harness();
     const id = start(h.manager, email);
@@ -122,6 +128,25 @@ describe("number by shape: only an unambiguous number (S16 follow-ups review)", 
     await new Promise((r) => setTimeout(r, 1200));
     expect(h.manager.get(id)?.status).toEqual({ state: "push_wait" });
     expect(h.logs.some((l) => l.includes('"state":"mfa_number"'))).toBe(false);
+  });
+
+  it.each([
+    ["approve.outside@example.test", "a stand-alone digit outside <main>, not in the footer"],
+    ["approve.opacity@example.test", "a digit under an opacity:0 parent"],
+  ])("%s (%s): the real number, the other digit not counted", async (email) => {
+    h = await harness();
+    const id = start(h.manager, email);
+    expect((await waitFor(h.manager, id, isState("mfa_number"))).status).toEqual({ state: "mfa_number", number: "47" });
+  });
+
+  it("RELAY_TRACE_PROOFS: no number cue → no pick, and the trace says so (a boolean, never the text)", async () => {
+    h = await harness({}, {}, "fake", {}, true);
+    const id = start(h.manager, "approve.formfooter@example.test");
+    await waitFor(h.manager, id, isState("push_wait"));
+    await expect.poll(() => lines(h!, "driver.approve_shape").length).toBe(1);
+    const shape = JSON.parse(lines(h, "driver.approve_shape")[0]) as { container: { tag: string }; candidates: unknown[]; picked: unknown; cue: boolean };
+    expect(shape).toMatchObject({ container: { tag: "form" }, picked: null, cue: false });
+    expect(shape.candidates).toHaveLength(1);
   });
 
   it("a number that comes and goes (push ↔ number match on one page) does not reset the idle limit", async () => {
@@ -153,6 +178,7 @@ describe("number by shape: only an unambiguous number (S16 follow-ups review)", 
     expect(shape.container).toMatchObject({ tag: "main" });
     expect(shape.candidates).toHaveLength(1);
     expect(shape.picked).toMatchObject({ tag: "div", id: "num", classes: ["ext-display-sign"] });
+    expect(shape).toMatchObject({ cue: true });
   });
 });
 
