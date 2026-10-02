@@ -21,6 +21,7 @@ export async function finishUniIdLogin(
   const result = typedEmail === undefined ? admitResolved(db, resolved, invite ?? null, "manual") : admitRelayIdentity(db, resolved, typedEmail, invite ?? null);
   if (!result.ok) {
     if (result.reason === "typed_email_mismatch") return { ok: false, code: "typed_email_mismatch" };
+    if ("useMicrosoft" in result && result.useMicrosoft) return { ok: false, code: "use_microsoft" };
     return { ok: false, redirect: `/not-invited?reason=${result.reason}` };
   }
   await startSession(result.userId, typedEmail === undefined ? "manual" : "uniid");

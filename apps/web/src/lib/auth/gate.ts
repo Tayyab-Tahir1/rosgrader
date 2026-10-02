@@ -4,6 +4,7 @@ import type { Db } from "@/lib/db/db";
 import { type Invite, invites, type Role, type User, users } from "@/lib/db/schema";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
+import { moodleBindAllowed } from "./microsoft/moodle-binding";
 import { identityLogins } from "./uniid/moodle-identity";
 import type { AdmitResult, RefusalReason, VerifiedIdentity } from "./types";
 
@@ -47,6 +48,15 @@ function refuse(tx: Tx, email: string, reason: RefusalReason, now: Date, inviteI
   return { ok: false, reason };
 }
 
+/**
+ * A Microsoft-created user without a Moodle account signing in with Moodle: the Moodle username must be their UPN
+ * (lib/auth/microsoft/moodle-binding), never just a matching profile email.
+ */
+function moodleNotTheirs(tx: Tx, user: User, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
+  audit(tx, { actorId: null, action: "auth.refused", target: `email:${email}`, meta: { reason: "identity_mismatch", detail: "moodle_username", userId: user.id, moodleUserId: identity.moodleUserId } }, now);
+  return { ok: false, reason: "identity_mismatch", useMicrosoft: true };
+}
+
 function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Role, now: Date, invitedBy?: number) {
   const [user] = tx
     .insert(users)
@@ -68,6 +78,7 @@ function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Rol
 
 function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
   if (identityConflict(tx, existing, identity)) return refuse(tx, email, "identity_mismatch", now);
+  if (existing && !moodleBindAllowed(existing, identity.username)) return moodleNotTheirs(tx, existing, identity, email, now);
   let userId: number;
   if (existing) {
     const adminSince = existing.role === "admin" && existing.adminSince ? existing.adminSince : now;
@@ -84,6 +95,7 @@ function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentit
 function admitExisting(tx: Tx, user: User, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
   if (!user.active) return refuse(tx, email, "deactivated", now);
   if (identityConflict(tx, user, identity)) return refuse(tx, email, "identity_mismatch", now);
+  if (!moodleBindAllowed(user, identity.username)) return moodleNotTheirs(tx, user, identity, email, now);
   tx.update(users).set({ ...loginFields(identity, now), ...bindFields(user, identity) }).where(eq(users.id, user.id)).run();
   audit(tx, { actorId: user.id, action: "auth.login", target: `user:${user.id}` }, now);
   return { ok: true, userId: user.id, via: "existing" };

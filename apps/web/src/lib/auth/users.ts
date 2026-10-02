@@ -5,6 +5,7 @@ import { type MoodleCapabilities, type Role, ROLES, users } from "@/lib/db/schem
 import { applyAdminRemoval, assertMayRemoveAdmin, revokeInvitesOf, type Tx } from "./admin-rules";
 import { assertAdmin } from "./authorize";
 import { resolveOpenProposals } from "./governance";
+import { dropConnection } from "@/lib/moodle/access/connections";
 import { destroyUserSessions } from "./session";
 import { AccessDeniedError, type Actor, DomainError } from "./types";
 
@@ -72,6 +73,7 @@ export function setActive(db: Db, actor: Actor, userId: number, active: boolean,
         tx.update(users).set({ active, ...revert }).where(eq(users.id, userId)).run();
         if (!active) {
           destroyUserSessions(tx, userId);
+          dropConnection(tx, actor.id, userId, "deactivated", now);
           revokeInvitesOf(tx, actor.id, userId, "deactivated", now);
         }
       }

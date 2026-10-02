@@ -4,6 +4,8 @@ import { decrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { auditLog, moodleConnections, users } from "@/lib/db/schema";
 import type { ResolvedIdentity } from "@/lib/auth/uniid/moodle-identity";
+import { stepDown } from "@/lib/auth/governance";
+import { changeRole, setActive } from "@/lib/auth/users";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { connectionView, disconnectMoodle, markAccessExpired, markAccessOk, ownAccess, saveConnection } from "./connections";
 
@@ -49,6 +51,14 @@ describe("Moodle connections", () => {
     expect(db.select().from(moodleConnections).all()).toHaveLength(0);
     const refused = db.select().from(auditLog).all().find((a) => a.action === "moodle.connect_refused");
     expect(refused?.meta).toMatchObject({ reason: "not_same_person" });
+  });
+
+  it("a Microsoft-created admin connects only the Moodle account whose username is their UPN, not a colliding profile email", () => {
+    const admin = insertUser(db, "admin", { email: "ms.admin@example.test", username: "ms.upn@example.test", msOid: "00000001-aaaa-4bbb-8ccc-dddddddddddd", moodleUserId: null });
+    expect(saveConnection(db, admin.id, resolved({ username: "attacker", email: "ms.admin@example.test" }), "paste", NOW)).toEqual({ ok: false, reason: "identity_mismatch" });
+    expect(db.select().from(users).where(eq(users.id, admin.id)).get()?.moodleUserId).toBeNull();
+    expect(db.select().from(auditLog).all().find((a) => a.action === "moodle.connect_refused")?.meta).toMatchObject({ reason: "identity_mismatch" });
+    expect(saveConnection(db, admin.id, resolved({ username: "ms.upn", email: "ms.admin@example.test" }), "paste", NOW)).toEqual({ ok: true });
   });
 
   it("refuses a different Moodle account than the one already bound to the user", () => {
@@ -102,5 +112,29 @@ describe("Moodle connections", () => {
     disconnectMoodle(db, { id: admin.id, role: "admin" }, NOW);
     expect(db.select().from(moodleConnections).all()).toHaveLength(0);
     expect(db.select().from(auditLog).all().map((a) => a.action)).toContain("moodle.disconnect");
+  });
+
+  it.each([
+    ["steps down to grader", "demoted", (db: Db, id: number) => stepDown(db, { id, role: "admin" }, "grader", NOW)],
+    ["deactivates themselves", "removed", (db: Db, id: number) => setActive(db, { id, role: "admin" }, id, false, NOW)],
+  ] as const)("an admin who %s loses the Moodle connection (audited); re-promotion does not revive the old token", (_label, reason, remove) => {
+    const boss = insertUser(db, "admin", { email: "boss@example.test", adminSince: new Date(1000) });
+    const admin = insertUser(db, "admin", { email: "admin.one@example.test", adminSince: new Date(2000) });
+    saveConnection(db, admin.id, resolved(), "paste", NOW);
+    remove(db, admin.id);
+    expect(db.select().from(moodleConnections).all()).toHaveLength(0);
+    expect(db.select().from(auditLog).all().find((a) => a.action === "moodle.disconnect")?.meta).toEqual({ reason });
+    const bossActor = { id: boss.id, role: "admin" as const };
+    if (reason === "removed") setActive(db, bossActor, admin.id, true, NOW);
+    changeRole(db, bossActor, admin.id, "admin", NOW);
+    expect(ownAccess(db, admin.id)).toBeNull();
+    expect(db.select().from(moodleConnections).all()).toHaveLength(0);
+  });
+
+  it("deactivating a grader leaves no connection behind either (graders never had one)", () => {
+    const boss = insertUser(db, "admin", { email: "boss@example.test" });
+    const grader = insertUser(db, "grader", { email: "grader.one@example.test" });
+    setActive(db, { id: boss.id, role: "admin" }, grader.id, false, NOW);
+    expect(db.select().from(auditLog).all().filter((a) => a.action === "moodle.disconnect")).toHaveLength(0);
   });
 });

@@ -20,7 +20,8 @@ export type LoginErrorCode =
   | "not_invited"
   | "typed_email_mismatch"
   | "body_too_large"
-  | "password_disabled";
+  | "password_disabled"
+  | "use_microsoft";
 
 export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
   bad_credentials: "That Uni-ID email or password wasn't accepted. Check them and try again.",
@@ -47,6 +48,7 @@ export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
     "You signed in, but your Moodle profile email is not the email you typed. Sign in with the Uni-ID email your ROSGrader invitation is for, or ask an admin.",
   body_too_large: "That request was too large.",
   password_disabled: "Password sign-in is turned off on this server. Use Sign in with Microsoft.",
+  use_microsoft: "This Moodle account doesn't match your TalTech sign-in. Use Sign in with Microsoft.",
 };
 
 export function loginErrorMessage(code: string, retryAfterSec?: number): string {

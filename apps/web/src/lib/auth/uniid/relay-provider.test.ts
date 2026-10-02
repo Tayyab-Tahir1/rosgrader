@@ -145,6 +145,35 @@ describe("admitResolved", () => {
   });
 });
 
+describe("admitResolved for a user who came through Sign in with Microsoft (no Moodle account yet)", () => {
+  let db: Db;
+  let userId: number;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    const [row] = db
+      .insert(users)
+      .values({ role: "admin", email: "victim.mail@example.test", username: "victim.upn@example.test", fullName: "Victim", msOid: "00000001-aaaa-4bbb-8ccc-dddddddddddd", adminSince: new Date(1000), createdAt: new Date(1000) })
+      .returning()
+      .all();
+    userId = row.id;
+  });
+
+  it("refuses a Moodle account whose profile email collides but whose username is not the UPN, and binds nothing", () => {
+    expect(admitResolved(db, resolved("Victim.Mail@example.test", 77, "attacker"), null, "relay")).toEqual({ ok: false, reason: "identity_mismatch", useMicrosoft: true });
+    expect(db.select().from(users).where(eq(users.id, userId)).get()?.moodleUserId).toBeNull();
+    expect(db.select().from(moodleConnections).all()).toHaveLength(0);
+    const refused = db.select().from(auditLog).all().find((a) => a.action === "auth.refused");
+    expect(refused?.meta).toMatchObject({ reason: "identity_mismatch", detail: "moodle_username", userId, moodleUserId: 77 });
+  });
+
+  it("binds the Moodle account whose username is the UPN (or its local part), and keeps the admin's connection", () => {
+    expect(admitResolved(db, resolved("victim.mail@example.test", 77, "victim.upn"), null, "relay")).toMatchObject({ ok: true, userId });
+    expect(db.select().from(users).where(eq(users.id, userId)).get()?.moodleUserId).toBe(77);
+    expect(db.select().from(moodleConnections).where(eq(moodleConnections.userId, userId)).get()?.moodleUserId).toBe(77);
+  });
+});
+
 describe("admitRelayIdentity (typed email must be the Moodle profile email)", () => {
   let db: Db;
   beforeEach(() => {

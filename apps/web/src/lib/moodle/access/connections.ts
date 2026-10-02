@@ -1,6 +1,7 @@
 import { and, eq, ne } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
+import { moodleBindAllowed } from "@/lib/auth/microsoft/moodle-binding";
 import type { Actor } from "@/lib/auth/types";
 import { identityLogins, type ResolvedIdentity } from "@/lib/auth/uniid/moodle-identity";
 import { decrypt, encrypt } from "@/lib/crypto";
@@ -18,14 +19,15 @@ export interface MoodleAccess {
 /** How the admin connected: the relay (password sign-in or the connect form) or a pasted token link. */
 export type ConnectVia = "relay" | "paste" | "manual";
 
-export type ConnectResult = { ok: true } | { ok: false; reason: "not_admin" | "not_same_person" | "moodle_account_taken" };
+export type ConnectResult = { ok: true } | { ok: false; reason: "not_admin" | "not_same_person" | "identity_mismatch" | "moodle_account_taken" };
 
 /** What the Moodle connection page shows (no token). */
 export type ConnectionView = Omit<MoodleConnection, "encToken" | "id" | "userId">;
 
 /**
  * Store an admin's own Moodle access. The Moodle account must be the **same person** as the signed-in user: the Moodle
- * id already bound to them (if any), and the Moodle username or profile email equal to their email or username.
+ * id already bound to them (if any), and the Moodle username or profile email equal to their email or username — for a
+ * user who came through Sign in with Microsoft and has no Moodle account yet, the Moodle username and their UPN.
  * Binds the Moodle id on first use. Graders never keep Moodle access (PLAN §3 "Sign in with Microsoft").
  */
 export function saveConnection(db: Db, userId: number, resolved: ResolvedIdentity, via: ConnectVia, now: Date = new Date()): ConnectResult {
@@ -41,6 +43,7 @@ export function saveConnection(db: Db, userId: number, resolved: ResolvedIdentit
       const mine = new Set([user.email, user.username].map((v) => v.trim().toLowerCase()));
       if (!identityLogins(identity).some((login) => mine.has(login))) return refuse("not_same_person");
       if (user.moodleUserId !== null && user.moodleUserId !== identity.moodleUserId) return refuse("not_same_person");
+      if (!moodleBindAllowed(user, identity.username)) return refuse("identity_mismatch");
       const owner = tx.select({ id: users.id }).from(users).where(and(eq(users.moodleUserId, identity.moodleUserId), ne(users.id, userId))).get();
       const held = tx.select({ id: moodleConnections.id }).from(moodleConnections).where(and(eq(moodleConnections.moodleUserId, identity.moodleUserId), ne(moodleConnections.userId, userId))).get();
       if (owner || held) return refuse("moodle_account_taken");
@@ -115,6 +118,15 @@ export function markAccessOk(db: Pick<Db, "update">, userId: number, now: Date =
 }
 
 /** An admin removes their own Moodle access (the token is deleted). */
+/**
+ * Inside a removal, demotion or deactivation transaction: delete the user's Moodle connection so a later
+ * re-promotion never revives the old token (audited with the reason).
+ */
+export function dropConnection(tx: Pick<Db, "delete" | "insert">, actorId: number, userId: number, reason: "demoted" | "removed" | "deactivated", now: Date): void {
+  const removed = tx.delete(moodleConnections).where(eq(moodleConnections.userId, userId)).run();
+  if (removed.changes > 0) audit(tx, { actorId, action: "moodle.disconnect", target: `user:${userId}`, meta: { reason } }, now);
+}
+
 export function disconnectMoodle(db: Db, actor: Actor, now: Date = new Date()): void {
   db.transaction(
     (tx) => {

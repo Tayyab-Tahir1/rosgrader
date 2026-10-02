@@ -44,5 +44,6 @@ export async function manualLogin(_prev: ManualLoginState, formData: FormData): 
   if (!checked.ok) return { error: ERRORS[checked.error] };
   const invite = String(formData.get("invite") ?? "") || null;
   const outcome = await finishUniIdLogin(checked.resolved, { invite, next: safeNext(formData.get("next")) });
+  if (!outcome.ok && outcome.code) return { error: loginErrorMessage(outcome.code) };
   redirect(outcome.redirect ?? "/not-invited");
 }
