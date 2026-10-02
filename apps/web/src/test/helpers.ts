@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { openDb, type Db } from "@/lib/db/db";
 import { appSettings, users, type Role, type User } from "@/lib/db/schema";
 import type { VerifiedIdentity } from "@/lib/auth/types";
+import { TEST_EPOCH } from "@/lib/allocation/testing/synthetic";
 
 export const BOOTSTRAP_EMAIL = "admin.bootstrap@example.test";
 
@@ -15,7 +16,7 @@ export function testEnv(): void {
 export function memoryDb(opts: { safe?: boolean } = {}): Db {
   const db = openDb(":memory:");
   if (!opts.safe) {
-    db.insert(appSettings).values({ key: "safety.mode", value: "live", updatedAt: new Date() }).run();
+    db.insert(appSettings).values({ key: "safety.mode", value: "live", updatedAt: TEST_EPOCH }).run();
   }
   return db;
 }
@@ -41,7 +42,7 @@ export function insertUser(db: Db, role: Role, overrides: Partial<typeof users.$
       email: `user${seq}@example.test`,
       username: `user${seq}`,
       fullName: `User ${seq}`,
-      createdAt: new Date(),
+      createdAt: TEST_EPOCH,
       ...overrides,
     })
     .returning()

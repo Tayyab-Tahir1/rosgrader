@@ -26,7 +26,13 @@ import {
  */
 type W = Pick<Db, "select" | "insert" | "update">;
 
-export function makeUser(db: W, role: Role, name: string, email: string, now = new Date()): User {
+/**
+ * The default "now" of every builder below: a fixed instant earlier than any date the suites derive from their own
+ * constants, so test data never depends on the real clock (rows created "now" sort before rows created "later").
+ */
+export const TEST_EPOCH = new Date("2026-09-01T08:00:00Z");
+
+export function makeUser(db: W, role: Role, name: string, email: string, now = TEST_EPOCH): User {
   const existing = db.select().from(users).where(eq(users.email, email)).get();
   if (existing) return existing;
   return db
@@ -44,11 +50,11 @@ export function makeUser(db: W, role: Role, name: string, email: string, now = n
     .get();
 }
 
-export function makeCourse(db: W, moodleCourseId: number, name = "IAS0220_EN_2026_sügis", term = "2026 Autumn", now = new Date()): Course {
+export function makeCourse(db: W, moodleCourseId: number, name = "IAS0220_EN_2026_sügis", term = "2026 Autumn", now = TEST_EPOCH): Course {
   return db.insert(courses).values({ moodleCourseId, name, term, status: "active", createdAt: now, lastSyncedAt: now }).returning().get();
 }
 
-export function makeTask(db: W, courseId: number, title: string, sortOrder: number, dueAt: Date | null, now = new Date()): Task {
+export function makeTask(db: W, courseId: number, title: string, sortOrder: number, dueAt: Date | null, now = TEST_EPOCH): Task {
   const slug = taskSlugFromTitle(title).slug;
   return db
     .insert(tasks)
@@ -58,7 +64,7 @@ export function makeTask(db: W, courseId: number, title: string, sortOrder: numb
 }
 
 /** `count` students "Student NN" enrolled in the course; moodle ids / codes offset by `base` to stay unique. */
-export function makeStudents(db: W, courseId: number, count: number, base: number, now = new Date()): Student[] {
+export function makeStudents(db: W, courseId: number, count: number, base: number, now = TEST_EPOCH): Student[] {
   const out: Student[] = [];
   for (let i = 1; i <= count; i++) {
     const n = String(i).padStart(2, "0");
@@ -88,7 +94,7 @@ export function makeSubmission(
   studentId: number,
   opts: { status?: Submission["status"]; at?: Date; late?: boolean; extensionUntil?: Date | null; version?: string } = {},
 ): Submission {
-  const at = opts.at ?? new Date();
+  const at = opts.at ?? TEST_EPOCH;
   const version = opts.version ?? `v${taskId}-${studentId}`;
   return db
     .insert(submissions)
@@ -107,7 +113,7 @@ export function makeSubmission(
     .get();
 }
 
-export function makeAllocation(db: W, taskId: number, studentId: number, graderId: number, at = new Date(), assignedBy: number | null = null) {
+export function makeAllocation(db: W, taskId: number, studentId: number, graderId: number, at = TEST_EPOCH, assignedBy: number | null = null) {
   return db.insert(allocations).values({ taskId, studentId, graderId, assignedAt: at, assignedBy }).returning().get();
 }
 
@@ -119,7 +125,7 @@ export function makeGrade(
   points: number,
   opts: { at?: Date; commentStudent?: string } = {},
 ) {
-  const at = opts.at ?? new Date();
+  const at = opts.at ?? TEST_EPOCH;
   return db
     .insert(grades)
     .values({
@@ -136,7 +142,7 @@ export function makeGrade(
     .get();
 }
 
-export function makeDraft(db: W, taskId: number, studentId: number, graderId: number, at = new Date()) {
+export function makeDraft(db: W, taskId: number, studentId: number, graderId: number, at = TEST_EPOCH) {
   return db.insert(gradeDrafts).values({ taskId, studentId, graderId, answers: {}, updatedAt: at }).returning().get();
 }
 
@@ -146,7 +152,7 @@ export function makeAnalysis(
   submission: Pick<Submission, "id" | "versionHash">,
   rows: { pass: number; fail: number; needsHuman: number },
   similarity: { studentId: number; score: number; files?: string[] }[] = [],
-  at = new Date(),
+  at = TEST_EPOCH,
 ) {
   const rubric: Record<string, unknown>[] = [];
   const checks: Record<string, unknown>[] = [];

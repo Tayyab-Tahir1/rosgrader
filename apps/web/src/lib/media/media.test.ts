@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { auditLog, media, type User } from "@/lib/db/schema";
@@ -119,6 +119,12 @@ describe("parseRange", () => {
 });
 
 describe("storage and serving", () => {
+  // staged upload parts carry the file system's real mtime, which the purge compares with `Date.now()`: under the
+  // shifted clock of `npm run test:clock` they would look hours old, so this suite keeps the real clock
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
   let db: Db;
   let dir: string;
   let admin: User;
