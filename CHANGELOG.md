@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.9.2 — 2026-10-02
+
+### Features
+
+- **login:** show the guided step in the sign-in panel
+- **relay:** guided step for Microsoft pages the relay does not know
+- **relay:** log masked page text on every Microsoft page change
+
+### Fixes
+
+- **login:** audit each guided step once per attempt; limit polling
+- **relay:** harden the guided step's screenshot and actions
+- **relay:** confine navigation to trusted origins; bound guided steps
+- **login:** audit each guided step once, even without a screenshot
+
 ## v0.9.1 — 2026-10-02
 
 ### Fixes
