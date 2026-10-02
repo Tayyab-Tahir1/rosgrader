@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { makeAllocation, makeCourse, makeStudents, makeTask, makeUser, TEST_EPOCH } from "@/lib/allocation/testing/synthetic";
 import type { Db } from "@/lib/db/db";
-import { allocations, auditLog, type Course, invites, pendingAllocations, pendingGraders, type Student, type Task, tasks, users } from "@/lib/db/schema";
+import { allocations, auditLog, type Course, courses, invites, pendingAllocations, pendingGraders, type Student, type Task, tasks, users } from "@/lib/db/schema";
 import { identity, memoryDb, testEnv } from "@/test/helpers";
 import { admitIdentity } from "./gate";
 import { availablePendingGraders, claimedExcelNames, createEmailedInvite, createInvite, resendInvite, revokeInvite } from "./invites";
@@ -125,5 +125,28 @@ describe("invites for a workbook grader: claiming their history", () => {
     expect(result).toMatchObject({ ok: true });
     expect(allocOf(t2.id, roster[2].id)).toBeUndefined();
     expect(db.select().from(pendingAllocations).where(eq(pendingAllocations.pendingGraderId, dimitris)).all()).toHaveLength(1);
+  });
+
+  it("leaves rows of an archived course as history", () => {
+    const { link } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+    db.update(courses).set({ status: "archived" }).where(eq(courses.id, course.id)).run();
+    admitIdentity(db, identity({ email: "arch@example.test" }), tokenOf(link));
+    expect(db.select().from(allocations).all()).toHaveLength(0);
+    expect(db.select().from(pendingAllocations).where(eq(pendingAllocations.pendingGraderId, dimitris)).all()).toHaveLength(3);
+  });
+
+  it("an invite for a name claimed meanwhile admits the person but moves nothing (history.claim_skipped)", () => {
+    const { link } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+    const other = makeUser(db, "grader", "Other Claimer", "other@example.test");
+    db.update(pendingGraders).set({ claimedBy: other.id, claimedAt: TEST_EPOCH }).where(eq(pendingGraders.id, dimitris)).run();
+    expect(admitIdentity(db, identity({ email: "late2@example.test" }), tokenOf(link))).toMatchObject({ ok: true });
+    expect(pg(dimitris).claimedBy).toBe(other.id);
+    expect(db.select().from(allocations).all()).toHaveLength(0);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "history.claim_skipped")).get()).toMatchObject({ meta: { pendingGraderId: dimitris, claimedBy: other.id } });
+  });
+
+  it("refuses an invite for a name that was already claimed", () => {
+    db.update(pendingGraders).set({ claimedBy: admin.id, claimedAt: TEST_EPOCH }).where(eq(pendingGraders.id, juhan)).run();
+    expect(() => createInvite(db, admin, { role: "grader", pendingGraderId: juhan })).toThrow(expect.objectContaining({ code: "pending_claimed" }));
   });
 });
