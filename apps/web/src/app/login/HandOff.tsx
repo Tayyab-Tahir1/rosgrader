@@ -5,8 +5,6 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 export const HANDOFF_SECONDS = 2;
-/** A submission still on this page after this long did not navigate (network error): Continue works again. */
-export const HANDOFF_RETRY_MS = 10_000;
 
 /**
  * The relay hit a step only the user's own browser can do: count down, then POST (top-level) to /login/microsoft with
@@ -18,10 +16,10 @@ export function HandOff({ loginHint, invite, next }: { loginHint: string; invite
   const [left, setLeft] = useState(HANDOFF_SECONDS);
   const [submitted, setSubmitted] = useState(false);
 
-  // At most one submission at a time, by the timer or by "Continue": whichever comes first stops the countdown. The
-  // guard is released when the POST evidently failed (still here after HANDOFF_RETRY_MS) or the page comes back from
-  // the back/forward cache, so Continue stays usable; the countdown never restarts.
-  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // At most one submission, by the timer or by "Continue": whichever comes first stops the countdown. A top-level POST
+  // either navigates away or shows the browser's own error page, so the guard is released only when this page comes
+  // back from the back/forward cache (Continue works again; the countdown never restarts).
+  const countdown = useRef<ReturnType<typeof setTimeout> | null>(null);
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     if (sent.current) {
       event.preventDefault();
@@ -29,18 +27,17 @@ export function HandOff({ loginHint, invite, next }: { loginHint: string; invite
     }
     sent.current = true;
     setSubmitted(true);
-    retry.current = setTimeout(() => (sent.current = false), HANDOFF_RETRY_MS);
   }
 
   useEffect(() => {
     const restored = (event: PageTransitionEvent) => {
-      if (event.persisted) sent.current = false;
+      if (!event.persisted) return;
+      if (countdown.current) clearTimeout(countdown.current);
+      sent.current = false;
+      setSubmitted(true);
     };
     window.addEventListener("pageshow", restored);
-    return () => {
-      window.removeEventListener("pageshow", restored);
-      if (retry.current) clearTimeout(retry.current);
-    };
+    return () => window.removeEventListener("pageshow", restored);
   }, []);
 
   useEffect(() => {
@@ -49,8 +46,10 @@ export function HandOff({ loginHint, invite, next }: { loginHint: string; invite
       form.current?.requestSubmit();
       return;
     }
-    const timer = setTimeout(() => setLeft((n) => n - 1), 1000);
-    return () => clearTimeout(timer);
+    countdown.current = setTimeout(() => setLeft((n) => n - 1), 1000);
+    return () => {
+      if (countdown.current) clearTimeout(countdown.current);
+    };
   }, [left, submitted]);
 
   return (
