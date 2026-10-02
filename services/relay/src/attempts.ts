@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { CommandQueue } from "./commands";
 import type { Credentials, ProgressState } from "./driver";
 import { type ErrorCode, messageFor, RelayError } from "./errors";
+import { type GuidedAction, isTextKind, MAX_VALUE_CHARS } from "./guided";
 import { emailTag, type Logger } from "./logger";
 import { SlidingWindowLimiter } from "./rate-limit";
 import type { LaunchToken } from "./token";
@@ -36,6 +37,12 @@ export interface AttemptLimits {
   windowMs: number;
   /** Finished attempts stay readable this long, then are forgotten. */
   retainMs: number;
+  /** Least time between two user actions on a guided step. */
+  guidedGapMs: number;
+  /** Each accepted guided action keeps the attempt alive at least this much longer… */
+  guidedExtendMs: number;
+  /** …but never past this long after it started. */
+  guidedMaxMs: number;
 }
 
 export const DEFAULT_LIMITS: AttemptLimits = {
@@ -46,13 +53,16 @@ export const DEFAULT_LIMITS: AttemptLimits = {
   global: 20,
   windowMs: 15 * 60_000,
   retainMs: 5 * 60_000,
+  guidedGapMs: 1000,
+  guidedExtendMs: 60_000,
+  guidedMaxMs: 5 * 60_000,
 };
 
 export type CreateResult =
   | { ok: true; attemptId: string }
   | { ok: false; code: "rate_limited" | "busy" | "invalid"; retryAfterSec?: number };
 
-export type CommandResult = "accepted" | "not_found" | "not_waiting" | "invalid";
+export type CommandResult = "accepted" | "not_found" | "not_waiting" | "invalid" | "stale" | "rate_limited";
 
 interface Attempt {
   id: string;
@@ -63,6 +73,8 @@ interface Attempt {
   controller: AbortController;
   running: boolean;
   finishedAt?: number;
+  timer?: NodeJS.Timeout;
+  lastGuidedAt: number;
 }
 
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
@@ -120,6 +132,7 @@ export class AttemptManager {
       commands: new CommandQueue(),
       controller: new AbortController(),
       running: true,
+      lastGuidedAt: 0,
     };
     this.attempts.set(id, attempt);
     this.log.info("attempt.start", { attempt: id, email: tag });
@@ -138,7 +151,7 @@ export class AttemptManager {
         return value;
       },
     };
-    const timer = setTimeout(() => attempt.controller.abort(new RelayError("timeout")), this.limits.attemptTimeoutMs);
+    attempt.timer = setTimeout(() => attempt.controller.abort(new RelayError("timeout")), this.limits.attemptTimeoutMs);
     const io = {
       commands: attempt.commands,
       signal: attempt.controller.signal,
@@ -170,7 +183,7 @@ export class AttemptManager {
         this.log.warn("attempt.error", { attempt: attempt.id, code: failure.code, detail: failure.detail, cause: name });
       })
       .finally(() => {
-        clearTimeout(timer);
+        clearTimeout(attempt.timer);
         attempt.running = false;
         attempt.finishedAt = Date.now();
         attempt.commands.clear();
@@ -179,15 +192,22 @@ export class AttemptManager {
       });
   }
 
-  /** Current state. A `done` token is handed out once; later reads say `consumed`. */
-  get(id: string): AttemptView | undefined {
+  /**
+   * Current state. A `done` token is handed out once; later reads say `consumed`. A guided step's screenshot is
+   * left out when the reader says it already has that step (`seenStep`): it is sent once per page.
+   */
+  get(id: string, seenStep?: number): AttemptView | undefined {
     const attempt = this.attempts.get(id);
     if (!attempt) return undefined;
+    const status =
+      attempt.status.state === "guided_step" && attempt.status.step.id === seenStep
+        ? { ...attempt.status, step: { ...attempt.status.step, screenshot: null } }
+        : attempt.status;
     const view: AttemptView = {
       attemptId: attempt.id,
       createdAt: new Date(attempt.createdAt).toISOString(),
       expiresAt: new Date(attempt.expiresAt).toISOString(),
-      status: attempt.status,
+      status,
     };
     if (attempt.status.state === "done" && "token" in attempt.status) attempt.status = { state: "done", consumed: true };
     return view;
@@ -209,6 +229,42 @@ export class AttemptManager {
     if (!attempt.running || (attempt.status.state !== "push_wait" && attempt.status.state !== "mfa_number")) return "not_waiting";
     attempt.commands.push({ type: "use_code" });
     return "accepted";
+  }
+
+  /**
+   * A user action on the current guided step. Checked here (step number, handle, value) so the driver only sees
+   * actions that match what the user was shown; the driver re-checks against the live page.
+   */
+  guided(id: string, action: GuidedAction, now = Date.now()): CommandResult {
+    const attempt = this.attempts.get(id);
+    if (!attempt) return "not_found";
+    const status = attempt.status;
+    if (!attempt.running || status.state !== "guided_step") return "not_waiting";
+    const { step, handle, value } = action;
+    if (!Number.isInteger(step) || !Number.isInteger(handle)) return "invalid";
+    if (step !== status.step.id) return "stale";
+    const control = status.step.controls[handle];
+    if (!control) return "invalid";
+    if (isTextKind(control.kind)) {
+      if (typeof value !== "string" || value.length === 0 || value.length > MAX_VALUE_CHARS) return "invalid";
+    } else if (value !== undefined) {
+      return "invalid";
+    }
+    if (now - attempt.lastGuidedAt < this.limits.guidedGapMs) return "rate_limited";
+    attempt.lastGuidedAt = now;
+    this.extend(attempt, now);
+    attempt.commands.push({ type: "guided", action: { step, handle, ...(value !== undefined ? { value } : {}) } });
+    this.log.info("attempt.guided_action", { attempt: id, step, kind: control.kind });
+    return "accepted";
+  }
+
+  /** The user is working on it: push the deadline out (never beyond `guidedMaxMs` after the start). */
+  private extend(attempt: Attempt, now: number): void {
+    const deadline = Math.min(attempt.createdAt + this.limits.guidedMaxMs, Math.max(attempt.expiresAt, now + this.limits.guidedExtendMs));
+    if (deadline <= attempt.expiresAt) return;
+    attempt.expiresAt = deadline;
+    clearTimeout(attempt.timer);
+    attempt.timer = setTimeout(() => attempt.controller.abort(new RelayError("timeout")), deadline - now);
   }
 
   /** Stop and forget an attempt. Returns false when unknown. */

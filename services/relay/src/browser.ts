@@ -35,7 +35,8 @@ export function browserRunner(options: BrowserOptions): AttemptRunner {
         acceptDownloads: false,
         serviceWorkers: "block",
       });
-      // No tracing, video, HAR or screenshots are ever enabled on relay contexts (credentials are typed there).
+      // No tracing, video or HAR is ever enabled on relay contexts (credentials are typed there). The only screenshot is
+      // the guided-step viewport PNG (guided.ts): password inputs painted over, kept in memory, never logged or stored.
       // Cancel/timeout closes the context at once, so a pending navigation fails instead of running on.
       const onAbort = () => void context.close().catch(() => undefined);
       io.signal.addEventListener("abort", onAbort, { once: true });

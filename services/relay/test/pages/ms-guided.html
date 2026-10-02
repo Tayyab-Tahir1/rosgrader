@@ -7,9 +7,10 @@
   <h2>We sent a code to +372 5555 1234 (ref 90210)</h2>
   <p>Pick how to continue.</p>
   <button type="button" id="guidedText">Text +372 5555 1234</button>
-  <a href="/guided/other?state={{state}}" id="guidedOther">Use a different method</a>
-  <input type="tel" id="idTxtBx_Custom_Code" aria-label="Code" value="SECRET-VALUE-1">
-  <input type="password" id="idPwdProbe" aria-label="Password" value="SECRET-PASSWORD-2">
+  <a href="/guided/skip?state={{state}}" id="guidedOther">Use a different method</a>
+  <a href="https://support.example.invalid/help" id="guidedHelp">Help centre</a>
+  <input type="tel" name="code" id="idTxtBx_Custom_Code" aria-label="Code">
+  <input type="password" name="probe" id="idPwdProbe" aria-label="Password" value="SECRET-PASSWORD-2" style="background:#ff0000;color:#ff0000;width:200px;height:40px">
   <input type="submit" id="idSubmit_Custom" value="Verify">
 </form>
 </body></html>

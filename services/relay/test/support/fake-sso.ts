@@ -287,6 +287,11 @@ export class FakeSso {
       }
       case "GET /guided":
         return html(res, page("ms-guided", { state }));
+      case "GET /guided/skip":
+        return redirect(res, `/kmsi?state=${state}`);
+      case "POST /guided":
+        if (params.get("code") === (user?.totp ?? "123456")) return redirect(res, `/kmsi?state=${state}`, 302);
+        return html(res, page("ms-guided", { state }));
       case "GET /mfa":
         return this.mfaPage(res, flow, state, user, url.searchParams.get("method"));
       case "GET /mfa/status":
