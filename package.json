@@ -7,7 +7,7 @@
   "scripts": {
     "release": "node scripts/release.mjs",
     "test:release": "node --test scripts/release-lib.test.mjs scripts/release.test.mjs",
-    "test:deploy": "node --test deploy/test/dbtool.test.mjs deploy/test/rosgrader.test.mjs"
+    "test:deploy": "node --test deploy/test/dbtool.test.mjs deploy/test/install.test.mjs deploy/test/rosgrader.test.mjs deploy/test/units.test.mjs"
   },
   "engines": {
     "node": ">=20.9"

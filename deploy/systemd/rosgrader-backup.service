@@ -1,0 +1,6 @@
+[Unit]
+Description=ROSGrader database backup
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/rosgrader backup

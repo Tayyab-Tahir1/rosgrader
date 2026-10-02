@@ -1,0 +1,23 @@
+[Unit]
+Description=ROSGrader checker (FastAPI on 127.0.0.1:7791)
+After=network-online.target
+PartOf=rosgrader.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/rosgrader/current/services/checker
+# CHECKER_PORT: the checker's default (7790) is the relay's. The env file may override these two.
+Environment=CHECKER_PORT=7791
+Environment=CHECKER_DATA_ROOT=%h/Projects/rosgrader/shared/data
+EnvironmentFile=%h/.config/rosgrader/env
+ExecStart=%h/Projects/rosgrader/current/services/checker/.venv/bin/python -m checker
+Restart=on-failure
+RestartSec=5
+# The sandbox (bubblewrap + systemd-run --user --scope) needs unprivileged user namespaces, so no
+# NoNewPrivileges here; student code only ever runs inside bwrap with --clearenv.
+MemoryMax=2G
+TasksMax=512
+PrivateTmp=yes
+
+[Install]
+WantedBy=rosgrader.target
