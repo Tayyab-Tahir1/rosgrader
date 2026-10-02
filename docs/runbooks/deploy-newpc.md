@@ -102,7 +102,18 @@ The review page downloads a student's files as soon as the student is opened. A 
 `bsdtar` from **libarchive-tools** (`sudo apt install libarchive-tools`, approved for newpc on 2026-10-03): the web
 app lists it first and refuses unsafe archives (more than 5000 entries or 200 MB, `..` or absolute paths, symlinks,
 hard links or devices, password protection), then extracts it into a fresh `DATA_DIR/tmp/archive-*` dir and repacks it
-as `<file>.view.zip` next to the original. A refusal is remembered as `<file>.view-refused`.
+as `.rosgrader/<file>.view.zip` in the submission's version dir (students cannot name a file there: cached names never
+start with a dot). A refusal that depends only on the file is remembered as `.rosgrader/<file>.view-refused`.
+
+A failure that may pass later — the sandbox did not start, a timeout under load, a read error — is **not** remembered:
+the page shows "Couldn't open this archive right now — download the original instead", the web log gets one line
+`archive view: bsdtar failed { archive, stage, reason, stderr }` (`journalctl --user -u rosgrader-web`), and the archive
+is tried again after 5 minutes. Every .rar / .7z showing that note usually means bwrap cannot start: check the AppArmor
+profile above.
+
+Disk use while extracting is a **soft** cap: `prlimit --fsize` stops each file at 200 MB, and the total under the temp
+dir is measured every 250 ms; past 200 MB the run is killed and the archive refused as too large. A run can therefore
+overshoot by what bsdtar writes in one interval. Temp dirs left by a crash are swept after an hour.
 
 bsdtar runs inside the same bwrap as the checker's builds (`--unshare-all --clearenv --die-with-parent`, the archive
 bound read-only, only the temp dir writable) under `prlimit --fsize`; the AppArmor profile above covers it. In
@@ -111,8 +122,9 @@ never installs anything. Without bsdtar an archive appears as one file with **Do
 "Install libarchive-tools to open .rar/.7z".
 
 Check after installing: `bsdtar --version`, then open a student whose submission is a `.rar`: the tree lists its
-files and `ls ~/Projects/rosgrader/shared/data/submissions/<task>/<moodle-id>/<version>/` shows `<file>.view.zip`.
-To make the app retry an archive it refused (for example after a bsdtar upgrade), delete its `<file>.view-refused`.
+files and `ls -a ~/Projects/rosgrader/shared/data/submissions/<task>/<moodle-id>/<version>/.rosgrader/` shows
+`<file>.view.zip`. To make the app retry an archive it refused (for example after a bsdtar upgrade), delete its
+`.rosgrader/<file>.view-refused`.
 
 ### Trust and hardening notes
 
