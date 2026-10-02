@@ -160,10 +160,11 @@ describe("import into a course (dry run → apply)", () => {
     expect(plan.graderMatches).toEqual([
       { excelName: "Dimitris", status: "matched", userId: dimitris, userName: "Dimitris Testov" },
       { excelName: "Laura", status: "matched", userId: laura, userName: "Laura Testova" },
-      { excelName: "Juhan", status: "unmatched" },
+      { excelName: "Juhan", status: "pending", nameKey: "juhan" },
       { excelName: "Sam", status: "ambiguous", candidates: [expect.objectContaining({ userName: "Sam Alpha" }), expect.objectContaining({ userName: "Sam Beta" })] },
     ]);
-    expect(plan.warnings).toEqual(expect.arrayContaining([expect.stringContaining('"Juhan" matches no active user'), expect.stringContaining('"Sam" matches several users')]));
+    expect(plan.warnings).toEqual(expect.arrayContaining([expect.stringContaining('"Sam" matches several users')]));
+    expect(plan.pendingGraders.map((p) => p.label)).toEqual(["Kept for Juhan until they join (1 student across 1 task)"]);
 
     // Alpha, Beta (Task1) + Alpha, Beta, Gamma (Task2) + Alpha (Task3.1) → 6 allocations to matched graders
     expect(plan.allocationChanges.filter((a) => a.action === "add")).toHaveLength(6);
@@ -197,7 +198,7 @@ describe("import into a course (dry run → apply)", () => {
     expect(mark).toMatchObject({ done: true, comments: "good work", source: "excel" });
 
     const second = applyImport(db, admin, courseId, wb);
-    expect(second.applied).toEqual({ codes: 0, allocations: 0, marks: 0 });
+    expect(second.applied).toEqual({ codes: 0, allocations: 0, marks: 0, pending: 0 });
     expect(planImport(db, admin, courseId, wb).allocationChanges.every((a) => a.action === "unchanged")).toBe(true);
     expect(db.select().from(auditLog).all().filter((a) => a.action === "excel.import")).toHaveLength(2);
   });

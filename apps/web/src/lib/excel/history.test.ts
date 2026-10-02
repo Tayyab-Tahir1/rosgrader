@@ -1,0 +1,94 @@
+import { and, eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { Actor } from "@/lib/auth/types";
+import type { Db } from "@/lib/db/db";
+import { allocations, gradingMarks, pendingAllocations, pendingGraders, students, tasks } from "@/lib/db/schema";
+import { addOrUpdateCourseFromMoodle } from "@/lib/moodle/courses";
+import { createFakeMoodle, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
+import { insertUser, memoryDb, testEnv } from "@/test/helpers";
+import { importGradingWorkbook } from "./import";
+import { applyImport, planImport } from "./plan";
+import { buildOriginalWorkbook } from "./testing/build-workbook";
+
+describe("workbook history: graders without an account, HW submitted, Overview", () => {
+  let db: Db;
+  let admin: Actor;
+  let courseId: number;
+  let laura: number;
+
+  const workbook = () => buildOriginalWorkbook().then(importGradingWorkbook);
+  const sid = (moodleId: number) => db.select().from(students).where(eq(students.moodleUserId, moodleId)).get()!.id;
+  const taskId = (slug: string) => db.select().from(tasks).where(and(eq(tasks.courseId, courseId), eq(tasks.slug, slug))).get()!.id;
+  const mark = (slug: string, moodleId: number) =>
+    db.select().from(gradingMarks).where(and(eq(gradingMarks.taskId, taskId(slug)), eq(gradingMarks.studentId, sid(moodleId)))).get();
+
+  beforeEach(async () => {
+    testEnv();
+    db = memoryDb();
+    admin = { id: insertUser(db, "admin", { fullName: "Admin Boss" }).id, role: "admin" };
+    laura = insertUser(db, "grader", { fullName: "Laura Testova" }).id;
+    insertUser(db, "grader", { fullName: "Sam Alpha" });
+    insertUser(db, "grader", { fullName: "Sam Beta" });
+    const fake = createFakeMoodle([loadCourseFixture("course-37892-2026-autumn")]);
+    courseId = (await addOrUpdateCourseFromMoodle({ db, moodle: fake.client }, admin, 37892, GOOD_TOKEN)).course.id;
+  });
+
+  it("the dry run keeps unmatched graders as pending, with what they hold, and writes nothing", async () => {
+    const plan = planImport(db, admin, courseId, await workbook());
+    expect(plan.pendingGraders.map((p) => [p.excelName, p.label, p.isNew])).toEqual([
+      ["Dimitris", "Kept for Dimitris until they join (2 students across 3 tasks)", true],
+      ["Juhan", "Kept for Juhan until they join (1 student across 1 task)", true],
+    ]);
+    expect(plan.warnings.join("\n")).not.toMatch(/Dimitris|Juhan/);
+    expect(plan.warnings).toEqual(expect.arrayContaining([expect.stringContaining('"Sam" matches several users')]));
+    expect(plan.pendingAllocationChanges.filter((p) => p.action === "add")).toHaveLength(5);
+    expect(db.select().from(pendingGraders).all()).toHaveLength(0);
+    expect(db.select().from(pendingAllocations).all()).toHaveLength(0);
+  });
+
+  it("apply stores pending graders, their rows, done and comments; matched graders still get allocations", async () => {
+    const result = applyImport(db, admin, courseId, await workbook());
+    expect(result.applied.pending).toBe(5);
+    const pg = db.select().from(pendingGraders).all();
+    expect(pg.map((p) => [p.excelName, p.nameKey, p.courseId, p.claimedBy])).toEqual([
+      ["Dimitris", "dimitris", courseId, null],
+      ["Juhan", "juhan", courseId, null],
+    ]);
+    const dimitris = pg[0].id;
+    const rows = db.select().from(pendingAllocations).where(eq(pendingAllocations.pendingGraderId, dimitris)).all();
+    expect(rows.map((r) => [r.taskId, r.studentId]).sort()).toEqual(
+      [[taskId("task-1"), sid(1001)], [taskId("task-2"), sid(1001)], [taskId("task-2"), sid(1003)], [taskId("task-3.1"), sid(1001)]].sort(),
+    );
+    expect(mark("task-2", 1001)).toMatchObject({ done: true, comments: "good work", source: "excel" });
+    expect(db.select().from(allocations).all().every((a) => a.graderId === laura)).toBe(true);
+  });
+
+  it("stores HW submitted and the Overview Yes/No, and still reports Overview disagreements", async () => {
+    const result = applyImport(db, admin, courseId, await workbook());
+    expect(mark("task-2", 1006)).toMatchObject({ hwSubmitted: false, done: false }); // Zeta: HW "No", nothing else
+    expect(mark("task-1", 1001)).toMatchObject({ hwSubmitted: true, overviewDone: true });
+    expect(mark("task-3.1", 1001)).toMatchObject({ hwSubmitted: true, overviewDone: false });
+    expect(mark("task-2", 1002)).toMatchObject({ done: false, overviewDone: true });
+    expect(result.plan.overviewMismatches).toEqual([{ student: "Beta Student", task: "task-2", overview: true, sheet: false }]);
+  });
+
+  it("re-importing is idempotent: nothing rewritten, no duplicate pending grader", async () => {
+    const wb = await workbook();
+    applyImport(db, admin, courseId, wb);
+    const again = applyImport(db, admin, courseId, wb);
+    expect(again.applied).toEqual({ codes: 0, allocations: 0, marks: 0, pending: 0 });
+    expect(again.plan.pendingGraders.map((p) => p.isNew)).toEqual([false, false]);
+    expect(db.select().from(pendingGraders).all()).toHaveLength(2);
+    expect(db.select().from(pendingAllocations).all()).toHaveLength(5);
+  });
+
+  it("after the name is claimed, a re-import maps it to the claiming user instead of keeping it pending", async () => {
+    const wb = await workbook();
+    applyImport(db, admin, courseId, wb);
+    const dimitrisUser = insertUser(db, "grader", { fullName: "Dimitri Other" }).id; // a name the matcher would not find
+    db.update(pendingGraders).set({ claimedBy: dimitrisUser, claimedAt: new Date() }).where(eq(pendingGraders.nameKey, "dimitris")).run();
+    const plan = planImport(db, admin, courseId, wb);
+    expect(plan.pendingGraders.map((p) => p.excelName)).toEqual(["Juhan"]);
+    expect(plan.graderMatches.find((g) => g.excelName === "Dimitris")).toMatchObject({ status: "matched", userId: dimitrisUser });
+  });
+});

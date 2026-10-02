@@ -62,10 +62,16 @@ describe("fix 3 — a blank Done never resets done (the real workbook uses x / b
   });
 
   it("a blank Done with nothing else creates no mark at all", async () => {
-    const plan = planImport(db, admin, courseId, await sheetOf(real(null)));
+    const blank = [["Alpha", "Student", 900001, "", "", null, ""]];
+    const plan = planImport(db, admin, courseId, await sheetOf(blank));
     expect(plan.markChanges).toEqual([]);
-    applyImport(db, admin, courseId, await sheetOf(real(null)));
+    applyImport(db, admin, courseId, await sheetOf(blank));
     expect(mark(1001)).toBeUndefined();
+  });
+
+  it("a blank Done next to HW submitted stores HW submitted only, never done (S19)", async () => {
+    applyImport(db, admin, courseId, await sheetOf(real(null)));
+    expect(mark(1001)).toMatchObject({ done: false, hwSubmitted: true });
   });
 
   it("an explicit No is an opinion and still applies", async () => {
