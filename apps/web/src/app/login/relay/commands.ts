@@ -21,6 +21,6 @@ export async function forwardCommand(
   const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
   const sent: string = await send(UniIdRelayProvider.fromEnv(), pending.attemptId, body);
   // The relay's answer is checked, not trusted: anything unexpected reads as "unavailable".
-  const result = sent in STATUS ? (sent as keyof typeof STATUS) : "unavailable";
+  const result = Object.hasOwn(STATUS, sent) ? (sent as keyof typeof STATUS) : "unavailable";
   return Response.json({ result }, { status: STATUS[result], headers });
 }
