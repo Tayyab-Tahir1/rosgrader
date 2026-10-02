@@ -59,10 +59,21 @@ export const MS = {
   totpError: ["#idSpan_SAOTCC_Error_OTC"], // ?
   numberDisplay: ["#idRichContext_DisplaySign", ".displaySign"], // ✔
   /**
-   * New-UI "Approve sign in" page (live 2026-10-02: seen, without a known id for the number): a visible element with
-   * no child elements whose own text is only 1–3 digits, outside the footer, links and buttons.
+   * New-UI "Approve sign in" page (live 2026-10-02: seen, without a known id for the number). Only when no
+   * `numberDisplay` element is shown, the number is looked for by its shape (detect.ts, FIND_NUMBER_SOURCE):
+   * - only inside the matched heading's nearest `container` (the page's main / form card, else the heading's parent), so
+   *   the footer and other page chrome are never searched;
+   * - a visible element with no child elements whose own text is only 1–3 digits, at least 4×4 px, not clipped, standing
+   *   alone (its parent holds no text of its own: a "phone ending in 34" inside a sentence is not a number);
+   * - nothing inside `exclude` (links, buttons, labels, timers, live regions, alerts, hidden-from-AT parts);
+   * - exactly one such element, else none: 0 or ≥ 2 candidates read as push (never a guess).
    */
-  numberShape: { digits: "^\\d{1,3}$", exclude: 'footer, #footer, .footer, [role="contentinfo"], a, button' }, // ? (shape not yet confirmed)
+  numberShape: {
+    digits: "^\\d{1,3}$",
+    container: 'main, form, [role="main"]',
+    exclude:
+      'footer, #footer, .footer, [role="contentinfo"], a, button, label, legend, time, [role="timer"], [aria-live], [role="alert"], [aria-hidden="true"]',
+  }, // ? (shape not yet confirmed)
   /** The new UI's Back button; the passkey page offers it when it has no other way (live 2026-10-02: seen). */
   back: ["#idBtn_Back"], // ? (live 2026-10-02: seen on the passkey page)
   /** "I can't use my Microsoft Authenticator app right now" / "Sign in another way". */

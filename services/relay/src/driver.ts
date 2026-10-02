@@ -77,6 +77,7 @@ export interface DriverDeps {
 }
 
 const MAX_TOTP_TRIES = 3;
+const APPROVAL_WAIT: ReadonlySet<PageKind> = new Set(["push", "number_match"]);
 /** How many times each actionable page may be acted on before it counts as stuck. */
 const ACTION_BUDGET: Partial<Record<PageKind, number>> = {
   email: 1,
@@ -197,7 +198,10 @@ export class LoginDriver {
         this.otherWay = "left";
         this.deps.trace("after_other_way", { via: this.otherWayVia, kind: detection.kind });
       }
-      this.current = { kind: detection.kind, since: Date.now() };
+      // Push and number match on the same Microsoft page (a number shown or not from one poll to the next) are one
+      // wait: switching between them keeps the idle timer running.
+      const sameWait = APPROVAL_WAIT.has(this.current.kind) && APPROVAL_WAIT.has(detection.kind);
+      this.current = { kind: detection.kind, since: sameWait ? this.current.since : Date.now() };
     }
     const signature = `${detection.kind}|${detection.text ? pageSignature(detection.text) : ""}`;
     if (signature === this.lastLogged) return;
@@ -298,7 +302,7 @@ export class LoginDriver {
       case "ms_error":
         throw new RelayError("interaction_required", kind);
       case "passkey":
-        return this.onPasskey();
+        return this.onPasskey(detection);
       case "moodle_error":
         throw new RelayError("moodle_error", "error_page");
       case "moodle_login":
@@ -348,6 +352,8 @@ export class LoginDriver {
         this.emit({ state: "call_wait" });
         return null;
       case "number_match":
+        // Only a number shown on a trusted identity-provider page goes to the user.
+        this.assertIdp(detection);
         await this.traceApprovePage(detection);
         this.failIfIdle(kind);
         this.emit({ state: "mfa_number", number: detection.number ?? "" });
@@ -452,7 +458,7 @@ export class LoginDriver {
    * A passkey can't be relayed: take Microsoft's "other ways to sign in" once (S16). Without one, or when it leads
    * back to a passkey page, nothing of the page goes back: the web app hands the user over or explains (S14/S16).
    */
-  private async onPasskey(): Promise<null> {
+  private async onPasskey(detection: Detection): Promise<null> {
     if (this.otherWay === "left") throw new RelayError("needs_browser", "passkey_loop");
     if (this.otherWay === "clicked") {
       if (this.stuckFor() > this.guidedAfterMs()) throw new RelayError("needs_browser", "passkey_loop");
@@ -460,6 +466,7 @@ export class LoginDriver {
     }
     this.otherWay = "clicked";
     if (this.deps.traceProofs) this.deps.trace("other_way_shape", { candidates: await otherWayShape(this.deps.page).catch(() => []) });
+    this.assertIdp(detection);
     if (await this.clickOtherWay()) {
       this.otherWayVia = "link";
     } else if (await this.clickBack()) {
@@ -486,7 +493,8 @@ export class LoginDriver {
   private async traceApprovePage(detection: Detection): Promise<void> {
     if (!this.deps.traceProofs || !detection.approveUi || this.approveTraced) return;
     this.approveTraced = true;
-    this.deps.trace("approve_shape", { ...(await approveShape(this.deps.page).catch(() => ({ digits: [], otherWay: [] }))) });
+    const shape = await approveShape(this.deps.page).catch(() => null);
+    this.deps.trace("approve_shape", shape ? { ...shape } : { failed: true });
   }
 
   private async clickOtherWay(): Promise<boolean> {

@@ -1,6 +1,7 @@
 import type { Page } from "playwright-core";
-import { maskText } from "./pagetext";
-import { MS } from "./selectors";
+import { FIND_NUMBER_SOURCE } from "./detect";
+import { HEADING_SELECTORS, maskText } from "./pagetext";
+import { MS, PAGE_RULES } from "./selectors";
 
 /**
  * Verification methods the relay can pass on to the user (S16). Everything Microsoft offers on "Verify your identity"
@@ -131,12 +132,24 @@ export async function otherWayShape(page: Page): Promise<ElementShape[]> {
 /** The new UI's Back button on a passkey page without an other way (live 2026-10-02: seen as button#idBtn_Back). */
 export const BACK_TEXT = /^\s*back\s*$/i;
 
+/** What `approveShape` returns: structure only, never digits or text. */
+export interface ApproveShape {
+  /** The container the number is looked for in (MS.numberShape.container). */
+  container: ElementShape | null;
+  /** Elements that passed the number rules; detection reads a number only when there is exactly one. */
+  candidates: ElementShape[];
+  picked: ElementShape | null;
+  otherWay: ElementShape[];
+}
+
 /**
- * For RELAY_TRACE_PROOFS on the new-UI "Approve sign in" page: tag, id, classes and role of the elements whose own text
- * is only 1–3 digits (never the digits) and of the "Sign in another way" control (never its text).
+ * For RELAY_TRACE_PROOFS on the new-UI "Approve sign in" page: tag, id, classes and role of the number candidates (the
+ * same search as detection, never the digits), of the one picked, and of the "Sign in another way" control (never its
+ * text), so the live check can confirm the selector.
  */
-export async function approveShape(page: Page): Promise<{ digits: ElementShape[]; otherWay: ElementShape[] }> {
+export async function approveShape(page: Page): Promise<ApproveShape> {
   const source = `(arg) => {
+    const findNumber = ${FIND_NUMBER_SOURCE};
     const plain = (value) => (/^[A-Za-z0-9_-]{1,40}$/.test(value || "") ? value : "");
     const shape = (el) => ({
       tag: el.tagName.toLowerCase(),
@@ -144,12 +157,21 @@ export async function approveShape(page: Page): Promise<{ digits: ElementShape[]
       role: plain(el.getAttribute("role")),
       classes: Array.from(el.classList).map(plain).filter(Boolean).slice(0, 5),
     });
-    const digits = new RegExp(arg.digits);
     const other = new RegExp(arg.other, "i");
-    const leaves = Array.from(document.querySelectorAll("body *")).filter((el) => el.children.length === 0 && digits.test((el.textContent || "").trim()));
+    const heading = Array.from(document.querySelectorAll(arg.headings)).find((el) =>
+      arg.sources.some((s) => new RegExp(s, "i").test((el.textContent || "").trim())),
+    ) || null;
+    const container = heading ? heading.closest(arg.shape.container) || heading.parentElement : null;
+    const candidates = findNumber(arg.shape, heading);
     const controls = Array.from(document.querySelectorAll(arg.candidates)).filter((el) => other.test(el.textContent || ""));
-    return { digits: leaves.slice(0, 5).map(shape), otherWay: controls.slice(0, 5).map(shape) };
+    return {
+      container: container ? shape(container) : null,
+      candidates: candidates.slice(0, 5).map(shape),
+      picked: candidates.length === 1 ? shape(candidates[0]) : null,
+      otherWay: controls.slice(0, 5).map(shape),
+    };
   }`;
-  const arg = { digits: MS.numberShape.digits, other: OTHER_WAY_TEXT.source, candidates: OTHER_WAY_CANDIDATES };
-  return page.evaluate(`(${source})(${JSON.stringify(arg)})`);
+  const sources = PAGE_RULES.filter((rule) => rule.numberByShape).flatMap((rule) => rule.heading ?? []);
+  const arg = { shape: MS.numberShape, sources, headings: HEADING_SELECTORS.join(","), other: OTHER_WAY_TEXT.source, candidates: OTHER_WAY_CANDIDATES };
+  return page.evaluate<ApproveShape>(`(${source})(${JSON.stringify(arg)})`);
 }

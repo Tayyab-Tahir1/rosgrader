@@ -123,6 +123,21 @@ describe("loops (S16 follow-ups)", () => {
   });
 });
 
+describe("a choice sent while the list is being re-rendered (S16 follow-ups review, M2)", () => {
+  it("the list comes back: choose_method is offered again, and a pick then goes through", async () => {
+    h = await harness();
+    const id = start(h.manager, "pk.relistgap@example.test");
+    await waitFor(h.manager, id, isState("choose_method"));
+    // The list leaves by itself after 1 s for an unknown page held 1.2 s: send the pick during that gap.
+    await expect.poll(() => h!.logs.some((l) => l.includes('"event":"driver.page"') && l.includes('"kind":"unknown"') && l.includes("One moment")), { timeout: 5000 }).toBe(true);
+    expect(h.manager.choose(id, "OneWaySMS").result).toBe("accepted");
+    await expect.poll(() => h!.logs.some((l) => l.includes('"why":"stale"')), { timeout: 5000 }).toBe(true);
+    await waitFor(h.manager, id, isState("choose_method"), 8000);
+    expect(h.manager.choose(id, "OneWaySMS").result).toBe("accepted");
+    expect((await waitFor(h.manager, id, isState("totp_required"))).status).toMatchObject({ via: "sms" });
+  });
+});
+
 describe("remembered method (preferredMethod)", () => {
   it("picks the remembered type when it is offered", async () => {
     h = await harness();

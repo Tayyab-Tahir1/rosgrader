@@ -28,7 +28,7 @@ export interface Detection {
 interface InPageArg {
   rules: readonly PageRule[];
   numberDisplay: readonly string[];
-  numberShape: { digits: string; exclude: string };
+  numberShape: { digits: string; container: string; exclude: string };
   headingSelectors: readonly string[];
   totpError: readonly string[];
   smsHint: readonly string[];
@@ -51,6 +51,30 @@ interface InPageResult {
 }
 
 /**
+ * Runs inside the page: the elements that may be the new-UI page's number-match number (rules in MS.numberShape).
+ * Shared by detection and the RELAY_TRACE_PROOFS structure trace. Plain JavaScript for the reason given below.
+ */
+export const FIND_NUMBER_SOURCE = `(shape, heading) => {
+  const digits = new RegExp(shape.digits);
+  const shown = (el) => {
+    if (!el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (style.visibility === "hidden" || style.display === "none" || style.opacity === "0") return false;
+    if (style.clip && style.clip !== "auto") return false;
+    const box = el.getBoundingClientRect();
+    return box.width >= 4 && box.height >= 4;
+  };
+  const root = heading ? heading.closest(shape.container) || heading.parentElement || document.body : document.body;
+  if (!root) return [];
+  return Array.from(root.querySelectorAll("*")).filter((el) => {
+    if (el.children.length > 0 || !digits.test((el.textContent || "").trim())) return false;
+    if (el.closest(shape.exclude) || !shown(el)) return false;
+    const parent = el.parentElement;
+    return !parent || !Array.from(parent.childNodes).some((node) => node.nodeType === 3 && (node.textContent || "").trim());
+  });
+}`;
+
+/**
  * Runs inside the page: one round trip per poll, evaluated against the rendered (visible) DOM only.
  * Kept as plain JavaScript source: the production loader (tsx/esbuild, keepNames) would otherwise inject helpers
  * such as `__name` into a serialized function, and those do not exist inside the page.
@@ -71,21 +95,15 @@ const DETECT_SOURCE = `(arg, collect) => {
     return null;
   };
   const text = document.body ? document.body.innerText : "";
-  const headingTexts = () => {
-    const out = [];
+  const findNumber = ${FIND_NUMBER_SOURCE};
+  // The first visible heading matching one of the sources, or null.
+  const matchingHeading = (sources) => {
     for (const el of Array.from(document.querySelectorAll(arg.headingSelectors.join(",")))) {
-      if (visible(el)) out.push((el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim());
+      if (!visible(el)) continue;
+      const own = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim();
+      if (sources.some((source) => new RegExp(source, "i").test(own))) return el;
     }
-    return out;
-  };
-  const shapedNumber = () => {
-    const digits = new RegExp(arg.numberShape.digits);
-    for (const el of Array.from(document.body ? document.body.querySelectorAll("*") : [])) {
-      if (el.children.length > 0 || !visible(el) || el.closest(arg.numberShape.exclude)) continue;
-      const own = (el.textContent || "").trim();
-      if (digits.test(own)) return own;
-    }
-    return "";
+    return null;
   };
   const finish = (result) => {
     if (arg.describe) result.page = collect({ headings: arg.headings, actions: arg.actions });
@@ -94,13 +112,15 @@ const DETECT_SOURCE = `(arg, collect) => {
   for (const rule of arg.rules) {
     const bySelector = rule.visible ? anyVisible(rule.visible) !== null : false;
     const byText = rule.text ? rule.text.some((source) => new RegExp(source, "i").test(text)) : false;
-    const byHeading = rule.heading ? headingTexts().some((h) => rule.heading.some((source) => new RegExp(source, "i").test(h))) : false;
+    const heading = rule.heading ? matchingHeading(rule.heading) : null;
+    const byHeading = heading !== null;
     if (!bySelector && !byText && !byHeading) continue;
     const result = { kind: rule.kind };
     if (rule.numberByShape) {
       result.approveUi = true;
       const shown = anyVisible(arg.numberDisplay);
-      const digits = shown ? (shown.textContent || "").replace(/\\D/g, "").slice(0, 4) : shapedNumber();
+      const found = shown ? [] : findNumber(arg.numberShape, heading);
+      const digits = shown ? (shown.textContent || "").replace(/\\D/g, "").slice(0, 4) : found.length === 1 ? (found[0].textContent || "").trim() : "";
       if (digits) {
         result.kind = "number_match";
         result.number = digits;

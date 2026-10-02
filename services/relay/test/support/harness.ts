@@ -55,6 +55,17 @@ export const USERS: Record<string, FakeUser> = {
   "pk.backid@example.test": user("passkey", 28, { otherWay: "back", proofs: ["PhoneAppNotification"], approveUi: "number" }),
   "pk.backtext@example.test": user("passkey", 29, { otherWay: "backtext", proofs: ["PhoneAppNotification"], approveUi: "number" }),
   "pk.backloop@example.test": user("passkey", 30, { otherWay: "backloop" }),
+  // S16 follow-ups review: shapes on the Approve page that must not be read as the number, and a blinking number.
+  "approve.step@example.test": user("number", 31, { approveUi: "step" }),
+  "approve.sronly@example.test": user("number", 32, { approveUi: "sronly" }),
+  "approve.phone@example.test": user("push", 33, { approveUi: "phone" }),
+  "approve.error@example.test": user("number", 34, { approveUi: "error" }),
+  "approve.countdown@example.test": user("push", 35, { approveUi: "countdown" }),
+  "approve.blink@example.test": user("number", 36, { approveUi: "blink" }),
+  "approve.heading@example.test": user("number", 37, { approveUi: "heading" }),
+  // A passkey page whose only way on is Back, then a pick that leads to a passkey page again.
+  "pk.relistgap@example.test": user("passkey", 39, { otherWay: "proofs", proofs: ["PhoneAppNotification", "OneWaySMS"], relistAfterMs: 1000 }),
+  "pk.backleft@example.test": user("passkey", 38, { otherWay: "back", proofs: ["PhoneAppNotification"], proofTarget: "passkey" }),
 };
 
 export interface Harness {
