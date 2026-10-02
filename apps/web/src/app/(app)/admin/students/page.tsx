@@ -57,7 +57,10 @@ export default async function StudentsPage({ searchParams }: PageProps<"/admin/s
   const rows = o.rows.filter(
     (r) => matches(filter, r) && (!q || r.student.name.toLowerCase().includes(q) || (r.student.code ?? "").toLowerCase().includes(q)),
   );
-  const href = (f: Filter) => `/admin/students?${new URLSearchParams({ ...(q ? { q } : {}), ...(f === "all" ? {} : { filter: f }) })}`;
+  const href = (f: Filter) => {
+    const query = new URLSearchParams({ ...(q ? { q } : {}), ...(f === "all" ? {} : { filter: f }) }).toString();
+    return query ? `/admin/students?${query}` : "/admin/students";
+  };
   return (
     <>
       <PageHeader title="Students" description={`${courseLabel(course)} · ${o.rows.length} students. Open a student for their timeline.`} />
