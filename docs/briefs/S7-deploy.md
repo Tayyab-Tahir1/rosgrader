@@ -141,9 +141,16 @@ gmail-noreply, moodle-publish, uniid-live-test) → `services/checker/README.md`
    spaces in paths, the lock file). Fix what it finds.
 
 ## Approved by the user (2026-10-02)
-Only **(a) `sudo apt install python3.12-venv`** (the user runs it) is approved so far. Items (b)–(f) and the AppArmor
-profile are **not yet approved**: ask the supervisor and wait before each one. Do all the repo work and the newpc
-file layout that needs none of them first (CLI, units, release tooling, tests, runbooks, install script).
+All approved:
+- (a) `sudo apt install python3.12-venv` and the bwrap AppArmor profile. **The user runs both sudo commands**; give
+  the exact commands.
+- (b) `pip install` of the checker's `requirements.txt` into the release's own venv.
+- (c) Funnel `:8443` → `127.0.0.1:7810` (the existing `/` → 7788 mapping stays untouched).
+- (d) Linger for the user.
+- (e) A read-only GitHub deploy key on the rosgrader repo.
+- (f) Tag `v0.9.0` and push that tag.
+
+Announce each one before doing it. Anything outside this list (g) still needs the supervisor.
 
 ## Definition of Done (paste in the PR and the reply)
 - Repo:
