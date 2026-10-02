@@ -97,4 +97,33 @@ describe("importMoodleGradeHistory (Moodle grades kept as history)", () => {
     expect(row("task-2", 1003)).toBeUndefined();
     expect(row("task-1", 1001)).toBeDefined();
   });
+
+  it("a malformed reply (grades: null) is not an answer: nothing is removed for that assignment", async () => {
+    await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    (course.grades as Record<string, unknown>)["502"] = null;
+    const again = await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    expect(again.removed).toBe(0);
+    expect(row("task-2", 1003)).toBeDefined();
+  });
+
+  it("an assignment missing from the reply keeps its rows", async () => {
+    await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    delete course.grades["502"];
+    const again = await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    expect(again.removed).toBe(0);
+    expect(row("task-2", 1003)).toBeDefined();
+  });
+
+  it("only a real (sent, not dry-run) publish counts as the app's own grade", async () => {
+    const taskId = db.select().from(tasks).where(and(eq(tasks.courseId, courseId), eq(tasks.slug, "task-1"))).get()!.id;
+    const studentId = db.select().from(students).where(eq(students.moodleUserId, 1001)).get()!.id;
+    const log = (status: "sent" | "failed" | "dry_run", dryRun: boolean) =>
+      db.insert(publishLog).values({ runId: `r-${status}-${dryRun}`, taskId, studentId, actorId: admin.id, status, dryRun, score: 8.5, feedbackHash: "h", createdAt: new Date() }).run();
+    log("failed", false);
+    log("dry_run", true);
+    log("sent", true);
+    await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    expect(row("task-1", 1001)).toMatchObject({ grade: 8.5 });
+  });
 });
+

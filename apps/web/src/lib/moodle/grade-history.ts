@@ -83,7 +83,7 @@ export async function importMoodleGradeHistory(
     for (const a of response.assignments) {
       const taskId = taskByAssign.get(a.assignmentid);
       if (taskId === undefined) continue;
-      for (const g of a.grades) {
+      for (const g of a.grades ?? []) {
         const studentId = studentByMoodle.get(g.userid);
         const grade = realGrade(g.grade);
         if (studentId === undefined || grade === null) {
@@ -135,7 +135,9 @@ export async function importMoodleGradeHistory(
       else result.created += 1;
     }
     // only for assignments Moodle answered for: a task missing from the reply says nothing about its grades
-    const answered = new Set(response.assignments.map((a) => taskByAssign.get(a.assignmentid)).filter((id) => id !== undefined));
+    const answered = new Set(
+      response.assignments.filter((a) => Array.isArray(a.grades)).map((a) => taskByAssign.get(a.assignmentid)).filter((id) => id !== undefined),
+    );
     for (const e of existing) {
       if (!answered.has(e.taskId) || kept.has(`${e.taskId}:${e.studentId}`)) continue;
       tx.delete(externalGrades).where(eq(externalGrades.id, e.id)).run();
