@@ -63,9 +63,17 @@ test("Admin → Users: TalTech username (UPN) for users not yet linked to Micros
       const page = await open(browser, width, scheme, "admin.bootstrap@example.test");
       await page.goto("/admin/users");
       const table = page.getByRole("table", { name: "Users" });
-      await expect(table.getByTestId("upn-form").first()).toBeVisible();
+      const form = table.getByTestId("upn-form").first();
+      await expect(form).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
-      await table.screenshot({ path: path.join(OUT, `s14-users-upn-${width}-${scheme}.png`), animations: "disabled" });
+      const file = path.join(OUT, `s14-users-upn-${width}-${scheme}.png`);
+      if (width === 390) {
+        // The table scrolls sideways on a phone: bring the control into view and capture what the screen shows.
+        await form.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: file, animations: "disabled" });
+      } else {
+        await table.screenshot({ path: file, animations: "disabled" });
+      }
     }
 });
 

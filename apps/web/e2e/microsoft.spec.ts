@@ -131,9 +131,16 @@ test("an admin sets a user's TalTech username (UPN) in Admin → Users; their ne
   const target = db.select().from(users).where(eq(users.email, "upn.target.mail@example.test")).get()!;
   const admin = await devAdmin(browser);
   await admin.goto("/admin/users");
-  await admin.getByLabel("TalTech username (UPN) for UPN Target").fill("UPN.Target@example.test");
-  await admin.getByLabel("TalTech username (UPN) for UPN Target").locator("xpath=..").getByRole("button", { name: "Set UPN" }).click();
-  await expect(admin.getByLabel("TalTech username (UPN) for UPN Target")).toHaveValue("upn.target@example.test");
+  // Another admin's row has no control: an admin sets their own TalTech username.
+  db.insert(users).values({ role: "admin", email: "upn.other.admin@example.test", username: "upn-other-admin", fullName: "UPN Other Admin", adminSince: new Date(), createdAt: new Date() }).onConflictDoNothing().run();
+  await admin.goto("/admin/users");
+  await expect(admin.getByRole("row", { name: /UPN Other Admin/ }).getByTestId("upn-form")).toHaveCount(0);
+  // Your own row: linked by the first test here, so it says so; unlinked it would offer the form.
+  await expect(admin.getByRole("row", { name: /Admin Bootstrap/ }).getByTestId("ms-linked")).toBeVisible();
+  await admin.getByLabel("TalTech username (UPN) for UPN Target", { exact: true }).fill("UPN.Target@example.test");
+  await admin.getByLabel("Confirm TalTech username (UPN) for UPN Target").fill("upn.target@example.test");
+  await admin.getByRole("row", { name: /UPN Target/ }).getByRole("button", { name: "Set UPN" }).click();
+  await expect(admin.getByLabel("TalTech username (UPN) for UPN Target", { exact: true })).toHaveValue("upn.target@example.test");
   expect(db.select().from(auditLog).where(eq(auditLog.action, "user.username_set")).all().at(-1)?.meta).toEqual({ from: "upn-target-legacy", to: "upn.target@example.test" });
 
   await page.goto("/login");
@@ -142,7 +149,9 @@ test("an admin sets a user's TalTech username (UPN) in Admin → Users; their ne
   await expect(page).toHaveURL(/\/queue$/);
   expect(db.select().from(users).where(eq(users.id, target.id)).get()?.msOid).toMatch(/^[0-9a-f-]{36}$/);
   await admin.reload();
-  await expect(admin.getByLabel("TalTech username (UPN) for UPN Target")).toHaveCount(0);
+  await expect(admin.getByLabel("TalTech username (UPN) for UPN Target", { exact: true })).toHaveCount(0);
+  // The extra admin would change other specs' admin counts (governance): deactivate it again.
+  db.update(users).set({ active: false, role: "grader", adminSince: null }).where(eq(users.email, "upn.other.admin@example.test")).run();
 });
 
 test("an account nobody invited is refused with the generic copy, and only an audit entry is kept", async ({ page }) => {
