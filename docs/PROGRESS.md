@@ -180,3 +180,19 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   unstored UPN with no in-app unbind (add "unlink Microsoft"); invite page, dev-login and mail templates still say
   "Uni-ID"; RubricBuilder flake under load.
 - **Next**: v0.10.0 → update newpc → user registers the Entra app (MS_* into newpc env) → live sign-in test (safe mode).
+
+## 2026-10-02 — S15 cancelled; S16 Choose a sign-in method — ACCEPTED, merged (PR #18)
+- **S15** (manual token sign-in as the hand-off) was cancelled by the user before any PR: the user does not want the
+  manual sign-in. TalTech blocks Entra app registration (401) and the user will not ask IT, so Microsoft sign-in stays
+  unconfigured; the manual switch stays in code, default off (also off on newpc).
+- **Why S16**: the user's Security info shows Password, Microsoft Authenticator (passwordless) and a passkey in
+  Authenticator; system-preferred MFA picks the passkey, fallback "Microsoft Authenticator - notification".
+- **Evidence (supervisor, fresh checkout `d9a0441`; merge tree identical)**: relay lint/tsc + 119 tests · test:deploy
+  109 · web lint/typecheck · 1216 tests ✓ (also under test:clock) · build ✓ · e2e 104 (Microsoft off) + 8 (Microsoft on).
+- **Built**: relay clicks "Other ways to sign in" once on the passkey page; proof list → `choose_method` (push, app
+  code, SMS, call; masked labels, passkey/FIDO dropped; 0 → self-help, 1 → auto); SMS code and call wait; remembered
+  method type per browser (httpOnly cookie); self-help message pointing to Security info; `RELAY_TRACE_PROOFS` for the
+  live check; e2e split into a Microsoft-off and a Microsoft-on run.
+- **Review (Opus)**: 0 CRITICAL/HIGH/MEDIUM; 3 LOW (prototype-key check in commands.ts, rare chooser stall after
+  4 method lists, untested passkey-loop branch) → follow-up PR.
+- **Next**: v0.11.0 → newpc → live sign-in with the user (RELAY_TRACE_PROOFS=1 once) → confirm selectors.
