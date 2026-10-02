@@ -249,7 +249,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           })()
         : undefined,
       saveDraft: saveDraftAction.bind(null, taskId, studentId),
-      submit: iAmReviewer && current ? editApproveAction.bind(null, taskId, studentId, current.id) : submitGradeAction.bind(null, taskId, studentId),
+      submit: iAmReviewer && current && expected ? editApproveAction.bind(null, taskId, studentId, current.id, expected.final, expected.feedbackHash) : submitGradeAction.bind(null, taskId, studentId),
     };
   } else if (!versionId) {
     sheetMissing = true;

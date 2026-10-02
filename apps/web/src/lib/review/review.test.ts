@@ -18,6 +18,7 @@ import { getVersionForGrading } from "@/lib/rubrics/repo";
 import { goSafe } from "@/lib/safety/mode";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { appendApproved, approveAll, approveGrade, editAndApprove, listReview, previewApproveAll, remindMe, returnGrade, reviewCount } from "./review";
+import { feedbackHashOf } from "./state";
 import { approveAllNow, approveNow, editNow, expectedNow } from "./testing";
 import { setReviewer } from "./reviewer";
 
@@ -518,12 +519,64 @@ describe("fix round 1", () => {
   describe("item 2: Edit and approve refuses a version that is no longer current", () => {
     it("v1 open → the grader resubmits v2 → the reviewer's save is refused and v2 is untouched", () => {
       const v1 = submit(0);
+      const seenV1 = expectedNow(db, v1.grade.id);
       const v2 = submit(0, complete(rubric, (o) => o.at(-1)!), g1, true);
       const before = db.select().from(grades).where(eq(grades.studentId, studentIds[0])).all();
-      expect(() => editAndApprove(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric), rubricVersionId: versionId, confirmResubmit: true, openedGradeId: v1.grade.id }, T1)).toThrow(/resubmitted while you were editing/);
+      expect(() => editAndApprove(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric), rubricVersionId: versionId, confirmResubmit: true, openedGradeId: v1.grade.id, expected: seenV1 }, T1)).toThrow(/resubmitted while you were editing/);
       expect(db.select().from(grades).where(eq(grades.studentId, studentIds[0])).all()).toEqual(before);
       expect(current(0)).toMatchObject({ id: v2.grade.id, reviewStatus: "submitted", editedBy: null });
       expect(db.select().from(mailOutbox).all().filter((m) => m.template === "review_edited")).toHaveLength(0);
+    });
+  });
+
+  describe("fix round 2, item 2: Edit and approve stamps only what the reviewer saw", () => {
+    const input = () => ({ taskId, studentId: studentIds[0], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true });
+
+    it("the reviewer opens v1, another admin adds −5, the save is refused and nothing is written", () => {
+      const v1 = submit(0);
+      const seen = expectedNow(db, v1.grade.id);
+      addAdjustment(db, second, taskId, studentIds[0], -5, "plagiarism suspicion", T1);
+      const snapshot = {
+        grades: db.select().from(grades).all(),
+        audit: db.select().from(auditLog).all().length,
+        mail: db.select().from(mailOutbox).all().length,
+        adjustments: db.select().from(gradeAdjustments).all(),
+      };
+      expect(() => editAndApprove(db, first, { ...input(), openedGradeId: v1.grade.id, expected: seen }, T2)).toThrow(/changed since you opened it — reload; nothing was saved/);
+      expect(db.select().from(grades).all()).toEqual(snapshot.grades);
+      expect(db.select().from(auditLog).all()).toHaveLength(snapshot.audit);
+      expect(db.select().from(mailOutbox).all()).toHaveLength(snapshot.mail);
+      expect(db.select().from(gradeAdjustments).all()).toEqual(snapshot.adjustments);
+      expect(current(0)).toMatchObject({ id: v1.grade.id, reviewStatus: "submitted", editedBy: null });
+    });
+
+    it("a reason edited by another admin with the same score is refused too; after a reload the save goes through", () => {
+      const v1 = submit(0);
+      setOverride(db, first, taskId, studentIds[0], 6, "appeal", T0);
+      const seen = expectedNow(db, v1.grade.id);
+      setOverride(db, second, taskId, studentIds[0], 6, "a different reason", T1);
+      expect(() => editAndApprove(db, first, { ...input(), openedGradeId: v1.grade.id, expected: seen }, T2)).toThrow(/changed since you opened it/);
+      const out = editNow(db, first, input(), T2);
+      expect(out.grade).toMatchObject({ reviewStatus: "approved", editedBy: first.id });
+    });
+
+    it("an untouched grade still saves, and the approval covers the adjustments the reviewer saw", () => {
+      const v1 = submit(0);
+      addAdjustment(db, first, taskId, studentIds[0], 1, "bonus: extra feature", T0);
+      const seen = expectedNow(db, v1.grade.id);
+      const out = editAndApprove(db, first, { ...input(), openedGradeId: v1.grade.id, expected: seen }, T2);
+      expect(out.grade.approvedFeedbackHash).toBe(feedbackHashOf(out.grade.commentStudent, loadScores(db, [taskId]).get(scoreKey(taskId, studentIds[0]))!));
+      expect(row(0).bucket).toBe("approved");
+    });
+  });
+
+  describe("fix round 2, item 3: duplicate ids in the Approve all list", () => {
+    it("[s, s] approves once and writes one audit row", () => {
+      submit(0);
+      const [s] = previewApproveAll(db, first, taskId).approvable.map((x) => ({ gradeId: x.gradeId, final: x.final!, feedbackHash: x.feedbackHash }));
+      expect(approveAll(db, first, taskId, [s, s], T1)).toMatchObject({ approved: 1 });
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve")).all()).toHaveLength(1);
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve_all")).get()?.meta).toMatchObject({ approved: 1, shown: 1 });
     });
   });
 
@@ -538,12 +591,22 @@ describe("fix round 1", () => {
       expect(approveNow(db, first, r.grade.id, T2)).toMatchObject({ approved: true });
     });
 
-    it("a changed reason with the same score is refused too; a changed comment as well", () => {
+    it("a changed reason with the same score is refused too", () => {
       const r = submit(0);
       setOverride(db, first, taskId, studentIds[0], 5, "appeal", T0);
       const seen = expectedNow(db, r.grade.id);
       setOverride(db, second, taskId, studentIds[0], 5, "another reason", T1);
       expect(() => approveGrade(db, first, r.grade.id, seen, T2)).toThrow(/changed since you opened/);
+      expect(current(0).reviewStatus).toBe("submitted");
+    });
+
+    it("a changed student comment is refused too", () => {
+      const r = submit(0);
+      const seen = expectedNow(db, r.grade.id);
+      db.update(grades).set({ commentStudent: "A comment the reviewer never read." }).where(eq(grades.id, r.grade.id)).run();
+      expect(() => approveGrade(db, first, r.grade.id, seen, T2)).toThrow(/changed since you opened/);
+      expect(current(0)).toMatchObject({ reviewStatus: "submitted", approvedFinal: null });
+      expect(approveNow(db, first, r.grade.id, T2)).toMatchObject({ approved: true });
     });
 
     it("a grade submitted after the Approve all dialog opened is not approved; the listed ones are", () => {

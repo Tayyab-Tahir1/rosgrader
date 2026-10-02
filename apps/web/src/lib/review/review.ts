@@ -323,9 +323,11 @@ export interface EditApproveResult extends SaveGradeResult {
  * Reviewer: correct a grade and approve the result in one transaction. The new version keeps the original grader,
  * records the reviewer in `editedBy`, and leaves the previous version in the history. The grader is told (an
  * in-app note on the grade plus an email with the changed rows, student code only). `openedGradeId` is the version the
- * reviewer was editing: if the grader resubmitted meanwhile, nothing is saved and the reviewer reloads.
+ * reviewer was editing: if the grader resubmitted meanwhile, nothing is saved and the reviewer reloads. `expected` is the
+ * final score and student-visible text the page showed: the approval is stamped over the reviewer's own edits only, so if an
+ * adjustment or override changed since (another admin, say) the save is refused too — they never saw it.
  */
-export function editAndApprove(db: Db, actor: Actor, input: SaveGradeInput & { openedGradeId: number }, now: Date = new Date()): EditApproveResult {
+export function editAndApprove(db: Db, actor: Actor, input: SaveGradeInput & { openedGradeId: number; expected: Expected }, now: Date = new Date()): EditApproveResult {
   return db.transaction(
     (tx) => {
       const task = tx.select({ courseId: tasks.courseId }).from(tasks).where(eq(tasks.id, input.taskId)).get();
@@ -340,6 +342,8 @@ export function editAndApprove(db: Db, actor: Actor, input: SaveGradeInput & { o
       if (!before) throw new DomainError("no_grade", "There is no grade to edit yet — grade the student first.");
       if (before.id !== input.openedGradeId) throw new DomainError("stale_grade", "The grader resubmitted while you were editing — reload to see the new version. Nothing was saved.");
       assertReviewableInThisMode(tx, before);
+      const seenScore = scoreOf(tx, before);
+      if (!sameExpected(input.expected, seenScore.final!, feedbackHashOf(before.commentStudent, seenScore))) throw new DomainError("changed_since_opened", "This grade changed since you opened it — reload; nothing was saved.");
       const saveInput: SaveGradeInput = { taskId: input.taskId, studentId: input.studentId, answers: input.answers, rubricVersionId: input.rubricVersionId, confirmResubmit: true };
       const saved = saveGradeIn(tx, actor, saveInput, now, { editedBy: reviewer.id });
       const rubric = getVersionForGrading(tx as Db, actor, saved.grade.rubricVersionId!);
@@ -446,7 +450,9 @@ export function approveAll(db: Db, actor: Actor, taskId: number, shown: ShownGra
       const preview = previewApproveAll(tx as Db, actor, taskId);
       const current = new Map(collect(tx as Db, actor, task.courseId, { taskId }, false).map((r) => [r.gradeId, r]));
       const todo: ReviewRow[] = [];
-      for (const s of shown) {
+      // each grade once, whatever the list says (a repeated id must not be stamped, audited or counted twice)
+      const unique = [...new Map(shown.map((s) => [s.gradeId, s])).values()];
+      for (const s of unique) {
         const row = current.get(s.gradeId);
         if (!row || row.final === null || !sameExpected(s, row.final, row.feedbackHash)) throw new DomainError("changed_since_opened", "The list changed since you opened the dialog — reload and look again. Nothing was approved.");
         if (row.bucket === "approved") continue; // an earlier click already approved it
@@ -463,11 +469,11 @@ export function approveAll(db: Db, actor: Actor, taskId: number, shown: ShownGra
         approved += 1;
         if (OWES_SHEET_ROW.includes(grade.sheetStatus)) appendIds.push(grade.id);
       }
-      for (const s of shown) {
+      for (const s of unique) {
         const row = current.get(s.gradeId);
         if (row?.bucket === "approved" && OWES_SHEET_ROW.includes(tx.select({ st: grades.sheetStatus }).from(grades).where(eq(grades.id, s.gradeId)).get()!.st)) appendIds.push(s.gradeId);
       }
-      audit(tx, { actorId: reviewer.id, action: "review.approve_all", target: `task:${taskId}`, meta: { approved, held: preview.held.length, shown: shown.length } }, now);
+      audit(tx, { actorId: reviewer.id, action: "review.approve_all", target: `task:${taskId}`, meta: { approved, held: preview.held.length, shown: unique.length } }, now);
       return { approved, held: preview.held.length, appendIds: [...new Set(appendIds)] };
     },
     { behavior: "immediate" },

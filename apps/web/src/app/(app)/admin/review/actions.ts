@@ -52,11 +52,11 @@ export async function returnAction(gradeId: number, note: string): Promise<Revie
 }
 
 /** "Edit and approve": saves the edited sheet as a new version of the grader's grade and approves it. */
-export async function editApproveAction(taskId: number, studentId: number, openedGradeId: number, answers: Answers, versionId: number): Promise<SubmitResult> {
+export async function editApproveAction(taskId: number, studentId: number, openedGradeId: number, expectedFinal: number, expectedHash: string, answers: Answers, versionId: number): Promise<SubmitResult> {
   const user = await requireUser();
   let result;
   try {
-    result = editAndApprove(getDb(), actorOf(user), { taskId: Number(taskId), studentId: Number(studentId), answers, rubricVersionId: Number(versionId), confirmResubmit: true, openedGradeId: Number(openedGradeId) });
+    result = editAndApprove(getDb(), actorOf(user), { taskId: Number(taskId), studentId: Number(studentId), answers, rubricVersionId: Number(versionId), confirmResubmit: true, openedGradeId: Number(openedGradeId), expected: { final: Number(expectedFinal), feedbackHash: String(expectedHash) } });
   } catch (error) {
     return refusal(error);
   }

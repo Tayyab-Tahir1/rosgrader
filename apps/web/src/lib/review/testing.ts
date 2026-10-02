@@ -46,5 +46,5 @@ export const approveAllNow = (db: Db, actor: Actor, taskId: number, now?: Date) 
 /** `editAndApprove` for a reviewer who opened the current version. */
 export function editNow(db: Db, actor: Actor, input: SaveGradeInput, now?: Date) {
   const current = db.select({ id: grades.id }).from(grades).where(and(eq(grades.taskId, input.taskId), eq(grades.studentId, input.studentId), eq(grades.isCurrent, true))).get();
-  return editAndApprove(db, actor, { ...input, openedGradeId: current?.id ?? 0 }, now);
+  return editAndApprove(db, actor, { ...input, openedGradeId: current?.id ?? 0, expected: current ? expectedNow(db, current.id) : { final: 0, feedbackHash: "" } }, now);
 }
