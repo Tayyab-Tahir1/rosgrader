@@ -2,7 +2,7 @@ import type { APIRequestContext, Page } from "playwright-core";
 import type { Command, CommandQueue } from "./commands";
 import { detectPage, type Detection, type PageKind } from "./detect";
 import { RelayError } from "./errors";
-import { type FoundControl, findControls, type GuidedAction, type GuidedStep, isTextKind, MAX_VALUE_CHARS, resolveControl, screenshotBase64, toGuidedControls } from "./guided";
+import { type FoundControl, findControls, markPasswordBox, PASSWORD_BOX_ATTR, subframeHasInput, type GuidedAction, type GuidedStep, isTextKind, MAX_VALUE_CHARS, resolveControl, screenshotBase64, toGuidedControls } from "./guided";
 import { pageSignature } from "./pagetext";
 import { MOODLE, MS } from "./selectors";
 import { decodeLaunchLink, launchUrl, type LaunchToken, newPassport, normalizeWwwroot, TokenError, tokenLinkFromHtml } from "./token";
@@ -243,10 +243,13 @@ export class LoginDriver {
     return true;
   }
 
-  private async type(selectors: readonly string[], value: string): Promise<void> {
+  private async type(selectors: readonly string[], value: string, secret = false): Promise<void> {
     const target = await this.first(selectors);
     if (!target) throw new RelayError("interaction_required", "input_missing");
     await this.pause();
+    // The password box is marked before it is filled: it is then never listed in a guided step and always painted
+    // over in its screenshot, even if the page later turns it into a plain text box.
+    if (secret) await markPasswordBox(target);
     await target.fill(value);
   }
 
@@ -285,7 +288,7 @@ export class LoginDriver {
         // The combined first page also asks for the password: fill it too when the box can really be typed into.
         if (await this.passwordBoxUsable()) {
           this.mayAct("password");
-          await this.type(MS.passwordInput, creds.takePassword());
+          await this.type(MS.passwordInput, creds.takePassword(), true);
           await this.click(MS.submit);
           this.emit({ state: "credentials_sent" });
           return null;
@@ -295,7 +298,7 @@ export class LoginDriver {
       case "password":
         if (!this.mayAct(kind)) return this.stuckGuided(kind, detection);
         this.assertIdp(detection);
-        await this.type(MS.passwordInput, creds.takePassword());
+        await this.type(MS.passwordInput, creds.takePassword(), true);
         await this.click(MS.submit);
         this.emit({ state: "credentials_sent" });
         return null;
@@ -361,6 +364,7 @@ export class LoginDriver {
     const text = detection.text;
     const signature = text ? pageSignature(text) : detection.kind;
     if (this.guided?.signature === signature) return null;
+    if (await subframeHasInput(this.deps.page)) throw new RelayError("interaction_required", "frame_input");
     const found = await findControls(this.deps.page, this.allowedOrigins());
     const screenshot = await screenshotBase64(this.deps.page);
     const id = ++this.stepCounter;
@@ -390,11 +394,10 @@ export class LoginDriver {
     const origins = this.allowedOrigins();
     try {
       if (!origins.includes(new URL(this.deps.page.url()).origin)) return void this.deps.trace("guided_refused", { why: "origin" });
-      const now = (await findControls(this.deps.page, origins))[action.handle];
-      if (!now || now.kind !== control.kind || now.label !== control.label) return void this.deps.trace("guided_stale");
-      const element = await resolveControl(this.deps.page, origins, action.handle);
+      const element = await resolveControl(this.deps.page, origins, action.handle, step.found);
       if (!element) return void this.deps.trace("guided_stale");
-      if (await element.evaluate((el) => (el as HTMLInputElement).type === "password")) return void this.deps.trace("guided_refused", { why: "password" });
+      const unsafe = await element.evaluate((node, attr) => (node as HTMLInputElement).type === "password" || (node as Element).hasAttribute(attr), PASSWORD_BOX_ATTR);
+      if (unsafe) return void this.deps.trace("guided_refused", { why: "password" });
       if (isTextKind(control.kind)) {
         const value = action.value ?? "";
         if (value.length > MAX_VALUE_CHARS) return;

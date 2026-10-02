@@ -1,4 +1,5 @@
-import type { ElementHandle, Page } from "playwright-core";
+import type { ElementHandle, Locator, Page } from "playwright-core";
+import { MS } from "./selectors";
 import { maskText } from "./pagetext";
 
 /**
@@ -57,6 +58,12 @@ export interface FoundControl {
  * allow-listed origin (help centres, mailto:, javascript:).
  */
 export const FIND_SOURCE = `(arg) => {
+  const secret = (el) => {
+    if (el.hasAttribute(arg.marker)) return true;
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    const autocomplete = (el.getAttribute("autocomplete") || "").toLowerCase();
+    return type === "password" || autocomplete.includes("password") || window.getComputedStyle(el).webkitTextSecurity !== "none";
+  };
   const visible = (el) => {
     if (!el.isConnected) return false;
     const style = window.getComputedStyle(el);
@@ -86,7 +93,7 @@ export const FIND_SOURCE = `(arg) => {
     if (tag === "A") return linkAllowed(el) ? "link" : null;
     if (tag === "BUTTON" || el.getAttribute("role") === "button") return "button";
     if (tag !== "INPUT") return null;
-    if (el.disabled || el.readOnly) return null;
+    if (el.disabled || el.readOnly || secret(el)) return null;
     const type = (el.getAttribute("type") || "text").toLowerCase();
     if (["submit", "button", "image"].includes(type)) return "button";
     if (type === "checkbox" || type === "radio") return "checkbox";
@@ -103,21 +110,27 @@ export const FIND_SOURCE = `(arg) => {
     const kind = kindOf(el);
     if (kind) found.push({ el, kind, label: labelOf(el).slice(0, 300) });
   }
-  if (arg.index === undefined) return found.map((f) => ({ kind: f.kind, label: f.label }));
+  const list = found.map((f) => ({ kind: f.kind, label: f.label }));
+  if (arg.index === undefined) return list;
+  // The element is handed out only if the page still lists exactly what the user was shown.
+  if (JSON.stringify(list) !== JSON.stringify(arg.expected)) return null;
   return found[arg.index] ? found[arg.index].el : null;
 }`;
 
-function findArg(origins: readonly string[], index?: number): string {
-  return JSON.stringify({ origins, max: MAX_CONTROLS, index });
+function findArg(origins: readonly string[], index?: number, expected?: readonly FoundControl[]): string {
+  return JSON.stringify({ origins, max: MAX_CONTROLS, index, expected, marker: PASSWORD_BOX_ATTR });
 }
 
 export async function findControls(page: Page, origins: readonly string[]): Promise<FoundControl[]> {
   return page.evaluate<FoundControl[]>(`(${FIND_SOURCE})(${findArg(origins)})`);
 }
 
-/** The element behind a handle, re-found now; null when the page no longer has that control. */
-export async function resolveControl(page: Page, origins: readonly string[], index: number): Promise<ElementHandle | null> {
-  const handle = await page.evaluateHandle(`(${FIND_SOURCE})(${findArg(origins, index)})`);
+/**
+ * The element behind a handle, re-found and checked in one page-side step: null unless the page still lists exactly
+ * the controls the user was shown (`expected`), so a page that changed in between cannot redirect the action.
+ */
+export async function resolveControl(page: Page, origins: readonly string[], index: number, expected: readonly FoundControl[]): Promise<ElementHandle | null> {
+  const handle = await page.evaluateHandle(`(${FIND_SOURCE})(${findArg(origins, index, expected)})`);
   return handle.asElement();
 }
 
@@ -125,12 +138,67 @@ export function toGuidedControls(found: readonly FoundControl[]): GuidedControl[
   return found.map((control, handle) => ({ handle, kind: control.kind, label: maskText(control.label, LABEL_CHARS) }));
 }
 
-/** Viewport PNG (the context's viewport is 1280 px wide) with every password input painted over. */
+/** Set on the box the driver typed the password into: it stays masked (and unlisted) whatever its type becomes. */
+export const PASSWORD_BOX_ATTR = "data-rg-pw";
+
+const MASK_SELECTORS = [
+  'input[type="password"]',
+  'input[autocomplete*="password" i]',
+  `[${PASSWORD_BOX_ATTR}]`,
+  ...MS.passwordInput,
+] as const;
+
+export async function markPasswordBox(box: Locator): Promise<void> {
+  await box.evaluate((el, attr) => el.setAttribute(attr, "1"), PASSWORD_BOX_ATTR);
+}
+
+/**
+ * Runs in every frame before the page's own scripts: shadow roots are always created open (so selectors can see
+ * inside them), and an input that was ever type=password is marked, so a "show password" toggle cannot unmask it.
+ */
+export const PAGE_GUARD_SOURCE = `(() => {
+  const attr = ${JSON.stringify(PASSWORD_BOX_ATTR)};
+  const native = Element.prototype.attachShadow;
+  const watch = (root) => {
+    new MutationObserver((records) => {
+      for (const r of records) if (r.oldValue && r.oldValue.toLowerCase() === "password") r.target.setAttribute(attr, "1");
+    }).observe(root, { attributes: true, attributeFilter: ["type"], attributeOldValue: true, subtree: true });
+  };
+  Element.prototype.attachShadow = function (init) {
+    const root = native.call(this, Object.assign({}, init, { mode: "open" }));
+    watch(root);
+    return root;
+  };
+  watch(document);
+})();`;
+
+/** Inputs whose text is drawn as dots (-webkit-text-security) are marked at capture time. */
+const MARK_TEXT_SECURITY = `(() => {
+  const walk = (root) => {
+    for (const el of Array.from(root.querySelectorAll("*"))) {
+      if (el.tagName === "INPUT" && window.getComputedStyle(el).webkitTextSecurity !== "none") el.setAttribute(${JSON.stringify(PASSWORD_BOX_ATTR)}, "1");
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(document);
+})()`;
+
+/** True when a frame other than the main one holds an input: its pixels cannot be painted over, so it is not shown. */
+export async function subframeHasInput(page: Page): Promise<boolean> {
+  for (const frame of page.frames()) {
+    if (frame === page.mainFrame()) continue;
+    if ((await frame.locator("input").count().catch(() => 0)) > 0) return true;
+  }
+  return false;
+}
+
+/** Viewport PNG (the context's viewport is 1280 px wide) with every password-like input painted over. */
 export async function screenshotBase64(page: Page): Promise<string | null> {
   try {
+    await page.evaluate(MARK_TEXT_SECURITY).catch(() => undefined);
     const png = await page.screenshot({
       type: "png",
-      mask: [page.locator('input[type="password"]')],
+      mask: [page.locator(MASK_SELECTORS.join(", "))],
       maskColor: "#6b7280",
       animations: "disabled",
       caret: "hide",

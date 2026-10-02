@@ -171,4 +171,18 @@ describe("guided step: time and failure", () => {
     const end = await waitFor(h.manager, id, settled);
     expect(end.status).toMatchObject({ state: "error", code: "timeout" });
   });
+
+  it("refuses to show a page whose frames hold inputs (their pixels cannot be painted over)", async () => {
+    h = await harness({}, NO_GAP);
+    const id = start(h.manager, "guidedframe@example.test");
+    const end = await waitFor(h.manager, id, settled);
+    expect(end.status).toMatchObject({ state: "error", code: "interaction_required" });
+    expect(h.logs.some((l) => l.includes("frame_input"))).toBe(true);
+  });
+
+  it("never offers or fills a box the driver typed the password into", async () => {
+    h = await harness({}, NO_GAP);
+    const { step } = await toGuided(h);
+    expect(step.controls.map((c) => c.kind)).not.toContain("password");
+  });
 });

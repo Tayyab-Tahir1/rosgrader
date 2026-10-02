@@ -21,7 +21,8 @@ export type MfaMode =
   | "blocked"
   | "aadsts"
   | "unexpected"
-  | "guided";
+  | "guided"
+  | "guided_frame";
 
 export interface MoodleProfile {
   id: number;
@@ -347,6 +348,8 @@ export class FakeSso {
         return html(res, page("unexpected"));
       case "guided":
         return redirect(res, `/guided?state=${state}`);
+      case "guided_frame":
+        return html(res, page("ms-guided-frame"));
     }
   }
 

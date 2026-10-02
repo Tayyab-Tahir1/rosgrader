@@ -1,6 +1,7 @@
 import { type Browser, type BrowserContext, chromium, type Page } from "playwright-core";
 import type { AttemptRunner } from "./attempts";
 import { type DriverTiming, LoginDriver } from "./driver";
+import { PAGE_GUARD_SOURCE } from "./guided";
 import { normalizeWwwroot } from "./token";
 
 export interface BrowserOptions {
@@ -75,6 +76,7 @@ export function browserRunner(options: BrowserOptions): AttemptRunner {
         await guardNavigation(context, page, allowed, () => {
           navigationBlocked = true;
         });
+        await context.addInitScript(PAGE_GUARD_SOURCE);
         // The relay never needs a second window: close any popup a page opens.
         context.on("page", (popup) => void popup.close().catch(() => undefined));
         const driver = new LoginDriver({

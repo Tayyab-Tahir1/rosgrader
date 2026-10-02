@@ -33,6 +33,7 @@ export const USERS: Record<string, FakeUser> = {
   "unexpected@example.test": user("unexpected", 9),
   "none@example.test": user("none", 10),
   "guided@example.test": user("guided", 11),
+  "guidedframe@example.test": user("guided_frame", 12),
 };
 
 export interface Harness {
