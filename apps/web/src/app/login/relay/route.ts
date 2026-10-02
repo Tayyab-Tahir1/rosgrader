@@ -6,6 +6,7 @@ import { attemptCookieName, attemptCookieOptions, openAttempt, sealAttempt } fro
 import { BodyTooLargeError, readJsonLimited } from "@/lib/auth/uniid/body";
 import { clientKey, startLimiter } from "@/lib/auth/uniid/client-limit";
 import { loginMode } from "@/lib/auth/uniid/config";
+import { PollLimiter, StepAuditOnce } from "@/lib/auth/uniid/poll-guard";
 import { auditGuidedStep } from "@/lib/auth/uniid/guided";
 import { finishUniIdLogin } from "@/lib/auth/uniid/finish";
 import { type LoginErrorCode, loginErrorMessage } from "@/lib/auth/uniid/messages";
@@ -15,6 +16,10 @@ import type { RelayClientView } from "@/lib/auth/uniid/view";
 import { getDb } from "@/lib/db/db";
 
 const noStore = { "cache-control": "no-store" };
+
+/** Per attempt: at most about three polls a second (the page polls once a second), and each guided step audited once. */
+const pollLimiter = new PollLimiter(300);
+const stepAudits = new StepAuditOnce();
 
 function view(body: RelayClientView, status = 200): Response {
   return Response.json(body, { status, headers: noStore });
@@ -87,13 +92,14 @@ export async function GET(request: Request) {
   const store = await cookies();
   const pending = openAttempt(store.get(attemptCookieName())?.value);
   if (!pending) return view({ state: "idle" });
+  if (!pollLimiter.take(pending.attemptId)) return Response.json({ error: "slow_down" }, { status: 429, headers: { ...noStore, "retry-after": "1" } });
   const seen = new URL(request.url).searchParams.get("step");
   const seenStep = seen !== null && /^\d{1,9}$/.test(seen) ? Number(seen) : undefined;
   const { progress, expiresAt } = await UniIdRelayProvider.fromEnv().progress(pending.attemptId, seenStep);
   switch (progress.state) {
     case "guided_step":
-      // A step is audited (and its screenshot sent) once: when the browser says it has not seen it yet.
-      if (progress.step.id !== seenStep) auditGuidedStep(getDb(), progress.step);
+      // Audited once per (attempt, step) on this server, whatever step number the browser claims to have seen.
+      if (stepAudits.firstTime(pending.attemptId, progress.step.id)) auditGuidedStep(getDb(), progress.step);
       return view({ state: "guided_step", step: progress.step, expiresAt });
     case "working":
       return view({ state: "working", expiresAt });

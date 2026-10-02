@@ -81,9 +81,9 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
   useEffect(() => {
     let cancelled = false;
     fetch("/login/relay", { cache: "no-store" })
-      .then(readView)
+      .then((response) => (response.status === 429 ? null : readView(response)))
       .then((v) => {
-        if (!cancelled && v.state !== "idle") apply(v);
+        if (!cancelled && v && v.state !== "idle") apply(v);
       })
       .catch(() => undefined);
     return () => {
@@ -100,6 +100,11 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
     let cancelled = false;
     const timer = setTimeout(async () => {
       const response = await fetch(haveStep === undefined ? "/login/relay" : `/login/relay?step=${haveStep}`, { cache: "no-store" }).catch(() => null);
+      if (response?.status === 429) {
+        // Polled too fast: keep what is shown and ask again.
+        if (!cancelled) setPolls((n) => n + 1);
+        return;
+      }
       const next = response ? await readView(response) : ({ state: "working" } as RelayClientView);
       if (!cancelled) apply(next);
     }, POLL_MS);

@@ -158,6 +158,15 @@ describe("RelayLogin", () => {
       await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("/queue"));
     });
 
+    it("treats a 429 from a too-fast poll as 'ask again', keeping what is shown", async () => {
+      const calls = mockServer(guidedViews());
+      await reachGuided(calls);
+      vi.mocked(fetch).mockImplementationOnce(async () => Response.json({ error: "slow_down" }, { status: 429 }));
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      expect(screen.getByTestId("guided-screenshot")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Password")).toBeNull();
+    });
+
     it("says so when the page changed under the user or the actions come too fast", async () => {
       const calls = mockServer(guidedViews());
       await reachGuided(calls);
