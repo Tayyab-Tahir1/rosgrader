@@ -1,1 +1,130 @@
 # Changelog
+
+## v0.9.0 — 2026-10-02
+
+### Features
+
+- **checker:** CHECKER_SANDBOX_NPROC and bwrap --disable-userns
+- **deploy:** systemd units, backup timer, install.sh and bwrap AppArmor profile
+- **deploy:** rosgrader CLI for versioned updates, rollback, status and backups
+- **web:** show the release version, add /healthz
+- **release:** release script, changelog generation and root package
+- **web:** copy review in the file, the section and a compare view
+- **web:** copy groups, matched sections and multi-peer compare data
+- **checker:** report matched line ranges per similar peer
+- **review:** reviewer actions in the workspace top bar, direct-POST refusal e2e, s9 screenshots
+- **review:** publish and responses-sheet append gated on approval, reviewer-only Apply, review mail tests, s9 e2e flows
+- **review:** /admin/review list and actions, reviewer buttons in the workspace, grader-side status chips and return notes, nav badge
+- **review:** effective reviewer setting, review state on grades, approve/return/edit-and-approve/approve-all, review mails
+- **ai:** bring-your-own-key AI suggestions for needs-you rows, redaction, provider layer, profile setup
+- **publish:** publish final grades to Moodle with preview, per-student retry, dry run in safe mode
+- **safety:** safe mode — guard module, read-only Moodle allowlist, sheet and mail gating, test grades, Go live, banner and settings
+- **invites:** emailed email-bound invites with resend, governance and reminder notifications
+- **mail:** outbox, nodemailer SMTP sender, templates, /admin/outbox and Gmail runbook
+- **review:** notice when a grade was made with an older sheet version (fix round 1, item 4)
+- **grades:** S4b — sheet-sync state for admins, save refusal tests, direct-POST and admin e2e
+- **review:** evidence drawer in the full-sheet layout; compact workspace tabs below xl
+- **review:** grading workspace on S8's GradingSheet, grade save, sheet append
+- **review:** workspace panes, submission file routes and similarity side-by-side
+- **review:** checker client, analysis-on-open cache and safe submission reader
+- **points:** admin adjustments, final-score overrides and the automatic late penalty
+- **admin:** overview matrix, graders, student timeline, tasks & courses, import/export, similarity, audit
+- **allocation:** Distribute with preview, Distribute new, drops pool, rebalance and reassign
+- **queue:** real grader queue with rotation warnings, drops and course switcher
+- **rubrics:** re-score existing grades with a newer sheet version
+- **rubrics:** admin rubric builder, grading-sheet pages and demo media
+- **rubric:** shared GradingSheet component with filters, auto/edited rows, keyboard and submit gating
+- **rubrics:** Google Form import with Numeric weights and Forms API images
+- **rubrics:** rubric model v2, media storage and persistence (rebased on S2, migration 0005)
+- **web:** per-client cap on starting Uni-ID attempts
+- **web:** real Uni-ID sign-in through the relay, manual token fallback, governance UI
+- **auth:** admin governance with removal proposals and votes
+- **relay:** Uni-ID login relay service with page state machine
+- **excel:** grading workbook import with dry-run plan, and export in the original layout
+- **google:** Forms rubric parser, Sheets response writer and weights reader
+- **moodle:** typed web-service client, course sync, file cache, multi-course and student codes
+- **db:** multi-course schema — courses, course_students, task course scoping, grading marks
+- **checker:** configurable build-dir severity for only-desired-files (default almost)
+- **checker:** schema_version, report status/reason and whitespace-normalised row keys
+- add per-request nonce CSP and tighten security headers
+- collapse nav to an icon rail below xl for dense screens
+- add clickable mockup of queue, review, overview, users and login
+- add synthetic mockup data
+- add app shell, login gate routes and users admin
+- add course-local date formatting and Python highlighter
+- **checker:** analysis pipeline, FastAPI service and CLI with golden reports
+- **checker:** winnowing similarity against peer submissions
+- **checker:** bubblewrap colcon build sandbox with graceful skip
+- **tasks:** rubric specs for tasks 1, 2, 3.1 and 3.2 with form coverage test
+- **checker:** MuJoCo MJCF geometry, joint and inertia checks
+- **checker:** rclpy node checks from static AST facts
+- **checker:** check registry with file-layout and package checks
+- **checker:** safe unpack of zip/tar/dir submissions with bomb and traversal guards
+- **checker:** report contract models and JSON schema
+- add design tokens and shadcn/ui primitives
+- wire session cookies, proxy gate and admin-only audit reads
+- add invite-only login gate, sessions and user admin
+- add Drizzle schema, migrations and SQLite bootstrap
+- add AES-256-GCM envelope crypto and token helpers
+
+### Fixes
+
+- **deploy:** round 2 — lock advances on success, restore point written on success, current switched only after the restore
+- **deploy:** data-safety fix round 1 (restore point, recover, failed-update copy, downgrade guard)
+- **deploy:** drop PrivateTmp from the checker unit so bwrap can create user namespaces
+- **deploy:** clear start-limit state before every deliberate restart
+- **deploy:** roll back on any failure after the point of no return, pin GitHub host key, harden units
+- review round on fix round 2 (panel files from regions, abort signal on timeout, fixed hit order)
+- **web:** serve only region-named peer files, mark stale peers in the panel, drop dead queued comparisons
+- **checker:** starter code splits copies on both sides; bound the region cost across many files
+- **web:** serve only peer files the hit names, pick the peer file by line, drop resubmitted peers
+- **checker:** linear region merge, starter-code gaps, trimmed region edges
+- review round on copy review
+- **review:** fix round 2 — legacy settle from publish evidence (one-shot), edit-and-approve refuses unseen changes, approve-all dedupes ids
+- **review:** fix round 1 — approval covers all student-visible text and what the reviewer saw, stale edits refused, legacy backfills, re-promoted reviewer, safe-mode rule for real grades, per-student reviewer check, lighter badge
+- **s9:** S5 follow-ups N1–N8 — exact go-live restore, safe-mode tombstones, linear redaction, teacher text, mail claim, publish claim time, JPEG EOI, letter folding
+- **publish:** claim each student before calling Moodle so concurrent Apply sends once (fix round 1, item 7)
+- **sheets:** held-back real grades are retryable and swept once live; SafeModeBlocked is never 'unknown' (fix round 1, item 6)
+- **ai:** no redirects, no echoed custom-server bodies, rate-limit slot reserved before any call (fix round 1, items 4+9)
+- **ai:** redact across diacritics, package metadata, home paths and the whole course; strip image metadata, screenshots off by default (fix round 1, item 3)
+- **mail:** suppress at enqueue, re-check per send, Go live suppresses queued mail; redact dev captures (fix round 1, items 2+8)
+- **safety:** test adjustments/overrides never leak past Go live; discard restores the superseded real grade (fix round 1, items 1+5)
+- **review:** viewing a rotation repeat also waits for the confirmation (fix round 1, item 3)
+- **review:** similarity peers below the task's flag threshold stay on the server (fix round 1, item 2)
+- **grades:** never duplicate a responses-sheet row on retry (fix round 1, item 1)
+- **review:** harden submission reading and grade save after slice-5 review
+- **s4:** review round — private rotation data, drops, +1 rotation, orphaned students, archived confirm loop
+- **media:** at most 3 unfinished uploads per user, stale parts purged on every call; picture downloads only from googleusercontent.com
+- **rubrics:** no sheets on archived-course or removed tasks; refuse imports without a form id
+- **rubrics:** strict answer shapes, one shared rounding rule, blank rows score 0, own-property lookups
+- **rubrics:** review round — autosave, upload and retry races, re-import safety, download and probe hardening
+- **media:** keep dynamic media paths out of Turbopack file tracing
+- **relay:** bounded MFA waits, short per-email window, sturdier log redaction
+- **governance:** adding admins can't sway removals; removed admins return as graders
+- **login:** no password in URLs, no open relay oracle, bounded start requests
+- **relay:** ship the in-page detector as plain source so it survives tsx
+- **google:** refuse duplicated header columns; USER_ENTERED-safe cells
+- **excel:** blank Done never resets done; export Done as x/blank like the real workbook
+- **moodle:** task slugs from real titles, removed assignments, archive/ordering races, null-tolerant schemas, download integrity, authorised file fetch, distribution eligibility
+- **db:** task removal/stale columns (migration 0004) and fail-loud boot on tasks without a course
+- **checker:** isolate /analyse in a timed child process and reject root/NUL paths
+- **checker:** cgroup scope, dropped capabilities, nproc 64 and no-root rule for the build sandbox
+- **checker:** follow MJCF frame/include, downgrade uncertain fails, test wheel body z axis
+- **checker:** unresolvable rclpy constructs warn instead of failing
+- **checker:** grade package name from package.xml/folder only, never the archive name
+- show auto-check results only for opened students in queue mock
+- cap sessions at 7 days and use __Host- cookie in production
+- require a localhost base URL for dev login
+- bind accounts to their Moodle identity on first login
+- make grader codes unique and set-once for graders
+- invites die with their creator's admin rights
+- anchor runtime data ignores to repo root and commit DataTable
+- show admin rule refusals instead of an error page
+- slide session cookie only on GET navigations
+- re-check admin inside immediate transactions
+- require 16-byte GCM tags and 12-byte IVs on decrypt
+- refuse with invite_used when an invite claim loses a race
+- reject control-character open redirects in next param
+- submit sign-out before the account menu unmounts
+- **checker:** harden against hostile archives, XML and sources found in review
+- **checker:** treat parser stack overflow on hostile sources as unparsable
