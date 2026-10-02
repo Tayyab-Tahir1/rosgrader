@@ -196,3 +196,17 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **Review (Opus)**: 0 CRITICAL/HIGH/MEDIUM; 3 LOW (prototype-key check in commands.ts, rare chooser stall after
   4 method lists, untested passkey-loop branch) → follow-up PR.
 - **Next**: v0.11.0 → newpc → live sign-in with the user (RELAY_TRACE_PROOFS=1 once) → confirm selectors.
+
+## 2026-10-02 — S16 follow-ups — ACCEPTED, merged (PR #19)
+- **Live check 1 (v0.11.0, user's account, structure-only trace)**: sign-in succeeded via the guided-step fallback.
+  Microsoft showed either a passkey page on login.microsoft.com with only a Back button (no other-way link), or a
+  new-UI "Approve sign in" page ("Sign in another way") the relay did not recognise; KMSI and Moodle ✔.
+- **Evidence (supervisor, fresh checkout `0212505`; merge tree identical)**: relay lint/tsc + 151 tests · test:deploy
+  109 · web lint/typecheck · 1222 tests ✓ (also under test:clock) · build ✓ · e2e 104 + 8.
+- **Built**: new-UI "Approve sign in" detection (number only from #idRichContext_DisplaySign or a single visible
+  stand-alone digit in the card **and** a "enter the number"-style cue; otherwise push), Back once on a passkey page,
+  stalled-chooser fix, Object.hasOwn status check, wait-ports E2E_PORT, approve_shape/after_other_way traces (no text).
+- **Review (Opus)**: 3 rounds — wrong-number-by-shape (MEDIUM) narrowed twice with mutation-checked tests; final round
+  verified by the supervisor.
+- **Next**: v0.11.1 → newpc → live check 2 (confirm Back target, number selector and cue wording) → trace off →
+  S17 (grading sheets in one step).
