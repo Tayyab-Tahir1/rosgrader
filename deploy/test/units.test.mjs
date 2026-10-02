@@ -21,7 +21,7 @@ test("the web unit serves next on 127.0.0.1:7810 from the current release", () =
 });
 
 test("no unit can listen beyond loopback", () => {
-  for (const f of readdirSync(DIR)) assert.doesNotMatch(unit(f), /0\.0\.0\.0|::\]?|-H\s+(?!127\.0\.0\.1)\S+/, f);
+  for (const f of readdirSync(DIR)) assert.doesNotMatch(directives(f), /0\.0\.0\.0|::\]?|-H\s+(?!127\.0\.0\.1)\S+/, f);
 });
 
 test("the three services load the env file, restart on failure, join the target and cap memory", () => {
@@ -100,4 +100,15 @@ test("a failing backup leaves a marker that `rosgrader status` shows", () => {
 test("the checker needs none of the relay's or the web app's secrets", () => {
   const line = unit("rosgrader-checker.service").match(/^UnsetEnvironment=(.*)$/m)?.[1] ?? "";
   assert.ok(line.split(/\s+/).includes("RELAY_SHARED_SECRET"));
+});
+
+// In a *user* systemd manager, PrivateTmp= / PrivateUsers= / PrivateNetwork= (and the other mount-namespace
+// sandboxing options) make systemd create an unprivileged user namespace for the service. Inside it the AppArmor
+// restriction on nested user namespaces applies: bubblewrap fails with EPERM (checker), and headless Chrome loses
+// its network (net::ERR_INTERNET_DISCONNECTED, so every Uni-ID login failed as moodle_unreachable). Verified on newpc
+// with systemd-run: only PrivateTmp=yes made the difference. No rosgrader unit may use them.
+test("no rosgrader unit uses a private namespace (PrivateTmp / PrivateUsers / PrivateNetwork and friends)", () => {
+  for (const f of readdirSync(DIR)) {
+    assert.doesNotMatch(directives(f), /^(PrivateTmp|PrivateUsers|PrivateNetwork|PrivateDevices|PrivateIPC|PrivateMounts|ProtectSystem|ProtectHome|ProtectProc|ReadOnlyPaths|InaccessiblePaths|TemporaryFileSystem|RestrictNamespaces)=/m, f);
+  }
 });

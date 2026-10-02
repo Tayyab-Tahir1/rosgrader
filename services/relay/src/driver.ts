@@ -85,6 +85,21 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const NET_ERROR = /net::ERR_[A-Z0-9_]+/;
+
+/**
+ * The `detail` of a failed first navigation to Moodle: the Chromium error code (e.g. `net::ERR_INTERNET_DISCONNECTED`)
+ * or `timeout`, so an operator can tell a DNS failure from a refused connection. Only the code is kept: the error
+ * message also carries the URL, which must never reach a log.
+ */
+export function navigationFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const code = NET_ERROR.exec(message)?.[0];
+  if (code) return `moodle_unreachable (${code})`;
+  if (error instanceof Error && error.name === "TimeoutError") return "moodle_unreachable (timeout)";
+  return "moodle_unreachable";
+}
+
 /**
  * The login state machine: page detection → action or state → next poll. One instance per attempt.
  * Flow: Moodle /auth/oidc → Microsoft (email, password, MFA, "Stay signed in?") → back on Moodle →
@@ -109,9 +124,9 @@ export class LoginDriver {
     page.setDefaultTimeout(timing.navTimeoutMs);
     try {
       await page.goto(`${normalizeWwwroot(this.deps.wwwroot)}${MOODLE.oidcStart}`, { waitUntil: "domcontentloaded" });
-    } catch {
+    } catch (error) {
       this.checkAborted();
-      throw new RelayError("moodle_error", "moodle_unreachable");
+      throw new RelayError("moodle_error", navigationFailure(error));
     }
     for (;;) {
       this.checkAborted();

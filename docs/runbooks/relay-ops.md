@@ -42,7 +42,7 @@ Web app (`apps/web/.env.local` / `~/.config/rosgrader/env`):
 | `ROSGRADER_MANUAL_LOGIN` | `0` | `1` forces the manual token sign-in on (escape hatch when no admin can sign in to toggle it). |
 | `ROSGRADER_TRUSTED_PROXY_HOPS` | `1` | Reverse proxies appending to `X-Forwarded-For` (Tailscale Funnel = 1). Web-side limits key on that hop from the right; entries further left are client-supplied and ignored. Serve the app on `127.0.0.1` so it's only reachable through the proxy. |
 
-## systemd user unit (sketch for S7)
+## systemd user unit (sketch for S7; the real one is `deploy/systemd/rosgrader-relay.service` — **no `PrivateTmp=` or other `Private*=`/`Protect*=` option: in a user manager they put the service in its own user namespace and headless Chrome loses its network**)
 
 `~/.config/systemd/user/rosgrader-relay.service`:
 
@@ -58,8 +58,6 @@ Environment=NODE_ENV=production
 ExecStart=/usr/bin/node node_modules/.bin/tsx src/main.ts
 Restart=on-failure
 RestartSec=5
-# Chrome needs /tmp for its throwaway profile; nothing else is written.
-PrivateTmp=yes
 NoNewPrivileges=yes
 MemoryMax=1500M
 TasksMax=512
@@ -137,6 +135,7 @@ No tracing, video, HAR or screenshots are ever recorded.
 | `interaction_required` + `blocked` / `ms_error` | Conditional access, locked account, AADSTS error. | User signs in normally once / contacts TalTech IT. |
 | `interaction_required` + `unexpected_page` or `stuck:*` | Microsoft changed a page. | Patch selectors (above); manual fallback meanwhile. |
 | `interaction_required` + `untrusted_origin` | Login redirected to a host not in `RELAY_IDP_ORIGINS` (e.g. a federated IdP). | Verify the host is legitimate, then add its origin. |
+| `moodle_error` + `moodle_unreachable (net::ERR_…)` | The relay's first navigation to Moodle failed; the log detail carries Chromium's error code (`net::ERR_INTERNET_DISCONNECTED`, `ERR_NAME_NOT_RESOLVED`, `ERR_CONNECTION_REFUSED`, or `timeout`). `ERR_INTERNET_DISCONNECTED` right after a deploy means the unit runs in a private namespace (see the unit note below). | Check network/DNS from newpc; make sure the relay unit has no `PrivateTmp=`/`Private*=` option. |
 | `moodle_error` + `login_page` / `error_page` | Moodle rejected the OIDC callback (account not linked, auth_oidc error). | Check the account in Moodle. |
 | `moodle_error` + `launch_no_token` / `token_*` | Mobile service disabled, `typeoflogin` changed, token md5 mismatch. | `tool_mobile_get_public_config`; check `RELAY_MOODLE_URL` exactly equals wwwroot. |
 | `timeout` | 3 minutes passed (slow MFA, hung page). | User retries. |
