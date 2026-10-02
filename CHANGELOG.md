@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.3 — 2026-10-02
+
+### Features
+
+- **relay:** log the host of a blocked navigation
+
 ## v0.9.2 — 2026-10-02
 
 ### Features
