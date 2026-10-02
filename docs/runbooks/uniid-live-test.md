@@ -52,7 +52,7 @@ npm run dev
 
 ## 3. Sign in
 
-1. Open <http://localhost:3000/login>. The user types their Uni-ID email + password and presses **Sign in with Uni-ID**.
+1. Open <http://localhost:3000/login>. The user types their Uni-ID email + password in the **Sign in** panel (labelled *TalTech account*) and presses **Sign in**.
    The email must be the bootstrap email (first run) — anyone else needs an invite first (the relay is only
    contacted for admissible emails) — and it must equal the Moodle **profile** email.
 2. Expected: "Signing in…" → one of **number match** (big number), **Check your phone** (push) or **Enter the code**
@@ -60,6 +60,9 @@ npm run dev
 3. Record, from terminal A, the sequence of `driver.page` kinds (e.g. `email → password → number_match → kmsi`)
    and any `attempt.error` `code`/`detail`. Nothing sensitive is in these lines.
 4. Also try once: **Use a verification code instead** on the number/push screen (switch to TOTP), and **Cancel**.
+5. Note the Moodle **username** of the account (Admin → Users after sign-in, or the profile page in Moodle): is it the
+   full UPN (`first.last@taltech.ee`) or only `first.last`? Only in the second case set
+   `ROSGRADER_MOODLE_USERNAME_LOCALPART=1` on the server ([microsoft-app-registration.md](microsoft-app-registration.md)).
 
 If it fails: note `code`/`detail`, rerun with `RELAY_HEADLESS=0`, open DevTools on the stuck page, and compare the
 ids/texts with `services/relay/src/selectors.ts` (entries marked `?` are unverified). Patch the table there.

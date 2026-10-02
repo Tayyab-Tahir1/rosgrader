@@ -73,8 +73,14 @@ into newpc's settings file, never into chat or the repository.
   chose the address. The first Microsoft sign-in binds the account's Entra object id to the ROSGrader user (audited,
   `auth.ms_bound`); a different Microsoft account for the same email is refused afterwards.
 - Someone who joined through Microsoft and later signs in with the password form (or connects Moodle) must use the
-  Moodle account whose **username** is their UPN (or its part before `@`); a Moodle account that only shares their
-  profile email is refused with *"This Moodle account doesn't match your TalTech sign-in. Use Sign in with Microsoft."* ROSGrader keeps no Microsoft access or refresh token, only the identity.
+  Moodle account whose **username** is their full UPN; a Moodle account that only shares their profile email is
+  refused with *"This Moodle account doesn't match your TalTech sign-in. Use Sign in with Microsoft."* (on Admin →
+  Moodle connection: *"This Moodle account isn't yours: its username must be your TalTech username (…)"*). If this
+  Moodle's usernames have no domain (`first.last`), set `ROSGRADER_MOODLE_USERNAME_LOCALPART=1` so the UPN's part
+  before `@` matches; the Uni-ID live test (`uniid-live-test.md`, step 3.5) shows which applies.
+- **An existing user whose stored email is not their UPN:** in Admin → Users, open the user and set their **TalTech
+  username (UPN)** (only while they are not yet linked to a Microsoft account). Their next Microsoft sign-in then
+  links by that UPN. ROSGrader keeps no Microsoft access or refresh token, only the identity.
 
 ## When sign-in with Microsoft fails
 | Message on the sign-in page | Meaning / what to do |
@@ -84,7 +90,7 @@ into newpc's settings file, never into chat or the repository.
 | "That sign-in took too long or was started in another tab" | The 10-minute flow cookie expired or did not match; start again. |
 | "Microsoft's answer couldn't be verified" | ID token signature, audience, nonce or expiry failed. Check the server clock and `MS_CLIENT_ID`. |
 | "Microsoft didn't complete the sign-in" | Token exchange refused: usually an expired or wrong `MS_CLIENT_SECRET` (see below). |
-| "You're signed in, but not invited" | Not an active user, invite or the bootstrap admin. Send an invite (bound to their UPN or email). An existing user whose stored email is not their UPN needs the UPN as their email or username. |
+| "You're signed in, but not invited" | Not an active user, invite or the bootstrap admin. Send an invite (bound to their UPN or email). An existing user whose stored email is not their UPN: set their **TalTech username (UPN)** in Admin → Users. |
 
 Turning password sign-in off (Admin → Settings → Sign-in options) hides the Uni-ID password form and refuses relay
 attempts. The manual token sign-in stays as the escape hatch; switch it off separately if it is on.
