@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { assertStudentAccess } from "@/lib/allocation/access";
+import { activeUser, assertStudentAccess } from "@/lib/allocation/access";
 import { assertRotationConfirmedToView } from "@/lib/allocation/drops";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
@@ -45,6 +45,11 @@ export interface CopyGroup {
 export interface SimilarityGroup extends Omit<CopyGroup, "members"> {
   members: SimilaritySide[];
   level: Exclude<SimilarityLevel, "none">;
+  /**
+   * Where "Compare all" opens: the member whose own result lists the most others (lowest id on a tie), their strongest
+   * matches first (at most three, the compare view's columns), and the most widely shared file.
+   */
+  anchor: { studentId: number; peers: number[]; file: string | null };
 }
 
 /**
@@ -89,6 +94,34 @@ export function copyGroups(results: StudentMatches[], flag: number): CopyGroup[]
     .sort((x, y) => y.maxScore - x.maxScore || x.id - y.id);
 }
 
+function anchorOf(group: CopyGroup, results: StudentMatches[], flag: number): SimilarityGroup["anchor"] {
+  const own = (id: number) =>
+    (results.find((r) => r.studentId === id)?.hits ?? [])
+      .filter((h) => h.score >= flag && h.studentId !== id && group.members.includes(h.studentId))
+      .sort((a, b) => b.score - a.score || a.studentId - b.studentId);
+  const best = group.members.map((id) => ({ id, hits: own(id) })).sort((a, b) => b.hits.length - a.hits.length || a.id - b.id)[0];
+  return { studentId: best.id, peers: best.hits.slice(0, MAX_COMPARE_PEERS).map((h) => h.studentId), file: best.hits[0]?.sharedFiles[0] ?? group.sharedFiles[0] ?? null };
+}
+
+/** Every submission of the task with the checker result of its current version (nothing for the ones not analysed). */
+function taskMatches(db: Reader, taskId: number) {
+  const subs = db.select().from(submissions).where(eq(submissions.taskId, taskId)).all();
+  const ids = subs.map((s) => s.id);
+  const runs = ids.length
+    ? db.select().from(analysisRuns).where(and(inArray(analysisRuns.submissionId, ids), eq(analysisRuns.status, "done"))).orderBy(desc(analysisRuns.id)).all()
+    : [];
+  const reports = new Map<number, NonNullable<ReturnType<typeof parseReport>>>();
+  const results: StudentMatches[] = [];
+  for (const sub of subs) {
+    const run = runs.find((r) => r.submissionId === sub.id && r.versionHash === sub.versionHash);
+    const report = run ? parseReport(run.report) : null;
+    if (!report) continue;
+    reports.set(sub.id, report);
+    results.push({ studentId: sub.studentId, hits: similarityHits(report) });
+  }
+  return { subs, results, analysed: reports.size, reports };
+}
+
 /**
  * Pairs of students of a task whose latest analysis (current submission version) reports a similarity at or above
  * the task's flag threshold. A pair seen from both sides is listed once with the higher score. Admin only.
@@ -100,11 +133,7 @@ export function similarityPairs(
 ): { pairs: SimilarityPair[]; groups: SimilarityGroup[]; analysed: number; thresholds: { flag: number; strong: number } } {
   assertAdmin(db, actor);
   const thresholds = taskSettingsOf(db, taskId).similarity;
-  const subs = db.select().from(submissions).where(eq(submissions.taskId, taskId)).all();
-  const ids = subs.map((s) => s.id);
-  const runs = ids.length
-    ? db.select().from(analysisRuns).where(and(inArray(analysisRuns.submissionId, ids), eq(analysisRuns.status, "done"))).orderBy(desc(analysisRuns.id)).all()
-    : [];
+  const { subs, results, analysed, reports } = taskMatches(db, taskId);
   const people = new Map(db.select({ id: students.id, name: students.fullName, code: students.code }).from(students).all().map((s) => [s.id, s]));
   const names = new Map(db.select({ id: users.id, name: users.fullName }).from(users).all().map((u) => [u.id, u.name]));
   const allocBy = new Map(db.select().from(allocations).where(eq(allocations.taskId, taskId)).all().map((a) => [a.studentId, a.graderId]));
@@ -127,14 +156,9 @@ export function similarityPairs(
     };
   };
   const best = new Map<string, SimilarityPair>();
-  const results: StudentMatches[] = [];
-  let analysed = 0;
   for (const sub of subs) {
-    const run = runs.find((r) => r.submissionId === sub.id && r.versionHash === sub.versionHash);
-    const report = run ? parseReport(run.report) : null;
+    const report = reports.get(sub.id);
     if (!report) continue;
-    analysed += 1;
-    results.push({ studentId: sub.studentId, hits: similarityHits(report) });
     for (const hit of similarityHits(report)) {
       const level = similarityLevel(hit.score, thresholds);
       if (level === "none" || hit.studentId === sub.studentId) continue;
@@ -150,8 +174,57 @@ export function similarityPairs(
     ...g,
     members: g.members.map(side),
     level: similarityLevel(g.maxScore, thresholds) as Exclude<SimilarityLevel, "none">,
+    anchor: anchorOf(g, results, thresholds.flag),
   }));
   return { pairs: [...best.values()].sort((p, q) => q.score - p.score), groups, analysed, thresholds };
+}
+
+/** The "Copy group of N" chip of one student in a list. */
+export interface CopyBadge {
+  /** Students in the whole copy group, the student included. */
+  size: number;
+  /** The members the viewer may see by name (admins: all; graders: the students that matched this one). */
+  members: { name: string; code: string | null }[];
+  /** Group members that are not listed (graders only). */
+  hidden: number;
+  strong: boolean;
+}
+
+/**
+ * Chips for the queue and the review list: every student in a copy group of the task, keyed by student id. The group
+ * is the union-find group (see `copyGroups`); names follow the access rule — a grader learns the names of the students
+ * that matched their own student, never of the rest of a chain.
+ */
+export function copyBadges(db: Reader, actor: Actor, taskId: number): Map<number, CopyBadge> {
+  const user = activeUser(db, actor);
+  const thresholds = taskSettingsOf(db, taskId).similarity;
+  const { results } = taskMatches(db, taskId);
+  const groups = copyGroups(results, thresholds.flag);
+  const direct = new Map<number, Set<number>>();
+  for (const result of results) {
+    for (const hit of result.hits) {
+      if (hit.studentId === result.studentId || hit.score < thresholds.flag) continue;
+      direct.set(result.studentId, (direct.get(result.studentId) ?? new Set()).add(hit.studentId));
+      direct.set(hit.studentId, (direct.get(hit.studentId) ?? new Set()).add(result.studentId));
+    }
+  }
+  const memberIds = groups.flatMap((g) => g.members);
+  const people = new Map(
+    (memberIds.length ? db.select({ id: students.id, name: students.fullName, code: students.code }).from(students).where(inArray(students.id, memberIds)).all() : []).map((p) => [p.id, p]),
+  );
+  const badges = new Map<number, CopyBadge>();
+  for (const group of groups) {
+    for (const id of group.members) {
+      const visible = group.members.filter((m) => m !== id && (user.role === "admin" || direct.get(id)?.has(m)));
+      badges.set(id, {
+        size: group.members.length,
+        members: visible.map((m) => ({ name: people.get(m)?.name ?? `Student #${m}`, code: people.get(m)?.code ?? null })),
+        hidden: group.members.length - 1 - visible.length,
+        strong: group.maxScore >= thresholds.strong,
+      });
+    }
+  }
+  return badges;
 }
 
 /**

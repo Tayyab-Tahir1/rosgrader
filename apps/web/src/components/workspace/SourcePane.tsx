@@ -1,13 +1,28 @@
 "use client";
 
 import { Download } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { CopyNotice } from "@/components/similarity/CopyNotice";
+import type { CopyPeer } from "@/components/similarity/types";
 import { CodeViewer } from "@/components/review/CodeViewer";
+import type { CopySection } from "@/lib/checker-client/regions";
+import { CopyCodeViewer } from "./CopyCodeViewer";
 import type { WsEntry } from "./types";
 
-/** Code (line anchors from evidence) or image of one submission file, fetched from the review's file route. */
-export function SourcePane({ base, entry, line }: { base: string; entry: WsEntry | null; line?: number }) {
+/** Copy review of the open file: who matches it, where, and how to compare. */
+export interface FileCopyInfo {
+  peers: CopyPeer[];
+  sections: CopySection[];
+  onCompare: (peers: number[], line: number | null) => void;
+}
+
+/**
+ * Code (line anchors from evidence) or image of one submission file, fetched from the review's file route. A file
+ * that matches other students gets a notice bar and its copied sections highlighted.
+ */
+export function SourcePane({ base, entry, line, copy, scrollTo }: { base: string; entry: WsEntry | null; line?: number; copy?: FileCopyInfo; scrollTo?: { line: number; seq: number } | null }) {
   const [state, setState] = useState<{ path: string; text?: string; error?: string } | null>(null);
+  const peerMap = useMemo(() => new Map((copy?.peers ?? []).map((p) => [p.studentId, p])), [copy?.peers]);
   const url = entry ? `${base}/file?path=${encodeURIComponent(entry.path)}` : null;
   useEffect(() => {
     if (!entry || entry.kind !== "text" || !url) return;
@@ -43,5 +58,25 @@ export function SourcePane({ base, entry, line }: { base: string; entry: WsEntry
   }
   if (!state || state.path !== entry.path) return <p className="p-6 text-[0.8125rem] text-ink-3">Opening {entry.path}…</p>;
   if (state.error) return <p className="p-6 text-[0.8125rem] text-danger">{state.error}</p>;
-  return <CodeViewer path={entry.path} source={state.text ?? ""} highlightLine={line} />;
+  if (!copy || copy.peers.length === 0) return <CodeViewer path={entry.path} source={state.text ?? ""} highlightLine={line} />;
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <CopyNotice peers={copy.peers} onCompare={(ids) => copy.onCompare(ids, null)} />
+      <div className="min-h-0 flex-1">
+        {copy.sections.length > 0 ? (
+          <CopyCodeViewer
+            path={entry.path}
+            source={state.text ?? ""}
+            highlightLine={line}
+            scrollTo={scrollTo}
+            sections={copy.sections}
+            peers={peerMap}
+            onCompare={(request) => copy.onCompare(request.peers, request.line)}
+          />
+        ) : (
+          <CodeViewer path={entry.path} source={state.text ?? ""} highlightLine={line} />
+        )}
+      </div>
+    </div>
+  );
 }

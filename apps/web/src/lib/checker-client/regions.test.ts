@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseReport, similarityHits } from "./report";
-import { adjacentSection, anchorsOf, copyCountsByPath, invertAnchors, mapLine, type MatchedRegion, sameFile, sectionsForFile } from "./regions";
+import { adjacentSection, anchorsOf, bestFile, copyCountsByPath, firstMatch, invertAnchors, mapLine, type MatchedRegion, peersForFile, sameFile, sectionsForFile } from "./regions";
 
 const region = (file: string, lines: [number, number], peerFile = file, peerLines: [number, number] = lines): MatchedRegion => ({ file, lines, peerFile, peerLines, tokens: 40 });
 
@@ -72,15 +72,28 @@ describe("copied sections", () => {
     ]);
   });
 
-  it("counts the distinct peers per file", () => {
-    const counts = copyCountsByPath(
-      [
-        { studentId: 7, regions: [region("pkg/a.py", [1, 5]), region("pkg/a.py", [9, 12])] },
-        { studentId: 8, regions: [region("pkg/a.py", [1, 5]), region("pkg/b.py", [1, 5])] },
-      ],
-      ["pkg/a.py", "pkg/b.py", "pkg/c.py"],
-    );
-    expect(Object.fromEntries(counts)).toEqual({ "pkg/a.py": 2, "pkg/b.py": 1 });
+  it("lists and counts the distinct peers per file, by region or by shared file name", () => {
+    const peers = [
+      { studentId: 7, sharedFiles: ["a.py"], regions: [region("pkg/a.py", [1, 5]), region("pkg/a.py", [9, 12])] },
+      { studentId: 8, sharedFiles: [], regions: [region("pkg/a.py", [1, 5]), region("pkg/b.py", [1, 5])] },
+      { studentId: 9, sharedFiles: ["c.py"], regions: [] }, // an older report: no regions, shared names only
+    ];
+    expect(peersForFile(peers, "pkg/a.py")).toEqual([7, 8]);
+    expect(peersForFile(peers, "pkg/c.py")).toEqual([9]);
+    expect(peersForFile(peers, "pkg/d.py")).toEqual([]);
+    expect(Object.fromEntries(copyCountsByPath(peers, ["pkg/a.py", "pkg/b.py", "pkg/c.py", "pkg/d.py"]))).toEqual({ "pkg/a.py": 2, "pkg/b.py": 1, "pkg/c.py": 1 });
+  });
+
+  it("finds the file with the most matched tokens, and the first match in tree order", () => {
+    const big = { ...region("pkg/b.py", [1, 50]), tokens: 300 };
+    const peers = [{ studentId: 7, sharedFiles: ["a.py"], regions: [region("pkg/a.py", [20, 25]), region("pkg/a.py", [3, 8]), big] }];
+    expect(bestFile(peers)).toBe("pkg/b.py");
+    expect(bestFile([{ studentId: 1, sharedFiles: ["only.py"], regions: [] }])).toBe("only.py");
+    expect(bestFile([])).toBeNull();
+    expect(firstMatch(peers, ["pkg/a.py", "pkg/b.py"])).toEqual({ file: "pkg/a.py", line: 3 });
+    expect(firstMatch(peers, ["pkg/b.py", "pkg/a.py"])).toEqual({ file: "pkg/b.py", line: 1 });
+    expect(firstMatch([{ studentId: 1, sharedFiles: ["only.py"], regions: [] }], ["x/only.py"])).toEqual({ file: "x/only.py", line: null });
+    expect(firstMatch(peers, ["pkg/z.py"])).toBeNull();
   });
 
   it("steps to the next and previous section, wrapping around", () => {

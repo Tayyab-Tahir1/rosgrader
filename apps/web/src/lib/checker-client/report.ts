@@ -38,16 +38,18 @@ const region = z
   .loose()
   .refine((r) => r.lines[0] <= r.lines[1] && r.peer_lines[0] <= r.peer_lines[1]);
 
-/** Matched line ranges arrived with checker 0.2.0: older reports have none, a malformed range is skipped. */
+/**
+ * Matched line ranges arrived with checker 0.2.0: older reports have none, a malformed range is skipped. They stay in
+ * the checker's own (snake_case) shape here — the parsed report is stored and parsed again — and become
+ * `MatchedRegion`s in `similarityHits`.
+ */
 const regions = z
   .array(z.unknown())
   .default([])
-  .transform((items): MatchedRegion[] =>
-    items.flatMap((item) => {
-      const r = region.safeParse(item);
-      return r.success ? [{ file: r.data.file, lines: r.data.lines, peerFile: r.data.peer_file, peerLines: r.data.peer_lines, tokens: r.data.tokens }] : [];
-    }),
-  );
+  .transform((items) => items.flatMap((item) => {
+    const r = region.safeParse(item);
+    return r.success ? [r.data] : [];
+  }));
 
 const similarity = z.object({ peer_id: z.string(), score: z.number(), shared_files: z.array(z.string()).default([]), regions }).loose();
 
@@ -135,7 +137,12 @@ export function similarityHits(report: CheckerReport): SimilarityHit[] {
   const hits: SimilarityHit[] = [];
   for (const s of report.similarity) {
     const studentId = peerStudentId(s.peer_id);
-    if (studentId !== null) hits.push({ studentId, score: s.score, sharedFiles: s.shared_files, regions: s.regions });
+    if (studentId !== null) hits.push({
+        studentId,
+        score: s.score,
+        sharedFiles: s.shared_files,
+        regions: s.regions.map((r): MatchedRegion => ({ file: r.file, lines: r.lines, peerFile: r.peer_file, peerLines: r.peer_lines, tokens: r.tokens })),
+      });
   }
   return hits.sort((a, b) => b.score - a.score || a.studentId - b.studentId);
 }

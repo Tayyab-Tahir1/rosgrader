@@ -58,14 +58,44 @@ export function sectionsForFile(peers: PeerRegions[], file: string): CopySection
   return sections;
 }
 
-/** Distinct peers with a region in each of the given tree paths (paths without any are left out). */
-export function copyCountsByPath(peers: PeerRegions[], paths: string[]): Map<string, number> {
+export interface PeerMatch extends PeerRegions {
+  /** Plain names of this student's files that match (older reports carry no regions, only these). */
+  sharedFiles: string[];
+}
+
+const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+
+/** Peers whose match touches the tree path `path`: a region in it, or its plain name among the shared files. */
+export function peersForFile(peers: PeerMatch[], path: string): number[] {
+  return peers.filter((p) => p.regions.some((r) => sameFile(r.file, path)) || p.sharedFiles.includes(baseName(path))).map((p) => p.studentId);
+}
+
+/** Distinct peers per tree path (paths without any peer are left out). */
+export function copyCountsByPath(peers: PeerMatch[], paths: string[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const path of paths) {
-    const n = peers.filter((p) => p.regions.some((r) => sameFile(r.file, path))).length;
+    const n = peersForFile(peers, path).length;
     if (n > 0) counts.set(path, n);
   }
   return counts;
+}
+
+/** The file (checker path, else a shared plain name) holding the most matched tokens — where "Compare all" starts. */
+export function bestFile(peers: PeerMatch[]): string | null {
+  const tokens = new Map<string, number>();
+  for (const r of peers.flatMap((p) => p.regions)) tokens.set(r.file, (tokens.get(r.file) ?? 0) + r.tokens);
+  const top = [...tokens.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+  return top?.[0] ?? peers.flatMap((p) => p.sharedFiles)[0] ?? null;
+}
+
+/** The first copied spot in tree order: the first of `paths` with a match, at its first matched line (null without regions). */
+export function firstMatch(peers: PeerMatch[], paths: string[]): { file: string; line: number | null } | null {
+  for (const path of paths) {
+    if (peersForFile(peers, path).length === 0) continue;
+    const line = sectionsForFile(peers, path)[0]?.start ?? null;
+    return { file: path, line };
+  }
+  return null;
 }
 
 /** The section after (`dir` 1) or before (`dir` −1) `line`, wrapping around; `null` line starts from the edge. */

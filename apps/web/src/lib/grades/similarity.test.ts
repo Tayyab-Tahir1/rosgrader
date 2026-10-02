@@ -4,7 +4,7 @@ import { AccessDeniedError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { updateTaskSettings } from "./settings";
-import { copyGroups, similarityPairs } from "./similarity";
+import { copyBadges, copyGroups, similarityPairs } from "./similarity";
 
 describe("similarity pairs", () => {
   let db: Db;
@@ -102,5 +102,61 @@ describe("copy groups", () => {
     expect(groups).toHaveLength(1);
     expect(groups[0].members.map((m) => m.name)).toEqual(["Student 01", "Student 02", "Student 03"]);
     expect(groups[0]).toMatchObject({ maxScore: 0.8, level: "strong" });
+    // "Compare all" opens the member that itself lists the most others, with their strongest matches first
+    expect(groups[0].anchor).toEqual({ studentId: s1.id, peers: [s2.id, s3.id], file: "random_walker.py" });
+  });
+
+  it("anchors a chain on the middle student, who lists both others", () => {
+    testEnv();
+    const db = memoryDb();
+    const admin = makeUser(db, "admin", "Admin", "a@example.test");
+    const course = makeCourse(db, 1);
+    const t = makeTask(db, course.id, "Task 2", 2, null);
+    const [s1, s2, s3] = makeStudents(db, course.id, 3, 0);
+    const subs = [s1, s2, s3].map((s) => makeSubmission(db, t.id, s.id));
+    const rows = { pass: 1, fail: 0, needsHuman: 0 };
+    makeAnalysis(db, subs[0], rows, [{ studentId: s2.id, score: 0.6 }]);
+    makeAnalysis(db, subs[1], rows, [{ studentId: s1.id, score: 0.6 }, { studentId: s3.id, score: 0.9 }]);
+    makeAnalysis(db, subs[2], rows, [{ studentId: s2.id, score: 0.9 }]);
+    const { groups } = similarityPairs(db, { id: admin.id, role: "admin" }, t.id);
+    expect(groups[0].anchor).toMatchObject({ studentId: s2.id, peers: [s3.id, s1.id] });
+  });
+});
+
+describe("copy badges for the lists", () => {
+  function chain() {
+    testEnv();
+    const db = memoryDb();
+    const admin = makeUser(db, "admin", "Admin", "a@example.test");
+    const grader = makeUser(db, "grader", "Grader", "g@example.test");
+    const course = makeCourse(db, 1);
+    const t = makeTask(db, course.id, "Task 2", 2, null);
+    const [s1, s2, s3, s4] = makeStudents(db, course.id, 4, 0);
+    const subs = [s1, s2, s3, s4].map((s) => makeSubmission(db, t.id, s.id));
+    const rows = { pass: 1, fail: 0, needsHuman: 0 };
+    // 1 — 2 — 3 is a chain (1 and 3 never matched each other); 4 is alone
+    makeAnalysis(db, subs[0], rows, [{ studentId: s2.id, score: 0.6 }]);
+    makeAnalysis(db, subs[1], rows, [{ studentId: s1.id, score: 0.6 }, { studentId: s3.id, score: 0.9 }]);
+    makeAnalysis(db, subs[2], rows, [{ studentId: s2.id, score: 0.9 }]);
+    makeAnalysis(db, subs[3], rows, [{ studentId: s1.id, score: 0.2 }]);
+    return { db, t, admin, grader, ids: [s1.id, s2.id, s3.id, s4.id] };
+  }
+
+  it("gives every member the group size; admins see all names, graders only the students that matched theirs", () => {
+    const { db, t, admin, grader, ids } = chain();
+    const asAdmin = copyBadges(db, { id: admin.id, role: "admin" }, t.id);
+    expect(asAdmin.get(ids[0])).toMatchObject({ size: 3, strong: true, hidden: 0 });
+    expect(asAdmin.get(ids[0])?.members.map((m) => m.name)).toEqual(["Student 02", "Student 03"]);
+    expect(asAdmin.has(ids[3])).toBe(false);
+
+    const asGrader = copyBadges(db, { id: grader.id, role: "grader" }, t.id);
+    expect(asGrader.get(ids[0])).toMatchObject({ size: 3, hidden: 1 });
+    expect(asGrader.get(ids[0])?.members.map((m) => m.name)).toEqual(["Student 02"]);
+    expect(asGrader.get(ids[1])?.members.map((m) => m.name)).toEqual(["Student 01", "Student 03"]);
+  });
+
+  it("refuses an inactive user", () => {
+    const { db, t, grader } = chain();
+    expect(() => copyBadges(db, { id: grader.id + 999, role: "grader" }, t.id)).toThrow(AccessDeniedError);
   });
 });
