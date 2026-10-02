@@ -1,4 +1,4 @@
-# S16 brief — worker `rosgrader-s14-msauth` (after S15) — pick a relayable method instead of the passkey
+# S16 brief — worker `rosgrader-s14-msauth` (now; S15 cancelled) — pick a relayable method instead of the passkey
 
 **User decision and evidence (2026-10-02).** The user's TalTech Security info (mysignins.microsoft.com) lists:
 - Password;
@@ -10,9 +10,11 @@
 So Microsoft picks the passkey first (system-preferred MFA). TalTech still allows Authenticator approval, reachable
 through Microsoft's "Other ways to sign in" link. The relay currently gives up on the passkey page with
 `needs_browser`. Make it take the other way, and let the user choose among the methods that can be relayed. A passkey
-can never be relayed (a QR code or hybrid passkey needs Bluetooth near newpc), so it stays the hand-off.
+can never be relayed (a QR code or hybrid passkey needs Bluetooth near newpc).
 
-Branch **`s16-choose-method`** from `origin/main` after S15 is merged (the supervisor will tell you). Draft PR
+**Update 2026-10-02 (user):** the user does **not** want the manual token sign-in; S15 is **cancelled** (do not open or continue it). Start S16 now from `origin/main`. You may bring over S15's e2e split (option A′: `playwright.microsoft.config.ts`, `e2e/support/servers.ts`, the `test:e2e` line in `apps/web/package.json`) because it makes the main e2e server match production (Microsoft off); nothing else from S15.
+
+Branch **`s16-choose-method`** from `origin/main`. Draft PR
 "S16: choose a sign-in method". The rules are the same as in S14 and S15.
 
 **Allowed paths:**
@@ -73,8 +75,13 @@ Branch **`s16-choose-method`** from `origin/main` after S15 is merged (the super
    - the existing number-match, approve-wait, code and call-wait views follow it.
    - The code view says "Enter the code from your authenticator app" or "Enter the code we texted to you", depending
      on `via`.
-8. All hand-off rules from S14 and S15 are unchanged. Only a `needs_browser` that still happens after the other way
-   was tried leads to the manual page, or to Microsoft once it is configured.
+8. **When nothing relayable is left** (the `needs_browser` that still happens after the other way was tried):
+   - Microsoft configured → the S14 hand-off, unchanged.
+   - Otherwise → **no manual page**. Show a clear, final message that tells the user how to fix it themselves:
+     "Your account only offers a passkey here, which can't be used through ROSGrader. Open
+     mysignins.microsoft.com/security-info, add or keep **Microsoft Authenticator** (notification), then try again."
+     Link the address (top-level, `rel="noreferrer noopener"`). Remove "Use the manual sign-in" from every message.
+   - The manual sign-in code stays (admin switch, default off); just never point users to it from the login flow.
 
 ## Tests
 - **Relay** (pages served by the fake SSO, synthetic):
@@ -83,7 +90,7 @@ Branch **`s16-choose-method`** from `origin/main` after S15 is merged (the super
   - `preferredMethod` auto-pick, and the chooser shown when that method is not offered;
   - SMS code;
   - call wait;
-  - passkey with no other way → `needs_browser`;
+  - passkey with no other way → `needs_browser` → the self-help message (no manual link) when Microsoft is unconfigured;
   - the other-way link loops back to the passkey page → `needs_browser`;
   - only passkey/FIDO options → `needs_browser`;
   - a forged `choose` id → ignored;
