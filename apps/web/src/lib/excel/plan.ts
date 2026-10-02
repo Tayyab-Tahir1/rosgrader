@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { assertAdmin } from "@/lib/auth/authorize";
-import type { Actor } from "@/lib/auth/types";
+import { type Actor, DomainError } from "@/lib/auth/types";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import {
@@ -18,6 +18,8 @@ import { assertCourseWritable } from "@/lib/moodle/course-guard";
 import { detectCodeFromPackageName, previewStudentCode, applyStudentCode } from "@/lib/moodle/student-code";
 import {
   applyPendingHistory,
+  clipExcelName,
+  MAX_NEW_PENDING_GRADERS,
   type PendingAllocationChange,
   type PendingGraderPlan,
   pendingGradersOf,
@@ -153,9 +155,11 @@ function matchGrader(ctx: Context, excelName: string): GraderMatch {
   if (hits.length > 1) {
     return { excelName, status: "ambiguous", candidates: hits.map((u) => ({ userId: u.id, userName: u.fullName })) };
   }
-  if (key === "") return { excelName, status: "unmatched" };
-  const pending = ctx.pending.get(key);
-  if (!pending || pending.claimedBy === null) return { excelName, status: "pending", nameKey: key };
+  const name = clipExcelName(excelName);
+  const nameKey = foldName(name);
+  if (nameKey === "") return { excelName, status: "unmatched" };
+  const pending = ctx.pending.get(nameKey);
+  if (!pending || pending.claimedBy === null) return { excelName: name, status: "pending", nameKey };
   // the name was claimed through an invite: its rows belong to that user now
   const claimer = ctx.graders.find((u) => u.id === pending.claimedBy);
   return claimer ? { excelName, status: "matched", userId: claimer.id, userName: claimer.fullName } : { excelName, status: "unmatched" };
@@ -264,6 +268,10 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
     if (g.status === "unmatched") plan.warnings.push(`Grader "${g.excelName}" matches no active user; allocations for them were not imported`);
   }
   plan.pendingGraders = summarisePending(plan.pendingAllocationChanges, ctx.pending);
+  const fresh = plan.pendingGraders.filter((p) => p.isNew).length;
+  if (fresh > MAX_NEW_PENDING_GRADERS) {
+    plan.warnings.push(`${fresh} grader names have no account — more than ${MAX_NEW_PENDING_GRADERS}; check the Grader column. Apply is refused.`);
+  }
   for (const o of wb.overview) {
     const name = foldName(`${o.firstName} ${o.lastName}`);
     for (const [slug, value] of Object.entries(o.tasks)) {
@@ -327,6 +335,10 @@ export function applyImport(
   return db.transaction((tx) => {
     assertCourseWritable(tx, courseId);
     const plan = computePlan(tx, courseId, wb);
+    const fresh = plan.pendingGraders.filter((p) => p.isNew).length;
+    if (fresh > MAX_NEW_PENDING_GRADERS) {
+      throw new DomainError("too_many_pending", `Too many grader names without an account (${fresh}); check the workbook's Grader column.`);
+    }
     const applied = { codes: 0, allocations: 0, marks: 0, pending: 0 };
 
     for (const c of plan.codeChanges) {
@@ -362,7 +374,7 @@ export function applyImport(
 
     audit(
       tx,
-      { actorId: actor.id, action: "excel.import", target: `course:${courseId}`, meta: { ...applied, unmatched: plan.unmatchedStudents.length, pendingGraders: plan.pendingGraders.map((p) => p.excelName) } },
+      { actorId: actor.id, action: "excel.import", target: `course:${courseId}`, meta: { ...applied, unmatched: plan.unmatchedStudents.length, pendingGraders: plan.pendingGraders.length } },
       now,
     );
     return { plan, applied };

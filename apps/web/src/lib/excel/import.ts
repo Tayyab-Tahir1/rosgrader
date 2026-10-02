@@ -17,6 +17,8 @@ export class WorkbookError extends Error {
 }
 
 const MAX_BYTES = 20 * 1024 * 1024;
+/** Rows read per sheet; a stray cell far down a sheet must not make the parser walk a million empty rows. */
+export const MAX_ROWS = 5000;
 const bufferSchema = z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= MAX_BYTES, "invalid size");
 
 /** Flatten every cell flavour exceljs can hand back (rich text, formulas, hyperlinks, dates) to plain text. */
@@ -71,7 +73,9 @@ function parseTaskSheet(sheet: ExcelJS.Worksheet, slug: string, warnings: string
     return col ? cellText(row.getCell(col).value) : "";
   };
   const rows: GradingRow[] = [];
-  for (let r = header.row + 1; r <= sheet.rowCount; r++) {
+  const last = Math.min(sheet.rowCount, header.row + MAX_ROWS);
+  if (sheet.rowCount > last) warnings.push(`Sheet "${sheet.name}": only the first ${MAX_ROWS} rows were read`);
+  for (let r = header.row + 1; r <= last; r++) {
     const row = sheet.getRow(r);
     const firstName = at(row, "eesnimi");
     const lastName = at(row, "perekonnanimi");
@@ -101,7 +105,9 @@ function parseOverview(sheet: ExcelJS.Worksheet, warnings: string[]): OverviewRo
     if (slug) taskCols.push([slug, col]);
   }
   const out: OverviewRow[] = [];
-  for (let r = header.row + 1; r <= sheet.rowCount; r++) {
+  const last = Math.min(sheet.rowCount, header.row + MAX_ROWS);
+  if (sheet.rowCount > last) warnings.push(`Sheet "${sheet.name}": only the first ${MAX_ROWS} rows were read`);
+  for (let r = header.row + 1; r <= last; r++) {
     const row = sheet.getRow(r);
     const get = (name: string) => (header.cols.get(name) ? cellText(row.getCell(header.cols.get(name)!).value) : "");
     const firstName = get("eesnimi");

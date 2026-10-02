@@ -3,6 +3,15 @@ import type { Db } from "@/lib/db/db";
 import { type PendingGrader, pendingAllocations, pendingGraders } from "@/lib/db/schema";
 
 type Reader = Pick<Db, "select">;
+
+/** Workbook names are untrusted: longer names are cut, and one import may create at most this many new ones. */
+export const MAX_EXCEL_NAME = 80;
+export const MAX_NEW_PENDING_GRADERS = 200;
+
+export function clipExcelName(name: string): string {
+  return name.trim().slice(0, MAX_EXCEL_NAME);
+}
+
 type Writer = Pick<Db, "select" | "insert" | "update">;
 
 /** A workbook grader with no account, kept with their rows until an invite made for them is redeemed (S19). */

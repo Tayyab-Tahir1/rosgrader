@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
-import { allocations, type Invite, invites, pendingAllocations, pendingGraders, type Role, type User, users } from "@/lib/db/schema";
+import { allocations, courses, type Invite, invites, pendingAllocations, pendingGraders, type Role, tasks, type User, users } from "@/lib/db/schema";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
 import { moodleBindAllowed } from "./microsoft/moodle-binding";
@@ -147,7 +147,14 @@ function claimPendingHistory(tx: Tx, invite: Invite, userId: number, now: Date):
     audit(tx, { actorId: userId, action: "history.claim_skipped", target: `invite:${invite.id}`, meta: { pendingGraderId: invite.pendingGraderId, claimedBy: pg?.claimedBy ?? null } }, now);
     return;
   }
-  const rows = tx.select().from(pendingAllocations).where(eq(pendingAllocations.pendingGraderId, pg.id)).all();
+  // only live work moves: rows of removed tasks or archived courses stay as history
+  const rows = tx
+    .select({ id: pendingAllocations.id, taskId: pendingAllocations.taskId, studentId: pendingAllocations.studentId })
+    .from(pendingAllocations)
+    .innerJoin(tasks, eq(tasks.id, pendingAllocations.taskId))
+    .innerJoin(courses, eq(courses.id, tasks.courseId))
+    .where(and(eq(pendingAllocations.pendingGraderId, pg.id), isNull(tasks.removedAt), eq(courses.status, "active")))
+    .all();
   let moved = 0;
   let clashes = 0;
   for (const row of rows) {

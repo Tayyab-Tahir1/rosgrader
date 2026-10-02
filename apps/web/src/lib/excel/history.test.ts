@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocations, gradingMarks, pendingAllocations, pendingGraders, students, tasks } from "@/lib/db/schema";
+import { allocations, auditLog, gradingMarks, pendingAllocations, pendingGraders, students, tasks } from "@/lib/db/schema";
 import { addOrUpdateCourseFromMoodle } from "@/lib/moodle/courses";
 import { createFakeMoodle, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
@@ -90,5 +90,23 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     const plan = planImport(db, admin, courseId, wb);
     expect(plan.pendingGraders.map((p) => p.excelName)).toEqual(["Juhan"]);
     expect(plan.graderMatches.find((g) => g.excelName === "Dimitris")).toMatchObject({ status: "matched", userId: dimitrisUser });
+  });
+
+  it("bounds what an untrusted workbook can create: long names are cut, too many new names refuse the import", async () => {
+    const wb = await workbook();
+    const rows = wb.tasks[0].rows;
+    rows[0] = { ...rows[0], grader: "D".repeat(500) };
+    const plan = planImport(db, admin, courseId, wb);
+    expect(plan.pendingGraders.find((p) => p.excelName.startsWith("DDD"))!.excelName).toHaveLength(80);
+
+    const flood = { ...wb, tasks: [{ ...wb.tasks[0], rows: Array.from({ length: 250 }, (_, i) => ({ ...rows[1], grader: `Typo ${i}` })) }] };
+    expect(() => applyImport(db, admin, courseId, flood)).toThrow(/too many grader names/i);
+    expect(db.select().from(pendingGraders).all()).toHaveLength(0);
+  });
+
+  it("audits counts, not the list of names", async () => {
+    applyImport(db, admin, courseId, await workbook());
+    const entry = db.select().from(auditLog).where(eq(auditLog.action, "excel.import")).get()!;
+    expect(entry.meta).toMatchObject({ pending: 5, pendingGraders: 2 });
   });
 });

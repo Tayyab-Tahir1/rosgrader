@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { makeAllocation, makeCourse, makeStudents, makeTask, makeUser, TEST_EPOCH } from "@/lib/allocation/testing/synthetic";
 import type { Db } from "@/lib/db/db";
-import { allocations, auditLog, type Course, invites, pendingAllocations, pendingGraders, type Student, type Task, users } from "@/lib/db/schema";
+import { allocations, auditLog, type Course, invites, pendingAllocations, pendingGraders, type Student, type Task, tasks, users } from "@/lib/db/schema";
 import { identity, memoryDb, testEnv } from "@/test/helpers";
 import { admitIdentity } from "./gate";
 import { availablePendingGraders, claimedExcelNames, createEmailedInvite, createInvite, resendInvite, revokeInvite } from "./invites";
@@ -116,5 +116,14 @@ describe("invites for a workbook grader: claiming their history", () => {
     const grader = { id: makeUser(db, "grader", "G", "g@example.test").id, role: "grader" as const };
     expect(() => availablePendingGraders(db, grader, course.id)).toThrow();
     expect(() => createInvite(db, grader, { role: "grader", pendingGraderId: dimitris })).toThrow();
+  });
+
+  it("leaves rows of removed tasks as history instead of allocating them", () => {
+    db.update(tasks).set({ removedAt: TEST_EPOCH }).where(eq(tasks.id, t2.id)).run();
+    const { link } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+    const result = admitIdentity(db, identity({ email: "d2@example.test" }), tokenOf(link));
+    expect(result).toMatchObject({ ok: true });
+    expect(allocOf(t2.id, roster[2].id)).toBeUndefined();
+    expect(db.select().from(pendingAllocations).where(eq(pendingAllocations.pendingGraderId, dimitris)).all()).toHaveLength(1);
   });
 });

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { audit } from "@/lib/audit";
 import { randomToken, sha256 } from "@/lib/crypto";
@@ -67,13 +67,16 @@ function assertPendingAvailable(tx: Reader, pendingGraderId: number | null | und
 /** Workbook graders of the course an invite can be made for: unclaimed and without an open invite. Admin only. */
 export function availablePendingGraders(db: Db, actor: Actor, courseId: number, now: Date = new Date()): PendingGrader[] {
   assertAdmin(db, actor);
+  const open = db
+    .select({ id: invites.id })
+    .from(invites)
+    .where(and(eq(invites.pendingGraderId, pendingGraders.id), isNull(invites.usedAt), isNull(invites.revokedAt), gt(invites.expiresAt, now)));
   return db
     .select()
     .from(pendingGraders)
-    .where(and(eq(pendingGraders.courseId, courseId), isNull(pendingGraders.claimedBy)))
+    .where(and(eq(pendingGraders.courseId, courseId), isNull(pendingGraders.claimedBy), notExists(open)))
     .orderBy(asc(pendingGraders.excelName))
-    .all()
-    .filter((pg) => !reservingInvite(db, pg.id, now));
+    .all();
 }
 
 /** userId → the workbook names they claimed (Admin → Users). */
