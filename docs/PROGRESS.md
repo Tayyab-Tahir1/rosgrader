@@ -162,3 +162,21 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   progress (`fix-test-clock`) before tagging v0.9.0.
 - **Next**: test-clock fix → `npm run release -- 0.9.0` → deploy on newpc + Funnel :8443 → live Uni-ID login test
   (safe mode) → S11 passkeys ∥ S12 notifications → go-live (v1.0.0).
+
+## 2026-10-02 — S14 Sign in with Microsoft (password first, Microsoft hand-off) — ACCEPTED, merged (PR #17; #16 with it)
+- **Evidence (supervisor, fresh checkout `60b2b57`)**: relay lint/tsc + 94 tests · test:deploy 108/108 · web lint 0
+  warnings · typecheck · 1203 tests ✓ (also under test:clock) · build ✓ · 108 e2e ✓ (fake Entra + fake SSO/Moodle).
+- **Built**: OIDC auth code + PKCE (openid-client 6.8.8), exact iss/tid/aud/nonce, guests refused (`idp`, `#EXT#`,
+  `acct`≠0); password-first relay sign-in with automatic hand-off to Microsoft (`login_hint`) on passkey / unknown
+  pages; `moodle_connections` (migration 0017, one-way — back up first), Admin → Moodle connection (relay or paste),
+  `serviceAccess` (reviewer → any admin) for sync/downloads, publish on the reviewer's own access; graders need no
+  Moodle; Sign-in options (password on, guided off by default); Admin → Users "Set UPN" (graders and self only,
+  typed twice, other admins mailed).
+- **Review (Opus)**: round 0 — 0 CRITICAL/HIGH, 2 MEDIUM + LOWs from each reviewer → round 1 (14 items); re-review —
+  iframe rate-limit drain + invite email-collision 500 → round 2; re-review — HIGH from the round-2 design (Set UPN
+  let a junior admin take over the senior) → round 3; final re-review clean with mutation checks.
+- **Follow-ups (not blocking)**: one admin can hold two governance votes by promoting an account they control or
+  inviting themselves (pre-existing; promotions without a vote); an admin can bind a grader row to another admin's
+  unstored UPN with no in-app unbind (add "unlink Microsoft"); invite page, dev-login and mail templates still say
+  "Uni-ID"; RubricBuilder flake under load.
+- **Next**: v0.10.0 → update newpc → user registers the Entra app (MS_* into newpc env) → live sign-in test (safe mode).
