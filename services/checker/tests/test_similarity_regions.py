@@ -134,3 +134,61 @@ def test_a_statement_repeated_elsewhere_does_not_fragment_the_region(tmp_path: P
     (match,) = compare(subject, [peer], [])
     (region,) = match.regions  # the early look-alike lies inside the big range and adds nothing
     assert region.lines[0] <= 5 and region.lines[1] >= 24
+
+
+def test_region_edges_do_not_spill_into_the_next_statement(tmp_path: Path) -> None:
+    """The last matched k-gram reaches a few tokens into the following line; that line is not part of the copy."""
+    subject_tail = "result = describe(report, 'summary', verbose=True, depth=3, label='abc', extra=[1, 2, 3])\nprint(result)\n"
+    peer_tail = "result = describe(report, 'summary', other=None, first=1, second=2, third=3)\nprint(len(result))\n"
+    subject = tree(tmp_path, "subject", {"nav.py": unique("a", 2) + SHARED + subject_tail})
+    peer = tree(tmp_path, "peer", {"nav.py": unique("c", 2) + SHARED + peer_tail})
+    (match,) = compare(subject, [peer], [])
+    (region,) = match.regions
+    assert region.lines == (3, 17) and region.peer_lines == (3, 17)
+
+
+def test_starter_code_between_two_copied_blocks_is_not_highlighted(tmp_path: Path) -> None:
+    helper = "def helper(first, second):\n    scaled = first * second + 17\n    return scaled, first - second\n"
+    block_a = SHARED
+    block_b = (
+        "def summarise(samples, window):\n"
+        "    smoothed = []\n"
+        "    for position in range(window, len(samples)):\n"
+        "        chunk = samples[position - window:position]\n"
+        "        mean = sum(chunk) / window\n"
+        "        spread = max(chunk) - min(chunk)\n"
+        "        smoothed.append({'at': position, 'mean': mean, 'spread': spread})\n"
+        "    if not smoothed:\n"
+        "        raise ValueError('window larger than the data')\n"
+        "    smoothed.sort(key=lambda row: row['spread'])\n"
+        "    return smoothed[0], smoothed[-1]\n"
+    )
+    text = block_a + helper + block_b  # block A: lines 1-15, helper: 16-18, block B: 19-30
+    subject = tree(tmp_path, "subject", {"nav.py": unique("a", 1) + text})
+    peer = tree(tmp_path, "peer", {"nav.py": unique("c", 1) + text})
+    template = tree(tmp_path, "_template", {"nav.py": helper})
+    (match,) = compare(subject, [peer], [template])
+    spans = [r.lines for r in match.regions]
+    assert len(spans) == 2, spans
+    helper_lines = set(range(17, 20))  # one filler line shifts everything by one (helper: 17-19)
+    for start, end in spans:
+        assert not helper_lines & set(range(start, end + 1)), spans
+
+
+def test_shuffled_repeated_blocks_do_not_blow_up(tmp_path: Path) -> None:
+    """Big files made of blocks repeated in a different order used to take over a minute in compare()."""
+    import random
+    import time
+
+    blocks = [unique(f"blk{i}", 12).replace("_row_", f"_r{i}_") for i in range(100)]
+    def make(seed: int) -> str:
+        order = [i for i in range(100) for _ in range(8)]
+        random.Random(seed).shuffle(order)
+        return "".join(blocks[i] for i in order)
+    subject = tree(tmp_path, "subject", {"big.py": make(1)})
+    peer = tree(tmp_path, "peer", {"big.py": make(2)})
+    started = time.monotonic()
+    (match,) = compare(subject, [peer], [])
+    elapsed = time.monotonic() - started
+    assert elapsed < 2.0, elapsed
+    assert 1 <= len(match.regions) <= 50
