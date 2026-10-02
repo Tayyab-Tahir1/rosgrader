@@ -2,6 +2,8 @@ import type { APIRequestContext, Page } from "playwright-core";
 import type { Command, CommandQueue } from "./commands";
 import { detectPage, type Detection, type PageKind } from "./detect";
 import { RelayError } from "./errors";
+import { type FoundControl, findControls, markPasswordBox, PASSWORD_BOX_ATTR, subframeHasInput, type GuidedAction, type GuidedStep, isTextKind, MAX_VALUE_CHARS, resolveControl, screenshotBase64, toGuidedControls } from "./guided";
+import { pageSignature } from "./pagetext";
 import { MOODLE, MS } from "./selectors";
 import { decodeLaunchLink, launchUrl, type LaunchToken, newPassport, normalizeWwwroot, TokenError, tokenLinkFromHtml } from "./token";
 
@@ -11,15 +13,18 @@ export type ProgressState =
   | { state: "credentials_sent" }
   | { state: "mfa_number"; number: string }
   | { state: "push_wait" }
-  | { state: "totp_required"; retry: boolean };
+  | { state: "totp_required"; retry: boolean }
+  | { state: "guided_step"; step: GuidedStep };
 
 export interface DriverTiming {
   /** Page re-check interval while waiting. */
   pollMs: number;
   /** A page we already acted on that does not go away within this time is "stuck". */
   stuckMs: number;
-  /** An unrecognised page is tolerated this long (redirect chains, slow loads). */
+  /** An unrecognised page is tolerated this long (redirect chains, slow loads) before the user is shown it. */
   unknownGraceMs: number;
+  /** A page the driver already acted on that does not go away within this time is shown to the user. */
+  guidedAfterMs?: number;
   /**
    * Longest wait on one MFA page (number match, push, code entry) before the attempt ends as mfa_timeout, so
    * parked attempts can't hold the concurrency slots for the whole attempt limit.
@@ -59,6 +64,8 @@ export interface DriverDeps {
   emit(state: ProgressState): void;
   /** Non-sensitive trace (page kinds, actions). */
   trace(event: string, fields?: Record<string, unknown>): void;
+  /** True once the browser refused a main-frame navigation to an origin outside the allow-list. */
+  navigationBlocked?: () => boolean;
   random?: () => number;
 }
 
@@ -108,7 +115,13 @@ export function navigationFailure(error: unknown): string {
 export class LoginDriver {
   private readonly acted = new Map<PageKind, number>();
   private current: { kind: PageKind; since: number } = { kind: "unknown", since: Date.now() };
-  private lastLogged = { kind: "unknown" as PageKind, inputs: "" };
+  private lastLogged = "";
+  /** The step the user currently sees: its number, the page signature and the controls as found (raw labels). */
+  private guided: { id: number; signature: string; found: FoundControl[] } | null = null;
+  private guidedThisRound = false;
+  /** When the user last acted on a guided step (or when guided steps began): bounds how long one can be parked. */
+  private guidedIdleSince = 0;
+  private stepCounter = 0;
   private lastEmitted = "";
   private preferCode = false;
   private totpPending = false;
@@ -127,14 +140,18 @@ export class LoginDriver {
       await page.goto(`${normalizeWwwroot(this.deps.wwwroot)}${MOODLE.oidcStart}`, { waitUntil: "domcontentloaded" });
     } catch (error) {
       this.checkAborted();
+      this.checkNavigation();
       throw new RelayError("moodle_error", navigationFailure(error));
     }
     for (;;) {
       this.checkAborted();
+      this.checkNavigation();
       const detection = await detectPage(page, this.moodleOrigin);
       this.observe(detection);
+      this.guidedThisRound = false;
       const token = await this.step(detection, creds);
       if (token) return token;
+      this.leaveGuidedStep();
       const command = await this.deps.commands.next(timing.pollMs, this.deps.signal);
       if (command) await this.handleCommand(command, detection);
     }
@@ -146,13 +163,23 @@ export class LoginDriver {
     throw signal.reason instanceof RelayError ? signal.reason : new RelayError("cancelled");
   }
 
+  /** A navigation to a foreign origin was aborted: the sign-in cannot go on, and nothing from there was loaded. */
+  private checkNavigation(): void {
+    if (this.deps.navigationBlocked?.()) throw new RelayError("interaction_required", "untrusted_origin");
+  }
+
   private observe(detection: Detection): void {
-    const inputs = detection.inputs?.join(",") ?? "";
     if (detection.kind !== this.current.kind) this.current = { kind: detection.kind, since: Date.now() };
-    if (detection.kind !== this.lastLogged.kind || inputs !== this.lastLogged.inputs) {
-      this.lastLogged = { kind: detection.kind, inputs };
-      this.deps.trace("page", { kind: detection.kind, origin: detection.origin, ...(detection.inputs ? { inputs: detection.inputs } : {}) });
-    }
+    const signature = `${detection.kind}|${detection.text ? pageSignature(detection.text) : ""}`;
+    if (signature === this.lastLogged) return;
+    this.lastLogged = signature;
+    const { text } = detection;
+    this.deps.trace("page", {
+      kind: detection.kind,
+      origin: detection.origin,
+      ...(detection.inputs ? { inputs: detection.inputs, inputTypes: detection.inputTypes } : {}),
+      ...(text ? { title: text.title, headings: text.headings, actions: text.actions } : {}),
+    });
   }
 
   private stuckFor(): number {
@@ -216,10 +243,13 @@ export class LoginDriver {
     return true;
   }
 
-  private async type(selectors: readonly string[], value: string): Promise<void> {
+  private async type(selectors: readonly string[], value: string, secret = false): Promise<void> {
     const target = await this.first(selectors);
     if (!target) throw new RelayError("interaction_required", "input_missing");
     await this.pause();
+    // The password box is marked before it is filled: it is then never listed in a guided step and always painted
+    // over in its screenshot, even if the page later turns it into a plain text box.
+    if (secret) await markPasswordBox(target);
     await target.fill(value);
   }
 
@@ -248,16 +278,17 @@ export class LoginDriver {
         this.failIfStuck(kind, this.deps.timing.unknownGraceMs);
         return null;
       case "unknown":
+        if (this.guidable(detection)) return this.stuckFor() > this.guidedAfterMs() ? this.guide(detection) : null;
         if (this.stuckFor() > this.deps.timing.unknownGraceMs) throw new RelayError("interaction_required", "unexpected_page");
         return null;
       case "email":
-        if (!this.mayAct(kind)) return this.stuck(kind);
+        if (!this.mayAct(kind)) return this.stuckGuided(kind, detection);
         this.assertIdp(detection);
         await this.type(MS.emailInput, creds.email);
         // The combined first page also asks for the password: fill it too when the box can really be typed into.
         if (await this.passwordBoxUsable()) {
           this.mayAct("password");
-          await this.type(MS.passwordInput, creds.takePassword());
+          await this.type(MS.passwordInput, creds.takePassword(), true);
           await this.click(MS.submit);
           this.emit({ state: "credentials_sent" });
           return null;
@@ -265,22 +296,22 @@ export class LoginDriver {
         await this.click(MS.submit);
         return null;
       case "password":
-        if (!this.mayAct(kind)) return this.stuck(kind);
+        if (!this.mayAct(kind)) return this.stuckGuided(kind, detection);
         this.assertIdp(detection);
-        await this.type(MS.passwordInput, creds.takePassword());
+        await this.type(MS.passwordInput, creds.takePassword(), true);
         await this.click(MS.submit);
         this.emit({ state: "credentials_sent" });
         return null;
       case "kmsi":
-        if (!this.mayAct(kind)) return this.stuck(kind);
+        if (!this.mayAct(kind)) return this.stuckGuided(kind, detection);
         if (!(await this.click(MS.kmsiNo)) && !(await this.click(MS.submit))) throw new RelayError("interaction_required", "kmsi");
         return null;
       case "account_picker":
-        if (!this.mayAct(kind)) return this.stuck(kind);
+        if (!this.mayAct(kind)) return this.stuckGuided(kind, detection);
         if (!(await this.click(MS.otherAccountTile))) throw new RelayError("interaction_required", "account_picker");
         return null;
       case "proof_choice":
-        if (!this.mayAct(kind)) return this.stuck(kind);
+        if (!this.mayAct(kind)) return this.stuckGuided(kind, detection);
         await this.chooseProof();
         return null;
       case "number_match":
@@ -306,6 +337,82 @@ export class LoginDriver {
     return null;
   }
 
+  /** A page we already acted on that does not go away: show it to the user instead of failing (when we may). */
+  private async stuckGuided(kind: PageKind, detection: Detection): Promise<null> {
+    if (!this.guidable(detection)) return this.stuck(kind);
+    return this.stuckFor() > this.deps.timing.stuckMs ? this.guide(detection) : null;
+  }
+
+  private guidedAfterMs(): number {
+    return this.deps.timing.guidedAfterMs ?? Math.min(this.deps.timing.unknownGraceMs, 4000);
+  }
+
+  private allowedOrigins(): string[] {
+    return [...this.deps.idpOrigins, this.moodleOrigin];
+  }
+
+  /** Guided steps are only offered on pages of origins the relay already trusts. */
+  private guidable(detection: Detection): boolean {
+    return this.allowedOrigins().includes(detection.origin);
+  }
+
+  /** Show the page: screenshot (password boxes painted over), masked text and numbered controls. Once per page. */
+  private async guide(detection: Detection): Promise<null> {
+    if (!this.guided && !this.guidedThisRound) this.guidedIdleSince = Date.now();
+    this.guidedThisRound = true;
+    if (Date.now() - this.guidedIdleSince > this.deps.timing.waitMs) throw new RelayError("mfa_timeout", "idle:guided");
+    const text = detection.text;
+    const signature = text ? pageSignature(text) : detection.kind;
+    if (this.guided?.signature === signature) return null;
+    if (await subframeHasInput(this.deps.page)) throw new RelayError("interaction_required", "frame_input");
+    const found = await findControls(this.deps.page, this.allowedOrigins());
+    const screenshot = await screenshotBase64(this.deps.page);
+    const id = ++this.stepCounter;
+    this.guided = { id, signature, found };
+    const headings = text?.headings ?? [];
+    this.deps.trace("guided_step", { step: id, kind: detection.kind, headings, controls: found.length });
+    this.emit({
+      state: "guided_step",
+      step: { id, title: text?.title ?? "", headings, actions: text?.actions ?? [], controls: toGuidedControls(found), screenshot },
+    });
+    return null;
+  }
+
+  /** The page moved on to something the driver handles itself: drop the step (and its screenshot) from the status. */
+  private leaveGuidedStep(): void {
+    if (!this.guided || this.guidedThisRound) return;
+    this.guided = null;
+    this.emit({ state: "credentials_sent" });
+  }
+
+  /** Perform one user action on the current step. Silently ignored when the step or control is no longer there. */
+  private async performGuided(action: GuidedAction): Promise<void> {
+    this.guidedIdleSince = Date.now();
+    const step = this.guided;
+    const control = step && step.id === action.step ? step.found[action.handle] : undefined;
+    if (!step || !control) return void this.deps.trace("guided_stale");
+    const origins = this.allowedOrigins();
+    try {
+      if (!origins.includes(new URL(this.deps.page.url()).origin)) return void this.deps.trace("guided_refused", { why: "origin" });
+      const element = await resolveControl(this.deps.page, origins, action.handle, step.found);
+      if (!element) return void this.deps.trace("guided_stale");
+      const unsafe = await element.evaluate((node, attr) => (node as HTMLInputElement).type === "password" || (node as Element).hasAttribute(attr), PASSWORD_BOX_ATTR);
+      if (unsafe) return void this.deps.trace("guided_refused", { why: "password" });
+      if (isTextKind(control.kind)) {
+        const value = action.value ?? "";
+        if (value.length > MAX_VALUE_CHARS) return;
+        await element.fill(value);
+        await element.press("Enter");
+      } else {
+        await element.click();
+      }
+      this.deps.trace("guided_action", { step: step.id, kind: control.kind });
+    } catch {
+      this.checkAborted();
+      this.deps.trace("guided_action_failed", { step: step.id, kind: control.kind });
+    }
+  }
+
   private async chooseProof(): Promise<void> {
     const order = this.preferCode ? [MS.proofCode, MS.proofPush] : [MS.proofPush, MS.proofCode];
     for (const selectors of order) {
@@ -328,6 +435,7 @@ export class LoginDriver {
   }
 
   private async handleCommand(command: Command, detection: Detection): Promise<void> {
+    if (command.type === "guided") return this.performGuided(command.action);
     if (command.type === "totp") {
       if (detection.kind !== "totp" || this.totpPending || !/^\d{6,8}$/.test(command.code)) return;
       await this.type(MS.totpInput, command.code);

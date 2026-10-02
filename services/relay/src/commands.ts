@@ -1,5 +1,7 @@
+import type { GuidedAction } from "./guided";
+
 /** Inputs the user sends while an attempt runs. */
-export type Command = { type: "totp"; code: string } | { type: "use_code" };
+export type Command = { type: "totp"; code: string } | { type: "use_code" } | { type: "guided"; action: GuidedAction };
 
 /** Single-consumer async queue: the driver waits on it instead of sleeping, so commands act immediately. */
 export class CommandQueue {

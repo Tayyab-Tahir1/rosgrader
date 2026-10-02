@@ -14,12 +14,12 @@ const SECRET = "s".repeat(40);
 
 /** In-memory stand-in for services/relay's HTTP API. */
 function fakeRelay(script: RelayStatus[]) {
-  const seen: { method: string; path: string; secret: string | null; body?: string }[] = [];
+  const seen: { method: string; path: string; query: string; secret: string | null; body?: string }[] = [];
   let i = 0;
   const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
     const u = new URL(String(url));
     const headers = new Headers(init?.headers);
-    seen.push({ method: init?.method ?? "GET", path: u.pathname, secret: headers.get("x-relay-secret"), body: init?.body as string | undefined });
+    seen.push({ method: init?.method ?? "GET", path: u.pathname, query: u.search.slice(1), secret: headers.get("x-relay-secret"), body: init?.body as string | undefined });
     if (init?.method === "POST" && u.pathname === "/attempts") return Response.json({ attemptId: "att1" }, { status: 201 });
     if (init?.method === "GET") {
       const status = script[Math.min(i++, script.length - 1)];
@@ -60,6 +60,19 @@ describe("UniIdRelayProvider", () => {
     expect(tokens).toEqual(["tok"]);
     expect(seen.every((s) => s.secret === SECRET)).toBe(true);
     expect(seen.at(-1)).toMatchObject({ method: "DELETE", path: "/attempts/att1" });
+  });
+
+  it("maps a guided step through, asks the relay to skip a screenshot the page already has, and forwards actions", async () => {
+    const step = { id: 4, title: "t", headings: ["h"], actions: [], controls: [{ handle: 0, label: "Next", kind: "button" as const }], screenshot: "AAAA" };
+    const { seen, client } = fakeRelay([{ state: "guided_step", step }]);
+    const provider = new UniIdRelayProvider(client, async () => resolved());
+    expect((await provider.progress("att1", 3)).progress).toEqual({ state: "guided_step", step });
+    expect(seen.at(-1)?.path).toBe("/attempts/att1");
+    expect(seen.at(-1)?.query).toBe("step=3");
+    await provider.progress("att1");
+    expect(seen.at(-1)?.query).toBe("");
+    expect(await provider.guided("att1", { step: 4, handle: 0 })).toBe("accepted");
+    expect(seen.at(-1)).toMatchObject({ method: "POST", path: "/attempts/att1/guided", body: JSON.stringify({ step: 4, handle: 0 }) });
   });
 
   it("maps relay errors, lost attempts and identity failures", async () => {

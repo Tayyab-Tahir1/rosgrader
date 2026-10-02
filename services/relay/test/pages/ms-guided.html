@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Help us keep your account secure 482913</title></head>
+<body>
+<form method="post" action="/guided">
+  <input type="hidden" name="state" value="{{state}}">
+  <div role="heading" aria-level="1">Confirm it's you, synthetic.person@example.test</div>
+  <h2>We sent a code to +372 5555 1234 (ref 90210)</h2>
+  <p>Pick how to continue.</p>
+  <button type="button" id="guidedText">Text +372 5555 1234</button>
+  <a href="/guided/skip?state={{state}}" id="guidedOther">Use a different method</a>
+  <a href="https://support.example.invalid/help" id="guidedHelp">Help centre</a>
+  <input type="tel" name="code" id="idTxtBx_Custom_Code" aria-label="Code">
+  <input type="password" name="probe" id="idPwdProbe" aria-label="Password" value="SECRET-PASSWORD-2" style="background:#ff0000;color:#ff0000;width:200px;height:40px">
+  <input type="submit" id="idSubmit_Custom" value="Verify">
+</form>
+</body></html>

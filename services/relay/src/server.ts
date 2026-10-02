@@ -45,14 +45,15 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   throw new BodyError("json");
 }
 
-const COMMAND_STATUS: Record<CommandResult, number> = { accepted: 202, not_found: 404, not_waiting: 409, invalid: 400 };
+const COMMAND_STATUS: Record<CommandResult, number> = { accepted: 202, not_found: 404, not_waiting: 409, invalid: 400, stale: 409, rate_limited: 429 };
 
 /**
  * Relay HTTP API (JSON). Every route except /healthz requires the shared secret header.
  *   POST   /attempts              {email, password} → 201 {attemptId}
- *   GET    /attempts/:id          → 200 AttemptView
+ *   GET    /attempts/:id[?step=N] → 200 AttemptView (a guided step N the reader already has comes without its screenshot)
  *   POST   /attempts/:id/totp     {code} → 202
  *   POST   /attempts/:id/use-code → 202 (switch from push/number match to a code)
+ *   POST   /attempts/:id/guided   {step, handle, value?} → 202 (click / fill+Enter on a control of the current guided step)
  *   DELETE /attempts/:id          → 204
  */
 export function createRelayServer(manager: AttemptManager, secret: string, log: Logger): Server {
@@ -86,7 +87,8 @@ export function createRelayServer(manager: AttemptManager, secret: string, log: 
     const id = parts[1];
     if (parts.length === 2) {
       if (method === "GET") {
-        const view = manager.get(id);
+        const seen = Number(url.searchParams.get("step"));
+        const view = manager.get(id, Number.isInteger(seen) && url.searchParams.has("step") ? seen : undefined);
         return view ? send(res, 200, view) : send(res, 404, { error: "not_found" });
       }
       if (method === "DELETE") return manager.cancel(id) ? send(res, 204) : send(res, 404, { error: "not_found" });
@@ -96,6 +98,12 @@ export function createRelayServer(manager: AttemptManager, secret: string, log: 
     if (parts[2] === "totp") {
       const body = await readJson(req);
       const result = manager.submitTotp(id, body.code);
+      return send(res, COMMAND_STATUS[result], { result });
+    }
+    if (parts[2] === "guided") {
+      const body = await readJson(req);
+      const value = typeof body.value === "string" ? body.value : undefined;
+      const result = manager.guided(id, { step: Number(body.step), handle: Number(body.handle), ...(value !== undefined ? { value } : {}) });
       return send(res, COMMAND_STATUS[result], { result });
     }
     if (parts[2] === "use-code") {

@@ -1,4 +1,5 @@
 import type { Page } from "playwright-core";
+import { ACTION_SELECTORS, COLLECT_SOURCE, HEADING_SELECTORS, maskPageText, type PageText, type RawPageText } from "./pagetext";
 import { MOODLE, MS, type MsPageKind, PAGE_RULES, type PageRule } from "./selectors";
 
 export type MoodlePageKind = "moodle_home" | "moodle_login" | "moodle_oidc" | "moodle_error";
@@ -14,6 +15,10 @@ export interface Detection {
   totpError?: boolean;
   /** Ids of the visible `<input>`s on an identity-provider page (ids only, never values). */
   inputs?: string[];
+  /** Types of those inputs, in the same order. */
+  inputTypes?: string[];
+  /** Masked title, headings and control labels of an identity-provider page. */
+  text?: PageText;
 }
 
 interface InPageArg {
@@ -23,13 +28,17 @@ interface InPageArg {
   emailInput: readonly string[];
   identity: readonly string[];
   fatal: readonly string[];
+  /** Also read the page's texts (identity-provider pages only). */
+  describe: boolean;
+  headings: readonly string[];
+  actions: readonly string[];
 }
 
 interface InPageResult {
   kind: MsPageKind | "moodle_error" | "unknown";
   number?: string;
   totpError?: boolean;
-  inputs?: string[];
+  page?: RawPageText;
 }
 
 /**
@@ -37,7 +46,7 @@ interface InPageResult {
  * Kept as plain JavaScript source: the production loader (tsx/esbuild, keepNames) would otherwise inject helpers
  * such as `__name` into a serialized function, and those do not exist inside the page.
  */
-const DETECT_SOURCE = `(arg) => {
+const DETECT_SOURCE = `(arg, collect) => {
   const visible = (el) => {
     if (!el.isConnected) return false;
     const style = window.getComputedStyle(el);
@@ -53,6 +62,10 @@ const DETECT_SOURCE = `(arg) => {
     return null;
   };
   const text = document.body ? document.body.innerText : "";
+  const finish = (result) => {
+    if (arg.describe) result.page = collect({ headings: arg.headings, actions: arg.actions });
+    return result;
+  };
   for (const rule of arg.rules) {
     const bySelector = rule.visible ? anyVisible(rule.visible) !== null : false;
     const byText = rule.text ? rule.text.some((source) => new RegExp(source, "i").test(text)) : false;
@@ -69,19 +82,16 @@ const DETECT_SOURCE = `(arg) => {
       const email = anyVisible(arg.emailInput);
       if (email && (!email.value || anyVisible(arg.identity) === null)) result.kind = "email";
     }
-    result.inputs = Array.from(document.querySelectorAll("input"))
-      .filter((el) => visible(el) && /^[A-Za-z0-9_-]{1,40}$/.test(el.id))
-      .map((el) => el.id);
-    return result;
+    return finish(result);
   }
   if (arg.fatal.some((selector) => Array.from(document.querySelectorAll(selector)).some((el) => visible(el)))) {
     return { kind: "moodle_error" };
   }
-  return { kind: "unknown" };
+  return finish({ kind: "unknown" });
 }`;
 
 function inPage(arg: InPageArg): string {
-  return `(${DETECT_SOURCE})(${JSON.stringify(arg)})`;
+  return `(${DETECT_SOURCE})(${JSON.stringify(arg)}, ${COLLECT_SOURCE})`;
 }
 
 function isNavigationRace(error: unknown): boolean {
@@ -100,7 +110,7 @@ export async function detectPage(page: Page, moodleOrigin: string): Promise<Dete
   const origin = url.origin;
   try {
     if (origin === moodleOrigin) {
-      const found = await page.evaluate<InPageResult>(inPage({ rules: [], numberDisplay: [], totpError: [], emailInput: [], identity: [], fatal: MOODLE.fatalError }));
+      const found = await page.evaluate<InPageResult>(inPage({ rules: [], numberDisplay: [], totpError: [], emailInput: [], identity: [], fatal: MOODLE.fatalError, describe: false, headings: [], actions: [] }));
       if (found.kind === "moodle_error") return { kind: "moodle_error", origin };
       if (url.pathname.startsWith(MOODLE.loginPathPrefix)) return { kind: "moodle_login", origin };
       if (url.pathname.startsWith(MOODLE.oidcPathPrefix)) return { kind: "moodle_oidc", origin };
@@ -114,9 +124,15 @@ export async function detectPage(page: Page, moodleOrigin: string): Promise<Dete
         emailInput: MS.emailInput,
         identity: MS.identityBanner,
         fatal: [],
+        describe: true,
+        headings: HEADING_SELECTORS,
+        actions: ACTION_SELECTORS,
       }),
     );
-    return { ...result, origin };
+    const { page: raw, ...detected } = result;
+    if (!raw) return { ...detected, origin };
+    const text = maskPageText(raw);
+    return { ...detected, origin, text, inputs: text.inputs.map((i) => i.id).filter(Boolean), inputTypes: text.inputs.map((i) => i.type) };
   } catch (error) {
     if (isNavigationRace(error)) return { kind: "unknown", origin };
     throw error;
