@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.11.0 — 2026-10-02
+
+### Features
+
+- **web:** choose how to verify, remember the type, self-help for passkey-only
+- **relay:** answer an accepted choice with its method type
+- **relay:** take the passkey page's other way and let the user choose a method
+
 ## v0.10.0 — 2026-10-02
 
 ### Features

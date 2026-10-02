@@ -1,6 +1,6 @@
 {
   "name": "rosgrader",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "description": "Repository root: release tooling only. The apps live in apps/ and services/.",
