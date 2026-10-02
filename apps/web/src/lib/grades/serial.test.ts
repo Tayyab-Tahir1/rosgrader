@@ -60,4 +60,15 @@ describe("serialPerUser", () => {
   it("leaves a job that finishes in time alone", async () => {
     await expect(serialPerUser(13, async () => "done", { timeoutMs: 1000 })).resolves.toBe("done");
   });
+
+  it("tells a job that timed out to stop, through the signal it is given", async () => {
+    let seen: AbortSignal | undefined;
+    await expect(
+      serialPerUser(14, (signal) => {
+        seen = signal;
+        return new Promise<never>(() => undefined);
+      }, { timeoutMs: 20 }),
+    ).rejects.toBeInstanceOf(JobTimeoutError);
+    expect(seen?.aborted).toBe(true);
+  });
 });

@@ -311,10 +311,14 @@ export class JobTimeoutError extends Error {
 /** One comparison may take this long; after it the user's queue moves on. */
 export const COMPARE_JOB_TIMEOUT_MS = 30_000;
 
-function withTimeout<T>(job: () => Promise<T>, ms: number): Promise<T> {
+function withTimeout<T>(job: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new JobTimeoutError()), ms);
-    job().then(
+    const stop = new AbortController();
+    const timer = setTimeout(() => {
+      stop.abort(new JobTimeoutError());
+      reject(new JobTimeoutError());
+    }, ms);
+    job(stop.signal).then(
       (value) => {
         clearTimeout(timer);
         resolve(value);
@@ -331,9 +335,10 @@ function withTimeout<T>(job: () => Promise<T>, ms: number): Promise<T> {
  * Runs `job` after the user's previous job has finished (success or not): reading several archives in memory is
  * expensive, so one user never has more than one comparison being built at a time. A job whose request was aborted
  * while it waited is skipped (`JobAbortedError`), and a job that runs past `timeoutMs` is given up on
- * (`JobTimeoutError`) so a hung one cannot hold up the user's later requests.
+ * (`JobTimeoutError`) so a hung one cannot hold up the user's later requests; the signal handed to the job is aborted
+ * then, so a job that checks it between its reads stops early.
  */
-export function serialPerUser<T>(userId: number, job: () => Promise<T>, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
+export function serialPerUser<T>(userId: number, job: (signal: AbortSignal) => Promise<T>, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
   const { signal, timeoutMs = COMPARE_JOB_TIMEOUT_MS } = opts;
   const run = (inFlight.get(userId) ?? Promise.resolve()).catch(() => undefined).then(() => {
     if (signal?.aborted) throw new JobAbortedError();
@@ -376,6 +381,8 @@ export interface PeerCopiesOptions {
   line?: number;
   /** Peer id → the peer file to open, one of the offered `options`. */
   peerFiles?: Record<number, string>;
+  /** Aborted when the comparison is given up on: the archive reads stop. */
+  signal?: AbortSignal;
 }
 
 const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
@@ -442,6 +449,7 @@ export async function peerCopies(
   const matching = chosen.filter(covers);
   if (matching.length === 0) throw refused;
 
+  options.signal?.throwIfAborted();
   const myFiles = await cachedSubmission(db, dataDir, taskId, studentId);
   if (!myFiles) throw new DomainError("submission_not_cached", "This submission is not cached yet — open the student first");
   const myTree = await listSubmission(myFiles);
@@ -455,6 +463,7 @@ export async function peerCopies(
   const peers: PeerCopy[] = [];
   const left: number[] = chosen.filter((h) => !covers(h)).map((h) => h.studentId);
   for (const hit of matching) {
+    options.signal?.throwIfAborted();
     const pairRegions = hit.regions.filter((r) => r.file === mine.path || sameFile(r.file, mine.path));
     const peerFiles = await cachedSubmission(db, dataDir, taskId, hit.studentId);
     if (!peerFiles) throw new DomainError("peer_not_cached", "The other submission is no longer cached");

@@ -197,4 +197,11 @@ describe("peer copies: which peer file is served", () => {
     db.update(submissions).set({ versionHash: "resubmitted" }).where(eq(submissions.id, w.subs[1].id)).run();
     await expect(peerSharedFile(db, dataDir, w.actor, w.task.id, w.people[0].id, w.people[1].id, "main.py")).rejects.toThrow(/resubmitted — re-analyse/);
   });
+
+  it("stops between archive reads once its signal is aborted", async () => {
+    const w = await world({ "pkg/main.py": "mine" }, [{ "pkg/main.py": "theirs" }], [{ index: 0, shared: ["main.py"], regions: [region("pkg/main.py", [1, 2], "pkg/main.py", [1, 2], 40)] }]);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(peerCopies(db, dataDir, w.actor, w.task.id, w.people[0].id, [w.people[1].id], "main.py", { signal: controller.signal })).rejects.toThrow();
+  });
 });

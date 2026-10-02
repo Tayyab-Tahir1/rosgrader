@@ -46,7 +46,7 @@ export async function GET(request: Request, ctx: RouteContext<"/review/[task]/[s
     if (sp.has("peers")) {
       const peers = peerIdsParam(sp.get("peers") ?? "");
       const options = { line: lineParam(sp.get("line")), peerFiles: peerFilesParam(sp.getAll("pf")) };
-      const r = await serialPerUser(actor.id, () => peerCopies(getDb(), dataDir(), actor, Number(task), Number(student), peers, file, options), { signal: request.signal });
+      const r = await serialPerUser(actor.id, (signal) => peerCopies(getDb(), dataDir(), actor, Number(task), Number(student), peers, file, { ...options, signal }), { signal: request.signal });
       return Response.json(r, { headers: NO_STORE });
     }
     const r = await peerSharedFile(getDb(), dataDir(), actor, Number(task), Number(student), Number(sp.get("peer")), file);

@@ -16,6 +16,13 @@ const hit = (studentId: number, name: string, stale: boolean): WsSimilarity => (
 });
 
 describe("SimilarityPanel", () => {
+  it("offers only the files a peer's regions name when it has regions (a shared file without one would be refused)", () => {
+    const withRegions: WsSimilarity = { ...hit(5, "Student 05", false), sharedFiles: ["node.py", "launch.py"], regions: [{ file: "pkg/node.py", lines: [1, 3], peerFile: "pkg/node.py", peerLines: [1, 3], tokens: 30 }] };
+    render(<SimilarityPanel base="/review/1/2" hits={[withRegions]} below={0} entries={[]} />);
+    const labels = screen.getAllByRole("button").map((b) => b.textContent?.trim());
+    expect(labels).toEqual(["node.py"]);
+  });
+
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();

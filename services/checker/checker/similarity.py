@@ -313,7 +313,7 @@ def _file_runs(subject: Fingerprinted, peer: Fingerprinted, file: str, peer_file
     own_hashes = subject.hashes.get(file) if template_grams else None
     their_hashes = peer.hashes.get(peer_file) if template_grams else None
     by_diagonal: dict[int, list[tuple[int, int, int, int, int]]] = {}
-    for digest in shared:
+    for digest in sorted(shared):  # a fixed order, so running out of budget always cuts the same hits
         if budget.hits <= 0:
             break
         mine = sorted(subject.positions.get(file, {}).get(digest, []))
