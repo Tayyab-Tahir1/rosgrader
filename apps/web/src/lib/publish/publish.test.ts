@@ -4,16 +4,16 @@ import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, ma
 import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { appSettings, auditLog, courses, grades, publishLog, rubricVersions, students, tasks } from "@/lib/db/schema";
-import { addAdjustment, setOverride } from "@/lib/grades/adjustments";
+import { addAdjustment, removeAdjustment, setOverride } from "@/lib/grades/adjustments";
 import { MoodleClient } from "@/lib/moodle/client";
 import { createFakeMoodle, FAKE_BASE_URL, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
 import { assignToTask, editRubric, publishVersion } from "@/lib/rubrics/repo";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { fixedSafety } from "@/lib/safety/runtime";
 import { MODE_KEY } from "@/lib/safety/mode";
-import { approveGrade, returnGrade } from "@/lib/review/review";
+import { returnGrade } from "@/lib/review/review";
 import { setReviewer } from "@/lib/review/reviewer";
-import { markApproved } from "@/lib/review/testing";
+import { approveNow, markApproved } from "@/lib/review/testing";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { applyPublish } from "./apply";
 import { assignmentInfo, moodlePort } from "./moodle-port";
@@ -415,7 +415,7 @@ describe("S9: only approved grades are publishable, and only by the reviewer", (
     const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
     expect(r.sent).toBe(3);
     // the reviewer approves it again → ready with the new final score
-    approveGrade(w.db, w.admin, gradeOf(w, 0).id, T0);
+    approveNow(w.db, w.admin, gradeOf(w, 0).id, T0);
     expect(rowOf(w, 0)).toMatchObject({ status: "ready", score: 7 });
   });
 
@@ -432,7 +432,7 @@ describe("S9: only approved grades are publishable, and only by the reviewer", (
     const other = second(w);
     returnGrade(w.db, w.admin, gradeOf(w, 0).id, "look again", T0);
     expect(rowOf(w, 0).status).toBe("returned");
-    expect(() => approveGrade(w.db, w.admin, gradeOf(w, 0).id, T0)).toThrow(/returned/);
+    expect(() => approveNow(w.db, w.admin, gradeOf(w, 0).id, T0)).toThrow(/returned/);
     const asReviewer = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
     expect(asReviewer).toMatchObject({ reviewer: { id: w.admin.id, name: "Admin" }, canApply: true });
     const asOther = buildPublishPreview(w.db, other, w.taskId, POINTS);
@@ -457,7 +457,7 @@ describe("S9: only approved grades are publishable, and only by the reviewer", (
   it("follows the setting: after the first admin picks Admin Second, Admin may no longer publish", async () => {
     const w = world();
     const other = second(w);
-    setReviewer(w.db, w.admin, w.db.select().from(courses).get()!.id, other.id, T0);
+    setReviewer(w.db, w.admin, w.db.select().from(courses).get()!.id, other.id, new Date(T0.getTime() + 3 * 86_400_000));
     await expect(applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0)).rejects.toThrow(AccessDeniedError);
     expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).canApply).toBe(false);
     expect(buildPublishPreview(w.db, other, w.taskId, POINTS)).toMatchObject({ canApply: true, reviewer: { id: other.id } });
@@ -473,3 +473,76 @@ describe("S9: only approved grades are publishable, and only by the reviewer", (
     expect(w.moodle.fake.calls).toHaveLength(0);
   });
 });
+
+describe("fix round 1, L4: the reviewer is re-checked for every student", () => {
+  it("a reviewer change in the middle of a run stops the remaining students (Apply)", async () => {
+    const w = world();
+    const other = { id: makeUser(w.db, "admin", "Admin Second", "second@example.test", new Date(T0.getTime() + 86_400_000)).id, role: "admin" as const };
+    const courseId = w.db.select().from(courses).get()!.id;
+    let calls = 0;
+    const port = {
+      ...w.moodle.port,
+      saveGrade: async (c: Parameters<typeof w.moodle.port.saveGrade>[0]) => {
+        calls += 1;
+        if (calls === 1) setReviewer(w.db, w.admin, courseId, other.id, new Date(T0.getTime() + 3 * 86_400_000)); // the first admin hands the review over mid-run
+        return w.moodle.port.saveGrade(c);
+      },
+    };
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port }, T0);
+    expect(r).toMatchObject({ sent: 1, failed: 0 });
+    expect(r.stopped).toMatch(/no longer .*reviewing admin|Only Admin Second/);
+    expect(w.moodle.saves).toHaveLength(1);
+    expect(w.db.select().from(publishLog).all().map((l) => l.status)).toEqual(["sent"]);
+    expect(w.db.select().from(auditLog).all().find((a) => a.action === "publish.apply")?.meta).toMatchObject({ sent: 1, stopped: expect.any(String) });
+    // the new reviewer finishes the job
+    const rest = await applyPublish(w.db, other, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(rest.sent).toBe(3);
+  });
+
+  it("the same in a Dry run: no further log rows once the reviewer changed", async () => {
+    const w = world({ safe: true });
+    const other = { id: makeUser(w.db, "admin", "Admin Second", "second@example.test", new Date(T0.getTime() + 86_400_000)).id, role: "admin" as const };
+    const courseId = w.db.select().from(courses).get()!.id;
+    // the "reviewer change" happens between students: the first admin's own dry-run loop sees it on the next iteration
+    const real = w.db.insert.bind(w.db);
+    let logRows = 0;
+    (w.db as unknown as { insert: typeof w.db.insert }).insert = ((table: unknown) => {
+      if (table === publishLog && ++logRows === 2) setReviewer(w.db, w.admin, courseId, other.id, new Date(T0.getTime() + 3 * 86_400_000));
+      return real(table as never);
+    }) as typeof w.db.insert;
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r.dryRun).toBe(2);
+    expect(r.stopped).toBeTruthy();
+    expect(w.db.select().from(publishLog).all()).toHaveLength(2);
+  });
+});
+
+describe("fix round 1, item 1: text that reaches Moodle cannot change after approval", () => {
+  it("±2 adjustments with new reasons after a publish → 'changed after approval', nothing is re-sent", async () => {
+    const w = world();
+    const a = addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], 2, "bonus: extra feature", T0);
+    const b = addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], -2, "penalty: style", T0);
+    reapprove(w);
+    const sent = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, includeAdjustments: true }, T0);
+    expect(sent.sent).toBe(4);
+    removeAdjustment(w.db, w.admin, a.id, T0);
+    removeAdjustment(w.db, w.admin, b.id, T0);
+    addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], 2, "bonus: something else", T0);
+    addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], -2, "penalty: suspected copying", T0);
+    const row = buildPublishPreview(w.db, w.admin, w.taskId, POINTS, { includeAdjustments: true }).rows.find((r) => r.studentId === w.studentIds[0])!;
+    expect(row).toMatchObject({ score: 8, status: "approval_changed" });
+    const again = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, includeAdjustments: true }, T0);
+    expect(again.sent).toBe(0);
+    expect(w.moodle.saves).toHaveLength(4);
+  });
+
+  it("an override with the same value and a new reason → not ready until the reviewer approves it again", () => {
+    const w = world();
+    setOverride(w.db, w.admin, w.taskId, w.studentIds[1], 5, "appeal decision", T0);
+    reapprove(w);
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows.find((r) => r.studentId === w.studentIds[1])?.status).toBe("ready");
+    setOverride(w.db, w.admin, w.taskId, w.studentIds[1], 5, "a reason nobody approved", T0);
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows.find((r) => r.studentId === w.studentIds[1])?.status).toBe("approval_changed");
+  });
+});
+

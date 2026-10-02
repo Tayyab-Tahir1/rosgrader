@@ -131,8 +131,7 @@ export async function appendGradeToSheet(db: Db, gradeId: number, sheets: Sheets
   if (!g.isCurrent) return { status: "skipped", reason: "a newer grade replaced this one" };
   // Only an approved version goes to the sheet (S9): the grader's Submit alone never does, and a grade that changed
   // after its approval waits for the reviewer again.
-  const final = loadScores(db, [g.taskId]).get(scoreKey(g.taskId, g.studentId))?.final ?? null;
-  if (reviewBucket(g, final) !== "approved") return { status: "skipped", reason: "waiting for approval" };
+  if (reviewBucket(g, loadScores(db, [g.taskId]).get(scoreKey(g.taskId, g.studentId)) ?? null) !== "approved") return { status: "skipped", reason: "waiting for approval" };
   const task = db.select().from(tasks).where(eq(tasks.id, g.taskId)).get();
   if (!task?.responsesSheetId || !g.rubricVersionId) return { status: "skipped", reason: "no responses sheet linked" };
   // Safe mode (PLAN §3): nothing reaches a real sheet. A test grade never goes to a real sheet in live mode either;

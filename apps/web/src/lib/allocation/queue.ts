@@ -123,8 +123,7 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
     const late = sub && deadline !== null && sub.timemodified && isEffectivelyLate(sub) ? sub.timemodified.getTime() - deadline : null;
     const graded = current.has(studentId);
     const grade = current.get(studentId);
-    const finalScore = scores.get(scoreKey(taskId, studentId))?.final ?? null;
-    const bucket = grade ? reviewBucket(grade.g, finalScore) : null;
+    const bucket = grade ? reviewBucket(grade.g, scores.get(scoreKey(taskId, studentId)) ?? null) : null;
     const history = prior.get(studentId) ?? [];
     return {
       studentId,

@@ -27,7 +27,7 @@ import { getSafetyMode } from "@/lib/safety/mode";
 import { ReviewActions } from "@/components/review/ReviewActions";
 import { ReviewStatusChip } from "@/components/review/ReviewStatusChip";
 import { effectiveReviewer } from "@/lib/review/reviewer";
-import { reviewBucket, type ReviewBucket } from "@/lib/review/state";
+import { feedbackHashOf, reviewBucket, type ReviewBucket } from "@/lib/review/state";
 import { approveAction, editApproveAction, returnAction } from "../../../admin/review/actions";
 import { nextReviewHref } from "../../../_lib/review-view";
 import { modelSupportsVision } from "@/lib/ai/providers";
@@ -143,9 +143,12 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   const settings = taskSettingsOf(db, taskId);
   const score = loadScores(db, [taskId]).get(scoreKey(taskId, studentId)) ?? null;
   // Admin review (S9): where this grade stands, who reviews, and what the viewer may do about it
-  const bucket: ReviewBucket | null = current ? reviewBucket(current, score?.final ?? null) : null;
+  const bucket: ReviewBucket | null = current ? reviewBucket(current, score) : null;
   const reviewer = task.courseId ? effectiveReviewer(db, task.courseId) : null;
   const iAmReviewer = reviewMode && !archived && reviewer?.id === user.id;
+  // safe mode never changes real data: only test grades are reviewed there
+  const reviewBlocked = iAmReviewer && current && !current.isTest && getSafetyMode(db).mode === "safe" ? "Real grades are reviewed in live mode." : null;
+  const expected = score && score.final !== null && current ? { final: score.final, feedbackHash: feedbackHashOf(current.commentStudent, score) } : null;
   const editor = current?.editedBy ? db.select({ name: users.fullName }).from(users).where(eq(users.id, current.editedBy)).get()?.name ?? null : null;
   const reviewHref = (b: string | undefined) => `/admin/review?tab=${b ?? "to_review"}&task=${taskId}`;
   const reviewNext = iAmReviewer && current && task.courseId ? nextReviewHref(db, actorOf(user), task.courseId, current.id, { tab: String(sp.tab ?? ""), taskId: sp.task ? Number(sp.task) : undefined, graderId: sp.grader ? Number(sp.grader) : undefined }) : null;
@@ -227,9 +230,9 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             <span className="mt-0.5 block whitespace-pre-line text-xs">{current.reviewNote}</span>
           </p>
         ) : null,
-      reviewerEdit: iAmReviewer && Boolean(current),
+      reviewerEdit: iAmReviewer && Boolean(current) && !reviewBlocked,
       notice: current ? (olderSheetNotice(db, current)?.text ?? null) : null,
-      canResubmit: iAmReviewer ? Boolean(current) : Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id),
+      canResubmit: iAmReviewer ? Boolean(current) && !reviewBlocked : Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id),
       toSheet: settings.appendToSheet && Boolean(task.responsesSheetId),
       nextHref: null,
       commentSnippets:
@@ -246,7 +249,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           })()
         : undefined,
       saveDraft: saveDraftAction.bind(null, taskId, studentId),
-      submit: iAmReviewer ? editApproveAction.bind(null, taskId, studentId) : submitGradeAction.bind(null, taskId, studentId),
+      submit: iAmReviewer && current ? editApproveAction.bind(null, taskId, studentId, current.id) : submitGradeAction.bind(null, taskId, studentId),
     };
   } else if (!versionId) {
     sheetMissing = true;
@@ -295,10 +298,12 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
                 Reviewer: <strong className="font-medium">{reviewer.fullName}</strong> · read-only
               </span>
             )}
-            {iAmReviewer && current && bucket && (
+            {iAmReviewer && current && bucket && expected && (
               <ReviewActions
                 key="actions"
                 gradeId={current.id}
+                blocked={reviewBlocked}
+                expected={expected}
                 studentName={student.fullName}
                 approvable={bucket === "to_review" || bucket === "changed"}
                 returnable

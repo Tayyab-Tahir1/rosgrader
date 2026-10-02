@@ -8,18 +8,19 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 export interface ApproveAllView {
   taskId: number;
   taskTitle: string;
-  approvable: number;
+  /** Exactly the grades this dialog says it will approve: the server approves these and nothing else. */
+  shown: { gradeId: number; final: number; feedbackHash: string }[];
   held: { name: string; code: string | null; reasons: string[] }[];
 }
 
 /** "Approve all" for one task: shows what will be approved and which grades must be approved one by one. */
-export function ApproveAllDialog({ view, action }: { view: ApproveAllView; action: (taskId: number) => Promise<{ ok?: true; error?: string; message?: string }> }) {
+export function ApproveAllDialog({ view, action }: { view: ApproveAllView; action: (taskId: number, shown: ApproveAllView["shown"]) => Promise<{ ok?: true; error?: string; message?: string }> }) {
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
   const [result, setResult] = useState<{ error?: string; message?: string } | null>(null);
   const confirm = () =>
     start(async () => {
-      const r = await action(view.taskId);
+      const r = await action(view.taskId, view.shown);
       setResult(r);
       if (r.ok) setOpen(false);
     });
@@ -32,7 +33,7 @@ export function ApproveAllDialog({ view, action }: { view: ApproveAllView; actio
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" data-testid="approve-all-open" disabled={view.approvable === 0 && view.held.length === 0}>
+        <Button size="sm" data-testid="approve-all-open" disabled={view.shown.length === 0 && view.held.length === 0}>
           <CheckCheck aria-hidden /> Approve all…
         </Button>
       </DialogTrigger>
@@ -41,7 +42,7 @@ export function ApproveAllDialog({ view, action }: { view: ApproveAllView; actio
           <DialogTitle>Approve all submitted grades of {view.taskTitle}?</DialogTitle>
           <DialogDescription>
             <span data-testid="approve-all-count">
-              {view.approvable} submitted grade{view.approvable === 1 ? "" : "s"} will be approved.
+              {view.shown.length} submitted grade{view.shown.length === 1 ? "" : "s"} will be approved.
             </span>{" "}
             Grades changed after approval and returned ones are not part of this.
           </DialogDescription>
@@ -72,8 +73,8 @@ export function ApproveAllDialog({ view, action }: { view: ApproveAllView; actio
           <DialogClose asChild>
             <Button variant="outline">Cancel</Button>
           </DialogClose>
-          <Button onClick={confirm} disabled={pending || view.approvable === 0} data-testid="approve-all-confirm">
-            Approve {view.approvable}
+          <Button onClick={confirm} disabled={pending || view.shown.length === 0} data-testid="approve-all-confirm">
+            Approve {view.shown.length}
           </Button>
         </DialogFooter>
       </DialogContent>

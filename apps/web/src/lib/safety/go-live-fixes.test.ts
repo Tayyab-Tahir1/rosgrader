@@ -173,3 +173,29 @@ describe("S9 N1: Go live restores exactly the grade the test grade superseded", 
     expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[2]), eq(grades.isCurrent, true))).all()).toHaveLength(0);
   });
 });
+
+describe("fix round 1, item 3: test grades saved before supersededGradeId existed", () => {
+  it("fall back to the latest real grade created before them — not a re-score history copy with a newer id", () => {
+    const r = makeGrade(db, taskId, studentIds[0], graderId, 7, { at: new Date("2026-10-01T09:00:00Z") });
+    const h = db.insert(grades).values({ ...r, id: undefined, isCurrent: false, points: 5 }).returning().get(); // same created_at, newer id
+    db.update(grades).set({ isCurrent: false }).where(eq(grades.id, r.id)).run();
+    const t = makeGrade(db, taskId, studentIds[0], graderId, 4, { at: new Date("2026-10-01T09:30:00Z") });
+    db.update(grades).set({ isTest: true }).where(eq(grades.id, t.id)).run(); // supersededGradeId stays NULL: a legacy row
+    expect(h.id).toBeGreaterThan(r.id);
+    expect(live(true)).toMatchObject({ discarded: 1, restored: 1 });
+    expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[0]), eq(grades.isCurrent, true))).all().map((g) => g.id)).toEqual([r.id]);
+  });
+
+  it("a chain of legacy test grades still ends at the real grade; a real grade created after the test grade is never picked", () => {
+    const r = makeGrade(db, taskId, studentIds[1], graderId, 6, { at: new Date("2026-10-01T08:00:00Z") });
+    db.update(grades).set({ isCurrent: false }).where(eq(grades.id, r.id)).run();
+    const t1 = makeGrade(db, taskId, studentIds[1], graderId, 3, { at: new Date("2026-10-01T09:00:00Z") });
+    db.update(grades).set({ isTest: true, isCurrent: false }).where(eq(grades.id, t1.id)).run();
+    const t2 = makeGrade(db, taskId, studentIds[1], graderId, 2, { at: new Date("2026-10-01T10:00:00Z") });
+    db.update(grades).set({ isTest: true }).where(eq(grades.id, t2.id)).run();
+    db.insert(grades).values({ ...r, id: undefined, isCurrent: false, points: 9, createdAt: new Date("2026-10-02T10:00:00Z") }).run(); // a real grade created after the test grades
+    live(true);
+    expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[1]), eq(grades.isCurrent, true))).all().map((g) => g.id)).toEqual([r.id]);
+  });
+});
+

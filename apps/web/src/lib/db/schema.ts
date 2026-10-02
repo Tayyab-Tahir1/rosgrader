@@ -142,6 +142,8 @@ export const courses = sqliteTable(
      * reviewer is this user while they are an active admin, else the first (most senior) active admin.
      */
     reviewerUserId: integer("reviewer_user_id").references((): AnySQLiteColumn => users.id),
+    /** When the first admin chose them; a chosen user counts only while their `adminSince` is not later (a re-promoted admin was not chosen again). */
+    reviewerChosenAt: timestamp("reviewer_chosen_at"),
     createdAt: timestamp("created_at").notNull(),
     lastSyncedAt: timestamp("last_synced_at"),
   },
@@ -323,6 +325,8 @@ export const grades = sqliteTable(
     /** The final score and the student-comment hash at the last approval; a later difference = "changed after approval". */
     approvedFinal: real("approved_final"),
     approvedCommentHash: text("approved_comment_hash"),
+    /** Hash of the full student-visible text at approval (comment + every adjustment and override reason). */
+    approvedFeedbackHash: text("approved_feedback_hash"),
     /** Set when the reviewer saved this version through "Edit and approve" (the grader stays `graderId`). */
     editedBy: integer("edited_by").references(() => users.id),
     /** Saved while safe mode was on: never published to Moodle in live mode, never appended to a real sheet. */

@@ -5,8 +5,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { makeAllocation, makeAnalysis, makeCourse, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocations, auditLog, courses, gradeAdjustments, grades, mailOutbox, submissions, tasks, users } from "@/lib/db/schema";
-import { addAdjustment, setOverride } from "@/lib/grades/adjustments";
+import { allocations, auditLog, courses, gradeAdjustments, grades, mailOutbox, rubricVersions, submissions, taskRubric, tasks, users } from "@/lib/db/schema";
+import { addAdjustment, removeAdjustment, setOverride } from "@/lib/grades/adjustments";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { saveGrade } from "@/lib/grades/save";
 import { updateTaskSettings } from "@/lib/grades/settings";
@@ -18,6 +18,7 @@ import { getVersionForGrading } from "@/lib/rubrics/repo";
 import { goSafe } from "@/lib/safety/mode";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { appendApproved, approveAll, approveGrade, editAndApprove, listReview, previewApproveAll, remindMe, returnGrade, reviewCount } from "./review";
+import { approveAllNow, approveNow, editNow, expectedNow } from "./testing";
 import { setReviewer } from "./reviewer";
 
 const T0 = new Date("2026-10-01T10:00:00Z");
@@ -107,47 +108,47 @@ describe("submit → review list", () => {
 describe("approve", () => {
   it("the reviewer approves: status, approved final and comment hash, audit; idempotent", () => {
     const r = submit(0);
-    const out = approveGrade(db, first, r.grade.id, T1);
+    const out = approveNow(db, first, r.grade.id, T1);
     expect(out).toMatchObject({ approved: true });
     expect(current(0)).toMatchObject({ reviewStatus: "approved", reviewedBy: first.id, approvedFinal: r.points });
     expect(current(0).approvedCommentHash).toHaveLength(64);
     expect(row(0).bucket).toBe("approved");
     expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve")).all()).toHaveLength(1);
-    expect(approveGrade(db, first, r.grade.id, T1)).toMatchObject({ approved: false });
+    expect(approveNow(db, first, r.grade.id, T1)).toMatchObject({ approved: false });
     expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve")).all()).toHaveLength(1);
   });
 
   it("refuses everyone but the effective reviewer: another admin, a grader, the grader of that very grade", () => {
     const r = submit(0);
-    expect(() => approveGrade(db, second, r.grade.id, T1)).toThrow(AccessDeniedError);
-    expect(() => approveGrade(db, g1, r.grade.id, T1)).toThrow(AccessDeniedError);
-    expect(() => approveGrade(db, g2, r.grade.id, T1)).toThrow(AccessDeniedError);
+    expect(() => approveNow(db, second, r.grade.id, T1)).toThrow(AccessDeniedError);
+    expect(() => approveNow(db, g1, r.grade.id, T1)).toThrow(AccessDeniedError);
+    expect(() => approveNow(db, g2, r.grade.id, T1)).toThrow(AccessDeniedError);
     expect(current(0).reviewStatus).toBe("submitted");
   });
 
   it("follows the setting: after the first admin picks someone else, the old reviewer is refused", () => {
     const r = submit(0);
     setReviewer(db, first, courseId, second.id, T0);
-    expect(() => approveGrade(db, first, r.grade.id, T1)).toThrow(AccessDeniedError);
-    expect(approveGrade(db, second, r.grade.id, T1)).toMatchObject({ approved: true });
+    expect(() => approveNow(db, first, r.grade.id, T1)).toThrow(AccessDeniedError);
+    expect(approveNow(db, second, r.grade.id, T1)).toMatchObject({ approved: true });
   });
 
   it("refuses a grade that was replaced meanwhile, a returned one, and an archived course", () => {
     const r = submit(0);
     submit(0, complete(rubric, (o) => o.at(-1)!), g1, true);
-    expect(() => approveGrade(db, first, r.grade.id, T1)).toThrow(/replaced|no longer/i);
+    expect(() => approveNow(db, first, r.grade.id, T1)).toThrow(/replaced|no longer/i);
     const latest = current(0);
     returnGrade(db, first, latest.id, "Please check the wheel rows", T1);
-    expect(() => approveGrade(db, first, latest.id, T1)).toThrow(/returned/i);
+    expect(() => approveNow(db, first, latest.id, T1)).toThrow(/returned/i);
     submit(1);
     db.update(courses).set({ status: "archived" }).where(eq(courses.id, courseId)).run();
-    expect(() => approveGrade(db, first, current(1).id, T1)).toThrow(/archived/);
+    expect(() => approveNow(db, first, current(1).id, T1)).toThrow(/archived/);
   });
 
   it("the reviewer's own grade is approved with the same action", () => {
     const r = submit(4, complete(rubric), first);
     expect(row(4).ownGrade).toBe(true);
-    expect(approveGrade(db, first, r.grade.id, T1)).toMatchObject({ approved: true });
+    expect(approveNow(db, first, r.grade.id, T1)).toMatchObject({ approved: true });
   });
 });
 
@@ -181,13 +182,13 @@ describe("return to grader", () => {
     expect(again.grade.reviewStatus).toBe("submitted");
     expect(again.grade.reviewNote).toBeNull();
     expect(row(0).bucket).toBe("to_review");
-    expect(approveGrade(db, first, again.grade.id, T1)).toMatchObject({ approved: true });
+    expect(approveNow(db, first, again.grade.id, T1)).toMatchObject({ approved: true });
     expect(row(0).bucket).toBe("approved");
   });
 
   it("an approved grade can still be taken back by the reviewer; the approval is withdrawn", () => {
     const r = submit(0);
-    approveGrade(db, first, r.grade.id, T1);
+    approveNow(db, first, r.grade.id, T1);
     returnGrade(db, first, r.grade.id, "Found a mistake", T1);
     expect(current(0)).toMatchObject({ reviewStatus: "returned", approvedFinal: null, approvedCommentHash: null });
   });
@@ -196,12 +197,12 @@ describe("return to grader", () => {
 describe("changed after approval", () => {
   it("an adjustment by another admin flips it", () => {
     const r = submit(0);
-    approveGrade(db, first, r.grade.id, T1);
+    approveNow(db, first, r.grade.id, T1);
     addAdjustment(db, second, taskId, studentIds[0], -1, "style penalty", T1);
     expect(row(0).bucket).toBe("changed");
     expect(listReview(db, first, courseId).counts.changed).toBe(1);
     // approving again approves the new final
-    approveGrade(db, first, r.grade.id, T1);
+    approveNow(db, first, r.grade.id, T1);
     expect(row(0).bucket).toBe("approved");
     expect(current(0).approvedFinal).toBe(r.points - 1);
   });
@@ -210,7 +211,7 @@ describe("changed after approval", () => {
     const r = submit(0);
     const s = submit(1);
     const t = submit(2);
-    for (const g of [r, s, t]) approveGrade(db, first, g.grade.id, T1);
+    for (const g of [r, s, t]) approveNow(db, first, g.grade.id, T1);
     setOverride(db, second, taskId, studentIds[0], 3, "appeal decision", T1);
     db.update(grades).set({ points: r.points + 2 }).where(eq(grades.id, s.grade.id)).run(); // what applyRescore does in place
     db.insert(gradeAdjustments).values({ taskId, studentId: studentIds[2], kind: "late_penalty", points: -1, reason: "late", createdBy: null, createdAt: T1 }).run();
@@ -219,7 +220,7 @@ describe("changed after approval", () => {
 
   it("a comment change by a resubmission flips it, and so does an unchanged resubmission (a new version starts as submitted)", () => {
     const r = submit(0);
-    approveGrade(db, first, r.grade.id, T1);
+    approveNow(db, first, r.grade.id, T1);
     const again = submit(0, complete(rubric), g1, true);
     expect(again.grade.reviewStatus).toBe("submitted");
     expect(row(0).bucket).toBe("changed");
@@ -227,15 +228,15 @@ describe("changed after approval", () => {
 
   it("a change inside the reviewer's own Edit and approve stays approved", () => {
     const r = submit(0);
-    approveGrade(db, first, r.grade.id, T1);
-    editAndApprove(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true }, T1);
+    approveNow(db, first, r.grade.id, T1);
+    editNow(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true }, T1);
     expect(row(0).bucket).toBe("approved");
   });
 });
 
 describe("edit and approve", () => {
   const edit = (actor: Actor, i = 0, answers: Answers = complete(rubric, (o) => o.at(-1)!)) =>
-    editAndApprove(db, actor, { taskId, studentId: studentIds[i], answers, rubricVersionId: versionId, confirmResubmit: true }, T1);
+    editNow(db, actor, { taskId, studentId: studentIds[i], answers, rubricVersionId: versionId, confirmResubmit: true }, T1);
 
   it("saves a new version approved in one go; the grader stays the grader, the reviewer is recorded, history kept", () => {
     const r = submit(0);
@@ -304,7 +305,7 @@ describe("approve all", () => {
       ["901003", ["rotation override"]],
       ["901004", ["more than half of the checker's rows edited"]],
     ]);
-    const done = approveAll(db, first, taskId, T1);
+    const done = approveAllNow(db, first, taskId, T1);
     expect(done).toMatchObject({ approved: 1, held: 3 });
     expect(current(0).reviewStatus).toBe("approved");
     for (const i of [1, 2, 3]) expect(current(i).reviewStatus).toBe("submitted");
@@ -312,21 +313,21 @@ describe("approve all", () => {
     expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve")).all()).toHaveLength(1);
     expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve_all")).all()).toHaveLength(1);
     // idempotent
-    expect(approveAll(db, first, taskId, T1)).toMatchObject({ approved: 0, held: 3 });
+    expect(approveAllNow(db, first, taskId, T1)).toMatchObject({ approved: 0, held: 3 });
     // held ones are approved one by one
-    expect(approveGrade(db, first, current(1).id, T1)).toMatchObject({ approved: true });
+    expect(approveNow(db, first, current(1).id, T1)).toMatchObject({ approved: true });
   });
 
   it("skips returned and changed-after-approval grades; counts only plain submitted ones", () => {
     const a = submit(0);
     const b = submit(1);
     submit(2);
-    approveGrade(db, first, a.grade.id, T1);
+    approveNow(db, first, a.grade.id, T1);
     addAdjustment(db, second, taskId, studentIds[0], 1, "bonus", T1); // changed after approval
     returnGrade(db, first, b.grade.id, "check", T1);
     const p = previewApproveAll(db, first, taskId);
     expect(p.approvable.map((r) => r.studentCode)).toEqual(["901003"]);
-    expect(approveAll(db, first, taskId, T1)).toMatchObject({ approved: 1 });
+    expect(approveAllNow(db, first, taskId, T1)).toMatchObject({ approved: 1 });
     expect(row(0).bucket).toBe("changed");
     expect(row(1).bucket).toBe("returned");
   });
@@ -335,13 +336,13 @@ describe("approve all", () => {
     submit(0);
     db.update(grades).set({ isTest: true }).where(eq(grades.id, current(0).id)).run();
     expect(previewApproveAll(db, first, taskId).held.map((h) => h.reasons)).toEqual([["test grade in live mode"]]);
-    expect(approveAll(db, first, taskId, T1)).toMatchObject({ approved: 0, held: 1 });
+    expect(approveAllNow(db, first, taskId, T1)).toMatchObject({ approved: 0, held: 1 });
   });
 
   it("only the reviewer may confirm it", () => {
     submit(0);
-    expect(() => approveAll(db, second, taskId, T1)).toThrow(AccessDeniedError);
-    expect(() => approveAll(db, g1, taskId, T1)).toThrow(AccessDeniedError);
+    expect(() => approveAllNow(db, second, taskId, T1)).toThrow(AccessDeniedError);
+    expect(() => approveAllNow(db, g1, taskId, T1)).toThrow(AccessDeniedError);
     expect(current(0).reviewStatus).toBe("submitted");
   });
 });
@@ -352,7 +353,7 @@ describe("badge and reminder", () => {
     submit(1);
     submit(2);
     expect(reviewCount(db, courseId)).toBe(3);
-    approveGrade(db, first, a.grade.id, T1);
+    approveNow(db, first, a.grade.id, T1);
     expect(reviewCount(db, courseId)).toBe(2);
     returnGrade(db, first, current(1).id, "no", T1);
     expect(reviewCount(db, courseId)).toBe(1);
@@ -384,11 +385,11 @@ describe("safe mode: the whole flow works on test grades", () => {
     expect(r.grade.isTest).toBe(true);
     returnGrade(db, first, r.grade.id, "fix", T1);
     const again = submit(0, complete(rubric), g1, true);
-    expect(approveGrade(db, first, again.grade.id, T1)).toMatchObject({ approved: true });
+    expect(approveNow(db, first, again.grade.id, T1)).toMatchObject({ approved: true });
     submit(1);
-    editAndApprove(db, first, { taskId, studentId: studentIds[1], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true }, T1);
+    editNow(db, first, { taskId, studentId: studentIds[1], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true }, T1);
     submit(2);
-    expect(approveAll(db, first, taskId, T1)).toMatchObject({ approved: 1, held: 0 });
+    expect(approveAllNow(db, first, taskId, T1)).toMatchObject({ approved: 1, held: 0 });
     expect(listReview(db, first, courseId).counts.approved).toBe(3);
     goSafe(db, first, { ROSGRADER_SAFE_MODE: "0" }, T1); // no-op: already safe
     expect(loadScores(db, [taskId]).get(scoreKey(taskId, studentIds[0]))?.final).toBeGreaterThanOrEqual(0);
@@ -423,16 +424,16 @@ describe("responses sheet: the row goes out on approval, once", () => {
   it("approval appends the approved version exactly once; approving again or flushing again adds nothing", async () => {
     const sheet = fakeSheet();
     const r = submit(0);
-    const out = approveGrade(db, first, r.grade.id, T1);
+    const out = approveNow(db, first, r.grade.id, T1);
     expect(out).toMatchObject({ approved: true, appendPending: true });
     await appendApproved(db, [out.gradeId], sheet.port, T1);
     await appendApproved(db, [out.gradeId], sheet.port, T1);
     expect(sheet.rows).toHaveLength(1);
     expect(db.select().from(grades).where(eq(grades.id, r.grade.id)).get()).toMatchObject({ sheetStatus: "appended", sheetRow: 2 });
-    expect(approveGrade(db, first, r.grade.id, T1)).toMatchObject({ approved: false, appendPending: false });
+    expect(approveNow(db, first, r.grade.id, T1)).toMatchObject({ approved: false, appendPending: false });
     // changed after approval and approved again: the row is already in the sheet
     addAdjustment(db, second, taskId, studentIds[0], 1, "bonus", T1);
-    const again = approveGrade(db, first, r.grade.id, T1);
+    const again = approveNow(db, first, r.grade.id, T1);
     expect(again).toMatchObject({ approved: true, appendPending: false });
     await appendApproved(db, [r.grade.id], sheet.port, T1);
     expect(sheet.rows).toHaveLength(1);
@@ -441,7 +442,7 @@ describe("responses sheet: the row goes out on approval, once", () => {
   it("Edit and approve appends only the final version: the grader's unapproved version never reaches the sheet", async () => {
     const sheet = fakeSheet();
     const r = submit(0);
-    const out = editAndApprove(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true }, T1);
+    const out = editNow(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric, (o) => o.at(-1)!), rubricVersionId: versionId, confirmResubmit: true }, T1);
     expect(out.appendPending).toBe(true);
     await appendApproved(db, [out.grade.id], sheet.port, T1);
     expect(await appendGradeToSheet(db, r.grade.id, sheet.port, T1)).toMatchObject({ status: "skipped" });
@@ -456,7 +457,7 @@ describe("responses sheet: the row goes out on approval, once", () => {
     submit(1);
     submit(2);
     returnGrade(db, first, a.grade.id, "check", T1);
-    const done = approveAll(db, first, taskId, T1);
+    const done = approveAllNow(db, first, taskId, T1);
     expect(done.appendIds).toHaveLength(2);
     await appendApproved(db, done.appendIds, sheet.port, T1);
     expect(sheet.rows).toHaveLength(2);
@@ -467,7 +468,7 @@ describe("responses sheet: the row goes out on approval, once", () => {
   it("a grade that changed after approval waits for the reviewer before it goes out", async () => {
     const sheet = fakeSheet();
     const r = submit(0);
-    approveGrade(db, first, r.grade.id, T1);
+    approveNow(db, first, r.grade.id, T1);
     addAdjustment(db, second, taskId, studentIds[0], -1, "style", T1);
     expect(await appendGradeToSheet(db, r.grade.id, sheet.port, T1)).toMatchObject({ status: "skipped", reason: "waiting for approval" });
     expect(sheet.rows).toHaveLength(0);
@@ -479,8 +480,219 @@ describe("responses sheet: the row goes out on approval, once", () => {
     db.update(tasks).set({ responsesSheetId: SHEET }).where(eq(tasks.id, taskId)).run();
     const sheet = fakeSheet();
     const r = submit(0);
-    approveGrade(db, first, r.grade.id, T1);
+    approveNow(db, first, r.grade.id, T1);
     expect(await appendGradeToSheet(db, r.grade.id, sheet.port, T1)).toMatchObject({ status: "skipped", reason: "safe mode" });
     expect(sheet.rows).toHaveLength(0);
   });
 });
+
+describe("fix round 1", () => {
+  const T2 = new Date("2026-10-01T12:00:00Z");
+
+  describe("item 1: the approval covers every student-visible reason, not just the score", () => {
+    it("an override with the same value and a new reason sends the grade back to review", () => {
+      const r = submit(0);
+      setOverride(db, first, taskId, studentIds[0], 7, "appeal decision", T0);
+      approveNow(db, first, r.grade.id, T1);
+      expect(row(0).bucket).toBe("approved");
+      setOverride(db, second, taskId, studentIds[0], 7, "a different, much longer justification", T2);
+      expect(row(0).bucket).toBe("changed");
+    });
+
+    it("a +2 / −2 pair with new reasons after approval is a change although the final score is the same", () => {
+      const r = submit(0);
+      const a = addAdjustment(db, first, taskId, studentIds[0], 2, "bonus: extra feature", T0);
+      const b = addAdjustment(db, first, taskId, studentIds[0], -2, "penalty: style", T0);
+      approveNow(db, first, r.grade.id, T1);
+      const final = row(0).final;
+      expect(row(0).bucket).toBe("approved");
+      removeAdjustment(db, second, a.id, T2);
+      removeAdjustment(db, second, b.id, T2);
+      addAdjustment(db, second, taskId, studentIds[0], 2, "bonus: plagiarism check passed", T2);
+      addAdjustment(db, second, taskId, studentIds[0], -2, "penalty: suspected copying", T2);
+      expect(row(0).final).toBe(final);
+      expect(row(0).bucket).toBe("changed");
+    });
+  });
+
+  describe("item 2: Edit and approve refuses a version that is no longer current", () => {
+    it("v1 open → the grader resubmits v2 → the reviewer's save is refused and v2 is untouched", () => {
+      const v1 = submit(0);
+      const v2 = submit(0, complete(rubric, (o) => o.at(-1)!), g1, true);
+      const before = db.select().from(grades).where(eq(grades.studentId, studentIds[0])).all();
+      expect(() => editAndApprove(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric), rubricVersionId: versionId, confirmResubmit: true, openedGradeId: v1.grade.id }, T1)).toThrow(/resubmitted while you were editing/);
+      expect(db.select().from(grades).where(eq(grades.studentId, studentIds[0])).all()).toEqual(before);
+      expect(current(0)).toMatchObject({ id: v2.grade.id, reviewStatus: "submitted", editedBy: null });
+      expect(db.select().from(mailOutbox).all().filter((m) => m.template === "review_edited")).toHaveLength(0);
+    });
+  });
+
+  describe("item 5: approving stamps exactly what the reviewer saw", () => {
+    it("an adjustment by another admin between open and Approve → refused, nothing stamped", () => {
+      const r = submit(0);
+      const seen = expectedNow(db, r.grade.id);
+      addAdjustment(db, second, taskId, studentIds[0], -1, "style", T1);
+      expect(() => approveGrade(db, first, r.grade.id, seen, T2)).toThrow(/changed since you opened/);
+      expect(current(0)).toMatchObject({ reviewStatus: "submitted", approvedFinal: null });
+      // looking again and approving works
+      expect(approveNow(db, first, r.grade.id, T2)).toMatchObject({ approved: true });
+    });
+
+    it("a changed reason with the same score is refused too; a changed comment as well", () => {
+      const r = submit(0);
+      setOverride(db, first, taskId, studentIds[0], 5, "appeal", T0);
+      const seen = expectedNow(db, r.grade.id);
+      setOverride(db, second, taskId, studentIds[0], 5, "another reason", T1);
+      expect(() => approveGrade(db, first, r.grade.id, seen, T2)).toThrow(/changed since you opened/);
+    });
+
+    it("a grade submitted after the Approve all dialog opened is not approved; the listed ones are", () => {
+      submit(0);
+      submit(1);
+      const shown = previewApproveAll(db, first, taskId).approvable.map((x) => ({ gradeId: x.gradeId, final: x.final!, feedbackHash: x.feedbackHash }));
+      expect(shown).toHaveLength(2);
+      submit(2); // submitted while the dialog was open
+      expect(approveAll(db, first, taskId, shown, T1)).toMatchObject({ approved: 2 });
+      expect(current(2).reviewStatus).toBe("submitted");
+      expect(current(0).reviewStatus).toBe("approved");
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "review.approve")).all()).toHaveLength(2);
+    });
+
+    it("a listed grade that changed (or was resubmitted) since refuses the whole batch", () => {
+      submit(0);
+      submit(1);
+      const shown = previewApproveAll(db, first, taskId).approvable.map((x) => ({ gradeId: x.gradeId, final: x.final!, feedbackHash: x.feedbackHash }));
+      addAdjustment(db, second, taskId, studentIds[1], 1, "bonus", T1);
+      expect(() => approveAll(db, first, taskId, shown, T2)).toThrow(/Nothing was approved/);
+      expect(current(0).reviewStatus).toBe("submitted");
+      submit(0, complete(rubric, (o) => o.at(-1)!), g1, true); // the first grade was replaced
+      expect(() => approveAll(db, first, taskId, [shown[0]], T2)).toThrow(/Nothing was approved/);
+    });
+
+    it("an id that was never shown, or one of another task, cannot be smuggled in", () => {
+      submit(0);
+      submit(1);
+      const [a] = previewApproveAll(db, first, taskId).approvable;
+      const other = previewApproveAll(db, first, taskId).approvable[1];
+      expect(approveAll(db, first, taskId, [{ gradeId: a.gradeId, final: a.final!, feedbackHash: a.feedbackHash }], T1)).toMatchObject({ approved: 1 });
+      expect(current(1).reviewStatus).toBe("submitted");
+      expect(other.gradeId).not.toBe(a.gradeId);
+      expect(() => approveAll(db, first, taskId, [{ gradeId: 9999, final: 1, feedbackHash: "x" }], T1)).toThrow(/Nothing was approved/);
+    });
+
+    it("an empty list approves nothing; re-sending the same list later is a quiet no-op", () => {
+      submit(0);
+      expect(approveAll(db, first, taskId, [], T1)).toMatchObject({ approved: 0 });
+      const shown = previewApproveAll(db, first, taskId).approvable.map((x) => ({ gradeId: x.gradeId, final: x.final!, feedbackHash: x.feedbackHash }));
+      expect(approveAll(db, first, taskId, shown, T1)).toMatchObject({ approved: 1 });
+      expect(approveAll(db, first, taskId, shown, T1)).toMatchObject({ approved: 0 });
+    });
+  });
+
+  describe("approve all also holds grades that need a re-score", () => {
+    it("lists them with the other holds and never approves them", () => {
+      submit(0);
+      submit(1);
+      const newer = db.insert(rubricVersions).values({ ...db.select().from(rubricVersions).where(eq(rubricVersions.id, versionId)).get()!, id: undefined, version: 99, status: "published" }).returning().get();
+      db.update(taskRubric).set({ rubricVersionId: newer.id }).where(eq(taskRubric.taskId, taskId)).run();
+      const p = previewApproveAll(db, first, taskId);
+      expect(p.approvable).toHaveLength(0);
+      expect(p.held.map((h) => h.reasons)).toEqual([["needs a re-score"], ["needs a re-score"]]);
+      expect(approveAllNow(db, first, taskId, T1)).toMatchObject({ approved: 0, held: 2 });
+    });
+  });
+
+  describe("item 6: safe mode never changes real grades", () => {
+    beforeEach(() => {
+      setup({ safe: true });
+    });
+    const realGrade = (i: number) => {
+      const r = submit(i);
+      db.update(grades).set({ isTest: false }).where(eq(grades.id, r.grade.id)).run();
+      return r;
+    };
+
+    it("approve, return and edit-and-approve refuse a real grade; nothing changes", () => {
+      const r = realGrade(0);
+      expect(() => approveNow(db, first, r.grade.id, T1)).toThrow("Real grades are reviewed in live mode.");
+      expect(() => returnGrade(db, first, r.grade.id, "note", T1)).toThrow("Real grades are reviewed in live mode.");
+      expect(() => editNow(db, first, { taskId, studentId: studentIds[0], answers: complete(rubric), rubricVersionId: versionId, confirmResubmit: true }, T1)).toThrow("Real grades are reviewed in live mode.");
+      expect(db.select().from(grades).all()).toHaveLength(1);
+      expect(current(0)).toMatchObject({ reviewStatus: "submitted", isTest: false });
+    });
+
+    it("approve all holds real grades with the reason and approves the test grades", () => {
+      realGrade(0);
+      submit(1); // a test grade
+      const p = previewApproveAll(db, first, taskId);
+      expect(p.approvable.map((r) => r.studentCode)).toEqual(["901002"]);
+      expect(p.held.map((h) => h.reasons)).toEqual([["real grade — reviewed in live mode"]]);
+      expect(approveAllNow(db, first, taskId, T1)).toMatchObject({ approved: 1, held: 1 });
+      expect(current(0).reviewStatus).toBe("submitted");
+    });
+
+    it("test grades still go through the whole flow", () => {
+      const r = submit(0);
+      expect(approveNow(db, first, r.grade.id, T1)).toMatchObject({ approved: true });
+      returnGrade(db, first, r.grade.id, "again", T1);
+      expect(current(0).reviewStatus).toBe("returned");
+    });
+  });
+
+  describe("L1: every Return emails its note", () => {
+    it("a second Return with a new note sends a second mail", () => {
+      const r = submit(0);
+      returnGrade(db, first, r.grade.id, "First note", T1);
+      returnGrade(db, first, r.grade.id, "Second, different note", T2);
+      const mails = db.select().from(mailOutbox).all().filter((m) => m.template === "review_returned");
+      expect(mails).toHaveLength(2);
+      expect(renderQueued(mails[1]).text).toContain("Second, different note");
+    });
+  });
+
+  describe("L3: a sheet row that failed earlier is retried when the grade is approved again", () => {
+    it("an approved grade with sheetStatus failed or unknown takes the reconcile-then-retry path", async () => {
+      const SHEET = "1SyntheticResponsesSheet0123456789";
+      updateTaskSettings(db, first, taskId, { appendToSheet: true });
+      db.update(tasks).set({ responsesSheetId: SHEET }).where(eq(tasks.id, taskId)).run();
+      const a = submit(0);
+      const b = submit(1);
+      approveNow(db, first, a.grade.id, T1);
+      approveNow(db, first, b.grade.id, T1);
+      db.update(grades).set({ sheetStatus: "failed", sheetError: "503" }).where(eq(grades.id, a.grade.id)).run();
+      db.update(grades).set({ sheetStatus: "unknown", sheetError: "timeout" }).where(eq(grades.id, b.grade.id)).run();
+      expect(approveNow(db, first, a.grade.id, T2)).toMatchObject({ approved: false, appendPending: true });
+      expect(approveNow(db, first, b.grade.id, T2)).toMatchObject({ approved: false, appendPending: true });
+      expect(approveAllNow(db, first, taskId, T2).appendIds).toEqual([]); // nothing left to approve, none shown
+      const header = (JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "../../fixtures/google/task-2-header.json"), "utf8")) as { values: string[][] }).values[0];
+      const rows: string[][] = [];
+      const port: SheetsPort = { header: async () => header, rows: async () => [header, ...rows], append: async (_id, row) => (rows.push(row), { sheetRow: rows.length + 1 }) };
+      await appendApproved(db, [a.grade.id, b.grade.id], port, T2);
+      expect(rows).toHaveLength(2);
+      expect(db.select().from(grades).where(eq(grades.id, a.grade.id)).get()?.sheetStatus).toBe("appended");
+    });
+  });
+
+  describe("L5: the nav badge is a lightweight count", () => {
+    it("counts to-review and changed grades, and never touches analysis_runs, submissions or allocations", () => {
+      const a = submit(0);
+      submit(1);
+      const c = submit(2);
+      approveNow(db, first, c.grade.id, T1);
+      addAdjustment(db, second, taskId, studentIds[2], 1, "bonus", T1);
+      returnGrade(db, first, a.grade.id, "no", T1);
+      const queries: string[] = [];
+      const client = (db as unknown as { $client: { prepare: (sql: string) => unknown } }).$client;
+      const original = client.prepare.bind(client);
+      client.prepare = (sql: string) => (queries.push(sql), original(sql));
+      try {
+        expect(reviewCount(db, courseId)).toBe(2); // student 2 (to review) + student 3 (changed after approval); the returned one waits for its grader
+      } finally {
+        client.prepare = original;
+      }
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.filter((q) => /analysis_runs|"submissions"|"allocations"|rubric_versions/.test(q))).toEqual([]);
+    });
+  });
+});
+

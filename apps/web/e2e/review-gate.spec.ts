@@ -6,6 +6,7 @@ import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { makeUser } from "@/lib/allocation/testing/synthetic";
 import { encrypt } from "@/lib/crypto";
 import { courses, grades, publishLog, tasks, users } from "@/lib/db/schema";
+import { addAdjustment } from "@/lib/grades/adjustments";
 import { closeContexts, newContext } from "./support/contexts";
 import { e2eDb, gradeForScreens, prepareReview, seedCourse } from "./support/seed";
 
@@ -24,7 +25,8 @@ test.beforeAll(() => {
   prepareReview(demo);
   const db = e2eDb();
   // a second admin who joined after the bootstrap admin (the first admin = the reviewer by default)
-  const bravo = makeUser(db, "admin", "Admin Second", SECOND_ADMIN, new Date(Date.now() + 60_000));
+  const boot = db.select().from(users).where(eq(users.id, demo.admin.id)).get()!;
+  const bravo = makeUser(db, "admin", "Admin Second", SECOND_ADMIN, new Date((boot.adminSince ?? boot.createdAt).getTime() + 1));
   db.update(users).set({ graderCode: "900777" }).where(eq(users.id, bravo.id)).run();
   // Publish reads the assignment through the admin's own Moodle token (the Moodle itself is faked in the app)
   process.env.ROSGRADER_SECRET_KEY = process.env.E2E_SECRET_KEY;
@@ -283,7 +285,7 @@ test("direct action POSTs by another admin and by a grader are refused, whatever
   const target = current(21).id;
   for (const email of ["admin.bootstrap@example.test", "grader.alpha@example.test"]) {
     const page = await signIn(browser, email);
-    for (const [req, body] of [[approve, [target]], [ret, [target, "sneaky note"]]] as const) {
+    for (const [req, body] of [[approve, [target, 1, "x"]], [ret, [target, "sneaky note"]]] as const) {
       const res = await page.request.post(req.url(), {
         headers: { "next-action": req.headers()["next-action"], "content-type": req.headers()["content-type"], accept: "text/x-component" },
         data: JSON.stringify(body),
@@ -292,4 +294,37 @@ test("direct action POSTs by another admin and by a grader are refused, whatever
     }
   }
   expect(current(21)).toMatchObject({ reviewStatus: "submitted", reviewNote: null });
+});
+
+test("Approve stamps what the reviewer saw: an adjustment by another admin after opening refuses the click", async ({ browser }) => {
+  const t2 = demo.tasks.t2.id;
+  gradeForScreens(demo, 17);
+  const db = e2eDb();
+  const student = demo.students[17];
+  const status = () => db.select().from(grades).where(and(eq(grades.studentId, student.id), eq(grades.taskId, t2), eq(grades.isCurrent, true))).get()!.reviewStatus;
+  const reviewer = await signIn(browser, SECOND_ADMIN);
+  await reviewer.goto(`/review/${t2}/${student.id}?review=1&tab=to_review&task=${t2}`);
+  await expect(reviewer.getByTestId("review-actions")).toBeVisible();
+  // meanwhile another admin adjusts the score
+  addAdjustment(db, { id: demo.admin.id, role: "admin" }, t2, student.id, -1, "style: unused imports");
+  await reviewer.getByTestId("approve-button").click();
+  await expect(reviewer.getByTestId("review-error")).toContainText("changed since you opened it");
+  expect(status()).toBe("submitted");
+  // after a reload the reviewer sees the new score and can approve
+  await reviewer.reload();
+  await reviewer.getByTestId("approve-button").click();
+  await expect.poll(status).toBe("approved");
+});
+
+test("safe mode: a real grade can be read but not approved, returned or edited — 'Real grades are reviewed in live mode.'", async ({ browser }) => {
+  const t1 = demo.tasks.t1.id; // Task 1 holds real (non-test) grades from the demo seed
+  const student = demo.students[2];
+  const reviewer = await signIn(browser, SECOND_ADMIN);
+  await reviewer.goto(`/review/${t1}/${student.id}?review=1`);
+  await expect(reviewer.getByTestId("review-blocked")).toHaveText("Real grades are reviewed in live mode.");
+  await expect(reviewer.getByTestId("approve-button")).toBeDisabled();
+  await expect(reviewer.getByTestId("return-button")).toBeDisabled();
+  await expect(reviewer.getByRole("button", { name: "Edit and approve" })).toHaveCount(0);
+  const stored = e2eDb().select().from(grades).where(and(eq(grades.studentId, student.id), eq(grades.taskId, t1), eq(grades.isCurrent, true))).get()!;
+  expect(stored).toMatchObject({ isTest: false, reviewStatus: "submitted" });
 });

@@ -173,7 +173,7 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
                       {(() => {
                         const g = current.get(sid);
                         if (!g || g.sheetStatus === "none") return <span className="text-ink-3">—</span>;
-                        return <SheetSyncState live={live} approved={reviewBucket(g, score?.final ?? null) === "approved"} grade={g} action={readOnly ? undefined : retrySheetAction.bind(null, taskId, sid, g.id)} />;
+                        return <SheetSyncState live={live} approved={reviewBucket(g, score) === "approved"} grade={g} action={readOnly ? undefined : retrySheetAction.bind(null, taskId, sid, g.id)} />;
                       })()}
                     </Td>
                   )}

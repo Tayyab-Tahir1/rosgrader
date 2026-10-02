@@ -4,7 +4,8 @@ import { and, eq } from "drizzle-orm";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { makeAnalysis } from "@/lib/allocation/testing/synthetic";
 import { allocations, grades, submissions, users } from "@/lib/db/schema";
-import { approveGrade, editAndApprove, returnGrade } from "@/lib/review/review";
+import { returnGrade } from "@/lib/review/review";
+import { approveNow, editNow } from "@/lib/review/testing";
 import { getTaskRubricVersionId, getVersionForGrading } from "@/lib/rubrics/repo";
 import { unitsOf } from "@/lib/rubrics/model";
 import { closeContexts, newContext } from "./support/contexts";
@@ -55,7 +56,7 @@ test("seed: grades in every review state", async ({ browser }) => {
   makeAnalysis(db, sub(18), { pass: 12, fail: 1, needsHuman: 1 }, [{ studentId: demo.students[0].id, score: 0.93 }]);
   db.update(allocations).set({ overrideConfirmed: true }).where(and(eq(allocations.taskId, t2), eq(allocations.studentId, demo.students[21].id))).run();
   // Student 13 approved, Student 16 returned with a note, Student 19 edited and approved by the reviewer, Student 21 approved too
-  approveGrade(db, reviewer, gradeId(12));
+  approveNow(db, reviewer, gradeId(12));
   returnGrade(db, reviewer, gradeId(15), "The wheel-spacing rows look wrong — please re-check them against the URDF.");
   const versionId = getTaskRubricVersionId(db, t2)!;
   const rubric = getVersionForGrading(db, reviewer, versionId);
@@ -64,8 +65,8 @@ test("seed: grades in every review state", async ({ browser }) => {
   answers[grid.key] = grid.options[1].label;
   const first = db.select().from(users).where(eq(users.id, reviewer.id)).get()!;
   expect(first.graderCode).toBeTruthy();
-  editAndApprove(db, reviewer, { taskId: t2, studentId: demo.students[18].id, answers, rubricVersionId: versionId, confirmResubmit: true });
-  approveGrade(db, reviewer, gradeId(20));
+  editNow(db, reviewer, { taskId: t2, studentId: demo.students[18].id, answers, rubricVersionId: versionId, confirmResubmit: true });
+  approveNow(db, reviewer, gradeId(20));
 });
 
 for (const scheme of SCHEMES) {

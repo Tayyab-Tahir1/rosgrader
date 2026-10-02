@@ -93,7 +93,7 @@ export default async function ReviewListPage({ searchParams }: PageProps<"/admin
                   Reviewer: <strong className="font-medium text-ink">{list.reviewer?.fullName ?? "none"}</strong> — read-only for you.
                 </>
               )}
-              {list.reviewer?.fallback && " (the chosen reviewer is no longer an admin)"}
+              {list.reviewer?.fallback && " (the chosen reviewer stopped being an admin after they were chosen)"}
             </span>
           </>
         }
@@ -107,7 +107,7 @@ export default async function ReviewListPage({ searchParams }: PageProps<"/admin
                   view={{
                     taskId: task.id,
                     taskTitle: task.title,
-                    approvable: approveAll.approvable.length,
+                    shown: approveAll.approvable.map((r) => ({ gradeId: r.gradeId, final: r.final!, feedbackHash: r.feedbackHash })),
                     held: approveAll.held.map((h) => ({ name: h.row.studentName, code: h.row.studentCode, reasons: h.reasons })),
                   }}
                 />

@@ -104,7 +104,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
                   <span className="text-ink-2" data-testid="reviewer-current">
                     Reviewer: {effective?.fullName ?? "none"}
                     {effective && effective.chosenId === null && " (first admin)"}
-                    {effective?.fallback && " — chosen admin is no longer an admin"}
+                    {effective?.fallback && " — the chosen admin stopped being an admin after being chosen"}
                   </span>
                 </div>
                 {me.id === firstAdminId && course.status === "active" ? (

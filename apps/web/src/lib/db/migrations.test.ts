@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -125,5 +125,48 @@ describe("migrations", () => {
     expect(sqlite.prepare("select bound_email from invites").all()).toEqual([{ bound_email: "g@example.test" }]);
     sqlite.prepare("insert into mail_outbox (to_address, template, payload, created_at) values ('a@example.test', 'invite', 'x', 1)").run();
     expect(sqlite.prepare("select status, attempts from mail_outbox").get()).toEqual({ status: "queued", attempts: 0 });
+  });
+
+  describe("0016 (S9 fix round 1) on an existing 0015 database", () => {
+    function at15() {
+      const sqlite = new Database(":memory:");
+      migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(15) });
+      sqlite.prepare("insert into users (role, active, username, email, full_name, created_at, admin_since) values ('admin', 1, 'a', 'a@example.test', 'A', 1000, 2000)").run();
+      sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at, reviewer_user_id) values (1, 'C', 'active', 1, 1)").run();
+      sqlite.prepare("insert into tasks (course_id, slug, title, sort_order, created_at) values (1, 'task-1', 'Task 1', 0, 1)").run();
+      sqlite.prepare("insert into students (full_name, created_at) values ('S1', 1)").run();
+      sqlite.prepare("insert into students (full_name, created_at) values ('S2', 1)").run();
+      return sqlite;
+    }
+    const grade = "insert into grades (task_id, student_id, grader_id, answers, is_test, is_current, published_at, created_at, updated_at) values (1, ?, 1, '{}', ?, ?, ?, ?, ?)";
+
+    it("test grades saved before 0014 get the real grade they replaced, never the re-score history copy of it", () => {
+      const sqlite = at15();
+      const ins = sqlite.prepare(grade);
+      ins.run(1, 0, 0, null, 100, 100); // id 1: real grade R (replaced by the test grade)
+      ins.run(1, 0, 0, null, 100, 150); // id 2: its re-score history copy H, same created_at, newer id
+      ins.run(1, 1, 1, null, 200, 200); // id 3: test grade, superseded_grade_id still NULL
+      ins.run(2, 1, 1, null, 300, 300); // id 4: another student's first grade, a test grade — nothing to supersede
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      expect(sqlite.prepare("select id, superseded_grade_id s from grades order by id").all()).toEqual([
+        { id: 1, s: null },
+        { id: 2, s: null },
+        { id: 3, s: 1 },
+        { id: 4, s: null },
+      ]);
+    });
+
+    it("a chosen reviewer counts as chosen when they became admin; grades published before the gate are approved, the rest stay submitted", () => {
+      const sqlite = at15();
+      const ins = sqlite.prepare(grade);
+      ins.run(1, 0, 1, 5000, 100, 100); // published
+      ins.run(2, 0, 1, null, 100, 100); // not published
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      expect(sqlite.prepare("select reviewer_chosen_at c from courses").get()).toEqual({ c: 2000 });
+      expect(sqlite.prepare("select review_status s, reviewed_at r, approved_final f from grades order by id").all()).toEqual([
+        { s: "approved", r: 5000, f: null },
+        { s: "submitted", r: null, f: null },
+      ]);
+    });
   });
 });

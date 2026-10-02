@@ -25,6 +25,8 @@ export function ReviewActions({
   studentName,
   approvable,
   returnable,
+  blocked,
+  expected,
   nextHref,
   listHref,
   approve,
@@ -35,9 +37,13 @@ export function ReviewActions({
   /** false while returned (it can be approved after the grader resubmits) or already approved and unchanged. */
   approvable: boolean;
   returnable: boolean;
+  /** Why the actions are off right now (safe mode, real grade); the grade can still be read. */
+  blocked?: string | null;
+  /** The final score and student-visible text the page showed: the server approves only exactly this. */
+  expected: { final: number; feedbackHash: string };
   nextHref: string | null;
   listHref: string;
-  approve: (gradeId: number) => Promise<Result>;
+  approve: (gradeId: number, expectedFinal: number, expectedHash: string) => Promise<Result>;
   returnToGrader: (gradeId: number, note: string) => Promise<Result>;
 }) {
   const router = useRouter();
@@ -50,7 +56,7 @@ export function ReviewActions({
   const doApprove = () =>
     start(async () => {
       setError(null);
-      const r = await approve(gradeId);
+      const r = await approve(gradeId, expected.final, expected.feedbackHash);
       if (r.error) setError(r.error);
       else advance();
     });
@@ -69,6 +75,7 @@ export function ReviewActions({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || returning || pending) return;
+      if (blocked && (e.key === "a" || e.key === "r")) return;
       if (document.querySelector("[role=dialog]")) return;
       if (e.key === "a" && approvable) doApprove();
       else if (e.key === "r" && returnable) setReturning(true);
@@ -82,10 +89,10 @@ export function ReviewActions({
 
   return (
     <span className="flex flex-wrap items-center gap-2" data-testid="review-actions">
-      <Button size="xs" onClick={doApprove} disabled={!approvable || pending} data-testid="approve-button">
+      <Button size="xs" onClick={doApprove} disabled={!approvable || pending || Boolean(blocked)} title={blocked ?? undefined} data-testid="approve-button">
         <Check aria-hidden /> Approve <Kbd>a</Kbd>
       </Button>
-      <Button size="xs" variant="outline" onClick={() => setReturning(true)} disabled={!returnable || pending} data-testid="return-button">
+      <Button size="xs" variant="outline" onClick={() => setReturning(true)} disabled={!returnable || pending || Boolean(blocked)} title={blocked ?? undefined} data-testid="return-button">
         <Undo2 aria-hidden /> Return… <Kbd>r</Kbd>
       </Button>
       <Button asChild size="xs" variant="ghost">
@@ -93,6 +100,11 @@ export function ReviewActions({
           Next <Kbd>n</Kbd>
         </Link>
       </Button>
+      {blocked && (
+        <span data-testid="review-blocked" className="text-xs text-warn">
+          {blocked}
+        </span>
+      )}
       {error && (
         <span role="alert" className="text-xs text-danger" data-testid="review-error">
           {error}

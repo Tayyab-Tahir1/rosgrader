@@ -46,6 +46,7 @@ export async function applyPublishAction(_prev: PublishState, formData: FormData
         failed: result.failed,
         dryRun: result.dryRun,
         skipped: result.skipped,
+        stopped: result.stopped,
         failures: result.results.filter((r) => r.status === "failed").map((r) => ({ name: r.name, error: r.error ?? "" })),
       },
     };

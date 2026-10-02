@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, eq, isNotNull, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { activeAdmins, seniorAdminId } from "@/lib/auth/admin-rules";
 import { assertAdmin } from "@/lib/auth/authorize";
@@ -27,10 +27,14 @@ export interface EffectiveReviewer {
  * exist or no admin is active.
  */
 export function effectiveReviewer(db: Reader, courseId: number): EffectiveReviewer | null {
-  const course = db.select({ chosen: courses.reviewerUserId }).from(courses).where(eq(courses.id, courseId)).get();
+  const course = db.select({ chosen: courses.reviewerUserId, chosenAt: courses.reviewerChosenAt }).from(courses).where(eq(courses.id, courseId)).get();
   if (!course) return null;
   const admins = activeAdmins(db);
-  const chosen = course.chosen === null ? undefined : admins.find((a) => a.id === course.chosen);
+  // The chosen user counts only if they have been an admin ever since they were chosen: an admin who stepped down and
+  // was promoted again (a new `adminSince`) was not chosen again. A choice with no recorded time predates the column.
+  const since = course.chosen === null ? null : db.select({ at: sql<number>`coalesce(${users.adminSince}, ${users.createdAt})` }).from(users).where(eq(users.id, course.chosen)).get()?.at ?? null;
+  const stillChosen = course.chosenAt === null || (since !== null && since <= course.chosenAt.getTime());
+  const chosen = course.chosen === null || !stillChosen ? undefined : admins.find((a) => a.id === course.chosen);
   const picked = chosen ?? admins[0];
   if (!picked) return null;
   const row = db.select({ email: users.email }).from(users).where(eq(users.id, picked.id)).get();
@@ -59,7 +63,7 @@ export function setReviewer(db: Db, actor: Actor, courseId: number, userId: numb
         throw new DomainError("not_an_admin", "The reviewing admin must be an active admin");
       }
       const before = effectiveReviewer(tx, courseId);
-      tx.update(courses).set({ reviewerUserId: userId }).where(eq(courses.id, courseId)).run();
+      tx.update(courses).set({ reviewerUserId: userId, reviewerChosenAt: userId === null ? null : now }).where(eq(courses.id, courseId)).run();
       const after = effectiveReviewer(tx, courseId);
       audit(
         tx,

@@ -27,10 +27,11 @@ function refresh(taskId?: number) {
   if (taskId) revalidatePath(`/queue/${taskId}`);
 }
 
-export async function approveAction(gradeId: number): Promise<ReviewActionResult> {
+/** `expectedFinal` and `expectedHash` are what the reviewer's page showed: the server refuses if the grade is no longer that. */
+export async function approveAction(gradeId: number, expectedFinal: number, expectedHash: string): Promise<ReviewActionResult> {
   const user = await requireUser();
   try {
-    const r = approveGrade(getDb(), actorOf(user), Number(gradeId));
+    const r = approveGrade(getDb(), actorOf(user), Number(gradeId), { final: Number(expectedFinal), feedbackHash: String(expectedHash) });
     if (r.appendPending) await appendApproved(getDb(), [r.gradeId], responsesSheet);
   } catch (error) {
     return refusal(error);
@@ -51,11 +52,11 @@ export async function returnAction(gradeId: number, note: string): Promise<Revie
 }
 
 /** "Edit and approve": saves the edited sheet as a new version of the grader's grade and approves it. */
-export async function editApproveAction(taskId: number, studentId: number, answers: Answers, versionId: number): Promise<SubmitResult> {
+export async function editApproveAction(taskId: number, studentId: number, openedGradeId: number, answers: Answers, versionId: number): Promise<SubmitResult> {
   const user = await requireUser();
   let result;
   try {
-    result = editAndApprove(getDb(), actorOf(user), { taskId: Number(taskId), studentId: Number(studentId), answers, rubricVersionId: Number(versionId), confirmResubmit: true });
+    result = editAndApprove(getDb(), actorOf(user), { taskId: Number(taskId), studentId: Number(studentId), answers, rubricVersionId: Number(versionId), confirmResubmit: true, openedGradeId: Number(openedGradeId) });
   } catch (error) {
     return refusal(error);
   }
@@ -65,10 +66,12 @@ export async function editApproveAction(taskId: number, studentId: number, answe
   return { ok: true, points: result.points };
 }
 
-export async function approveAllAction(taskId: number): Promise<ReviewActionResult> {
+/** `shown` is exactly the list the dialog displayed (id, final score and text hash of each grade). */
+export async function approveAllAction(taskId: number, shown: { gradeId: number; final: number; feedbackHash: string }[]): Promise<ReviewActionResult> {
   const user = await requireUser();
   try {
-    const r = approveAll(getDb(), actorOf(user), Number(taskId));
+    const list = (Array.isArray(shown) ? shown : []).map((s) => ({ gradeId: Number(s.gradeId), final: Number(s.final), feedbackHash: String(s.feedbackHash) }));
+    const r = approveAll(getDb(), actorOf(user), Number(taskId), list);
     await appendApproved(getDb(), r.appendIds, responsesSheet);
     refresh(Number(taskId));
     return { ok: true, message: `Approved ${r.approved} grade${r.approved === 1 ? "" : "s"}; ${r.held} need${r.held === 1 ? "s" : ""} a look.` };

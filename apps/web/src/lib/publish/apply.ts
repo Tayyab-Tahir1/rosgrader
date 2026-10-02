@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gt } from "drizzle-orm";
 import { audit } from "@/lib/audit";
-import { type Actor, DomainError } from "@/lib/auth/types";
+import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import { sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { grades, publishLog } from "@/lib/db/schema";
@@ -39,6 +39,8 @@ export interface ApplyResult {
   dryRun: number;
   /** Rows that were not sendable (already published, no grade, …). */
   skipped: number;
+  /** Set when the run stopped early because the actor stopped being the reviewing admin; the rest was not sent. */
+  stopped?: string;
   results: StudentResult[];
 }
 
@@ -101,6 +103,8 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
   const claim = (row: PublishRow): number | null =>
     db.transaction(
       (tx) => {
+        // the reviewer is checked again for every student: a change of reviewer in the middle of a run stops it
+        assertReviewer(tx, actor, task.courseId!);
         // the wall clock at this moment — a run can take minutes, and the freshness check must see each claim's real age
         const claimedAt = new Date();
         const busy = tx
@@ -127,12 +131,26 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
 
   for (const row of todo) {
     if (preview.mode === "dry_run") {
+      try {
+        assertReviewer(db, actor, task.courseId!);
+      } catch (error) {
+        if (!(error instanceof AccessDeniedError)) throw error;
+        result.stopped = error.message;
+        break;
+      }
       insertLog(row, "dry_run");
       report(row, "dry_run");
       result.dryRun += 1;
       continue;
     }
-    const claimed = claim(row);
+    let claimed: number | null;
+    try {
+      claimed = claim(row);
+    } catch (error) {
+      if (!(error instanceof AccessDeniedError)) throw error;
+      result.stopped = error.message;
+      break;
+    }
     if (claimed === null) {
       result.skipped += 1;
       continue;
@@ -167,7 +185,7 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
       actorId: actor.id,
       action: preview.mode === "dry_run" ? "publish.dry_run" : "publish.apply",
       target: `task:${input.taskId}`,
-      meta: { runId, sent: result.sent, failed: result.failed, dryRun: result.dryRun, skipped: result.skipped, includeAdjustments: preview.includeAdjustments, workflowState: workflow },
+      meta: { runId, sent: result.sent, failed: result.failed, dryRun: result.dryRun, skipped: result.skipped, ...(result.stopped ? { stopped: result.stopped } : {}), includeAdjustments: preview.includeAdjustments, workflowState: workflow },
     },
     now,
   );

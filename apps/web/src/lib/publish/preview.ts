@@ -147,7 +147,7 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
     }
     // only a grade the reviewing admin approved — and whose final score and comment still match the approval — goes out
     if (!grade) return row("no_grade", "No approved grade yet");
-    const bucket = reviewBucket(grade, final);
+    const bucket = reviewBucket(grade, score);
     if (bucket === "to_review") return row("awaiting_review", "Waiting for the reviewing admin");
     if (bucket === "returned") return row("returned", "Returned to the grader");
     if (bucket === "changed") return row("approval_changed", "Changed after approval — the reviewer approves it again");
