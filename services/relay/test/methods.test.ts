@@ -95,6 +95,49 @@ describe("passkey page → other ways to sign in", () => {
   });
 });
 
+describe("loops (S16 follow-ups)", () => {
+  it("a pick that leads to a passkey page again → needs_browser / passkey_loop, the other way clicked exactly once", async () => {
+    h = await harness();
+    const id = start(h.manager, "pk.back@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled)).code).toBe("needs_browser");
+    expect(detailLogged(h, "passkey_loop")).toBe(true);
+    expect(h.logs.filter((l) => l.includes('"driver.other_way"')).length).toBe(1);
+    expect(h.logs.filter((l) => l.includes('"driver.method"')).length).toBe(1);
+  });
+
+  it("the method list shown a 4th time: the choice the driver can no longer act on ends the attempt at once, not at the wait limit", async () => {
+    h = await harness({}, {}, "fake", { waitMs: 15_000 });
+    const id = start(h.manager, "pk.relist@example.test");
+    for (let i = 0; i < 3; i++) {
+      await waitFor(h.manager, id, isState("choose_method"));
+      expect(h.manager.choose(id, "OneWaySMS").result).toBe("accepted");
+      await waitFor(h.manager, id, (v) => v.status.state !== "choose_method");
+    }
+    await waitFor(h.manager, id, isState("choose_method"));
+    const asked = Date.now();
+    expect(h.manager.choose(id, "OneWaySMS").result).toBe("accepted");
+    const view = await waitFor(h.manager, id, settled, 10_000);
+    expect(errorOf(view).code).toBe("interaction_required");
+    expect(detailLogged(h, "stuck:proof_choice")).toBe(true);
+    expect(Date.now() - asked).toBeLessThan(5000);
+  });
+});
+
+describe("a choice sent while the list is being re-rendered (S16 follow-ups review, M2)", () => {
+  it("the list comes back: choose_method is offered again, and a pick then goes through", async () => {
+    h = await harness();
+    const id = start(h.manager, "pk.relistgap@example.test");
+    await waitFor(h.manager, id, isState("choose_method"));
+    // The list leaves by itself after 1 s for an unknown page held 1.2 s: send the pick during that gap.
+    await expect.poll(() => h!.logs.some((l) => l.includes('"event":"driver.page"') && l.includes('"kind":"unknown"') && l.includes("One moment")), { timeout: 5000 }).toBe(true);
+    expect(h.manager.choose(id, "OneWaySMS").result).toBe("accepted");
+    await expect.poll(() => h!.logs.some((l) => l.includes('"why":"stale"')), { timeout: 5000 }).toBe(true);
+    await waitFor(h.manager, id, isState("choose_method"), 8000);
+    expect(h.manager.choose(id, "OneWaySMS").result).toBe("accepted");
+    expect((await waitFor(h.manager, id, isState("totp_required"))).status).toMatchObject({ via: "sms" });
+  });
+});
+
 describe("remembered method (preferredMethod)", () => {
   it("picks the remembered type when it is offered", async () => {
     h = await harness();

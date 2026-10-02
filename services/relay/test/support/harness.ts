@@ -44,6 +44,36 @@ export const USERS: Record<string, FakeUser> = {
   "pk.sms@example.test": user("passkey", 19, { otherWay: "proofs", proofs: ["OneWaySMS"] }),
   "pk.call@example.test": user("passkey", 20, { otherWay: "proofs", proofs: ["TwoWayVoiceMobile"] }),
   "passwordless@example.test": user("passwordless", 21),
+  // S16 follow-ups: the method list keeps coming back after a pick; a pick that leads to a passkey page again.
+  "pk.relist@example.test": user("passkey", 22, { otherWay: "proofs", proofs: ["PhoneAppNotification", "OneWaySMS"], proofTarget: "bounce" }),
+  "pk.back@example.test": user("passkey", 23, { otherWay: "proofs", proofs: ["PhoneAppNotification"], proofTarget: "passkey" }),
+  // Live check 2026-10-02: the new-UI "Approve sign in" page, and a passkey page whose only way on is Back.
+  "newui.number@example.test": user("number", 24, { approveUi: "number" }),
+  "newui.push@example.test": user("push", 25, { approveUi: "push" }),
+  "pk.newui@example.test": user("passkey", 26, { otherWay: "newui", proofs: ["PhoneAppNotification"], approveUi: "number" }),
+  "pk.newuibutton@example.test": user("passkey", 27, { otherWay: "newuibutton", proofs: ["PhoneAppNotification"], approveUi: "number" }),
+  "pk.backid@example.test": user("passkey", 28, { otherWay: "back", proofs: ["PhoneAppNotification"], approveUi: "number" }),
+  "pk.backtext@example.test": user("passkey", 29, { otherWay: "backtext", proofs: ["PhoneAppNotification"], approveUi: "number" }),
+  "pk.backloop@example.test": user("passkey", 30, { otherWay: "backloop" }),
+  // S16 follow-ups review: shapes on the Approve page that must not be read as the number, and a blinking number.
+  "approve.step@example.test": user("number", 31, { approveUi: "step" }),
+  "approve.sronly@example.test": user("number", 32, { approveUi: "sronly" }),
+  "approve.phone@example.test": user("push", 33, { approveUi: "phone" }),
+  "approve.error@example.test": user("number", 34, { approveUi: "error" }),
+  "approve.countdown@example.test": user("push", 35, { approveUi: "countdown" }),
+  "approve.blink@example.test": user("number", 36, { approveUi: "blink" }),
+  "approve.heading@example.test": user("number", 37, { approveUi: "heading" }),
+  "approve.stepsplit@example.test": user("push", 40, { approveUi: "stepsplit" }),
+  "approve.phoneline@example.test": user("push", 41, { approveUi: "phoneline" }),
+  "approve.errordiv@example.test": user("push", 42, { approveUi: "errordiv" }),
+  "approve.countdowndiv@example.test": user("push", 43, { approveUi: "countdowndiv" }),
+  "approve.formfooter@example.test": user("push", 44, { approveUi: "formfooter" }),
+  "approve.twonumbers@example.test": user("number", 45, { approveUi: "twonumbers" }),
+  "approve.outside@example.test": user("number", 46, { approveUi: "outside" }),
+  "approve.opacity@example.test": user("number", 47, { approveUi: "opacity" }),
+  // A passkey page whose only way on is Back, then a pick that leads to a passkey page again.
+  "pk.relistgap@example.test": user("passkey", 39, { otherWay: "proofs", proofs: ["PhoneAppNotification", "OneWaySMS"], relistAfterMs: 1000 }),
+  "pk.backleft@example.test": user("passkey", 38, { otherWay: "back", proofs: ["PhoneAppNotification"], proofTarget: "passkey" }),
 };
 
 export interface Harness {

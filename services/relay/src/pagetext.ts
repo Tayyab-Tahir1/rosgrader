@@ -18,9 +18,19 @@ const EMAIL = /[^\s@<>()"']+@[^\s@<>()"']+\.[^\s@<>()"']+/g;
 const PHONE = /[+(]?\d[\d\s().-]{5,}\d/g;
 const DIGIT_RUN = /\d{3,}/g;
 
-/** Masks, collapses whitespace and shortens. Masking comes first so a cut can never expose half a secret. */
-export function maskText(text: string, max: number): string {
-  const masked = text.replace(/\s+/g, " ").replace(EMAIL, MASK).replace(PHONE, MASK).replace(DIGIT_RUN, MASK).trim();
+const ANY_DIGITS = /\d+/g;
+
+/**
+ * Masks, collapses whitespace and shortens. Masking comes first so a cut can never expose half a secret. `allDigits`
+ * masks every digit run, not only runs of three or more.
+ */
+export function maskText(text: string, max: number, allDigits = false): string {
+  const masked = text
+    .replace(/\s+/g, " ")
+    .replace(EMAIL, MASK)
+    .replace(PHONE, MASK)
+    .replace(allDigits ? ANY_DIGITS : DIGIT_RUN, MASK)
+    .trim();
   return masked.length > max ? `${masked.slice(0, max - 1)}…` : masked;
 }
 
@@ -49,10 +59,14 @@ function distinct(values: string[], limit: number): string[] {
   return [...new Set(values.filter(Boolean))].slice(0, limit);
 }
 
+/**
+ * Identity-provider pages only. Titles and headings lose every digit (a number-match number can be a heading of its
+ * own); control labels keep one- and two-digit runs ("Step 1 of 2").
+ */
 export function maskPageText(raw: RawPageText): PageText {
   return {
-    title: maskText(raw.title, TITLE_CHARS),
-    headings: distinct(raw.headings.map((t) => maskText(t, HEADING_CHARS)), MAX_HEADINGS),
+    title: maskText(raw.title, TITLE_CHARS, true),
+    headings: distinct(raw.headings.map((t) => maskText(t, HEADING_CHARS, true)), MAX_HEADINGS),
     actions: distinct(raw.actions.map((t) => maskText(t, ACTION_CHARS)), MAX_ACTIONS),
     inputs: raw.inputs,
   };

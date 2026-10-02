@@ -3,7 +3,7 @@ import type { Command, CommandQueue } from "./commands";
 import { detectPage, type Detection, type PageKind } from "./detect";
 import { RelayError } from "./errors";
 import { type FoundControl, findControls, markPasswordBox, PASSWORD_BOX_ATTR, subframeHasInput, type GuidedAction, type GuidedStep, isTextKind, MAX_VALUE_CHARS, resolveControl, screenshotBase64, toGuidedControls } from "./guided";
-import { autoPick, type MethodOption, type MethodType, OTHER_WAY_CANDIDATES, OTHER_WAY_TEXT, otherWayShape, readProofList, relayableOptions } from "./methods";
+import { approveShape, autoPick, BACK_TEXT, type MethodOption, type MethodType, OTHER_WAY_CANDIDATES, OTHER_WAY_TEXT, otherWayShape, readProofList, relayableOptions } from "./methods";
 import { pageSignature } from "./pagetext";
 import { MOODLE, MS } from "./selectors";
 import { decodeLaunchLink, launchUrl, type LaunchToken, newPassport, normalizeWwwroot, TokenError, tokenLinkFromHtml } from "./token";
@@ -77,6 +77,7 @@ export interface DriverDeps {
 }
 
 const MAX_TOTP_TRIES = 3;
+const APPROVAL_WAIT: ReadonlySet<PageKind> = new Set(["push", "number_match"]);
 /** How many times each actionable page may be acted on before it counts as stuck. */
 const ACTION_BUDGET: Partial<Record<PageKind, number>> = {
   email: 1,
@@ -135,6 +136,9 @@ export class LoginDriver {
   private totpTries = 0;
   /** The passkey page's "other ways to sign in": clicked at most once per attempt, then left behind. */
   private otherWay: "unused" | "clicked" | "left" = "unused";
+  /** Which control left the passkey page: Microsoft's other way, or (new UI, no other way) its Back button. */
+  private otherWayVia: "link" | "back" = "link";
+  private approveTraced = false;
   /** Options shown to the user in `choose_method`, while the proof list is on screen. */
   private offered: MethodOption[] | null = null;
   /** An option was clicked and the proof list has not gone away yet. */
@@ -190,8 +194,14 @@ export class LoginDriver {
         this.offered = null;
         this.pickPending = false;
       }
-      if (this.current.kind === "passkey" && this.otherWay === "clicked" && detection.kind !== "unknown") this.otherWay = "left";
-      this.current = { kind: detection.kind, since: Date.now() };
+      if (this.current.kind === "passkey" && this.otherWay === "clicked" && detection.kind !== "unknown") {
+        this.otherWay = "left";
+        this.deps.trace("after_other_way", { via: this.otherWayVia, kind: detection.kind });
+      }
+      // Push and number match on the same Microsoft page (a number shown or not from one poll to the next) are one
+      // wait: switching between them keeps the idle timer running.
+      const sameWait = APPROVAL_WAIT.has(this.current.kind) && APPROVAL_WAIT.has(detection.kind);
+      this.current = { kind: detection.kind, since: sameWait ? this.current.since : Date.now() };
     }
     const signature = `${detection.kind}|${detection.text ? pageSignature(detection.text) : ""}`;
     if (signature === this.lastLogged) return;
@@ -292,7 +302,7 @@ export class LoginDriver {
       case "ms_error":
         throw new RelayError("interaction_required", kind);
       case "passkey":
-        return this.onPasskey();
+        return this.onPasskey(detection);
       case "moodle_error":
         throw new RelayError("moodle_error", "error_page");
       case "moodle_login":
@@ -342,10 +352,14 @@ export class LoginDriver {
         this.emit({ state: "call_wait" });
         return null;
       case "number_match":
+        // Only a number shown on a trusted identity-provider page goes to the user.
+        this.assertIdp(detection);
+        await this.traceApprovePage(detection);
         this.failIfIdle(kind);
         this.emit({ state: "mfa_number", number: detection.number ?? "" });
         return null;
       case "push":
+        await this.traceApprovePage(detection);
         this.failIfIdle(kind);
         this.emit({ state: "push_wait" });
         return null;
@@ -444,7 +458,7 @@ export class LoginDriver {
    * A passkey can't be relayed: take Microsoft's "other ways to sign in" once (S16). Without one, or when it leads
    * back to a passkey page, nothing of the page goes back: the web app hands the user over or explains (S14/S16).
    */
-  private async onPasskey(): Promise<null> {
+  private async onPasskey(detection: Detection): Promise<null> {
     if (this.otherWay === "left") throw new RelayError("needs_browser", "passkey_loop");
     if (this.otherWay === "clicked") {
       if (this.stuckFor() > this.guidedAfterMs()) throw new RelayError("needs_browser", "passkey_loop");
@@ -452,10 +466,35 @@ export class LoginDriver {
     }
     this.otherWay = "clicked";
     if (this.deps.traceProofs) this.deps.trace("other_way_shape", { candidates: await otherWayShape(this.deps.page).catch(() => []) });
-    if (!(await this.clickOtherWay())) throw new RelayError("needs_browser", "passkey");
+    this.assertIdp(detection);
+    if (await this.clickOtherWay()) {
+      this.otherWayVia = "link";
+    } else if (await this.clickBack()) {
+      // New UI: no other way on the passkey page, but its Back button leads to the other methods (live 2026-10-02).
+      this.otherWayVia = "back";
+    } else {
+      throw new RelayError("needs_browser", "passkey");
+    }
     this.current = { kind: "passkey", since: Date.now() };
-    this.deps.trace("other_way");
+    this.deps.trace("other_way", { via: this.otherWayVia });
     return null;
+  }
+
+  private async clickBack(): Promise<boolean> {
+    if (await this.click(MS.back)) return true;
+    const button = this.deps.page.locator('button, [role="button"], input[type="button"]').filter({ hasText: BACK_TEXT, visible: true }).first();
+    if (!(await button.isVisible().catch(() => false))) return false;
+    await this.pause();
+    await button.click();
+    return true;
+  }
+
+  /** RELAY_TRACE_PROOFS, new-UI "Approve sign in" page: its structure, once per attempt. */
+  private async traceApprovePage(detection: Detection): Promise<void> {
+    if (!this.deps.traceProofs || !detection.approveUi || this.approveTraced) return;
+    this.approveTraced = true;
+    const shape = await approveShape(this.deps.page).catch(() => null);
+    this.deps.trace("approve_shape", shape ? { ...shape } : { failed: true });
   }
 
   private async clickOtherWay(): Promise<boolean> {
@@ -525,11 +564,7 @@ export class LoginDriver {
 
   private async handleCommand(command: Command, detection: Detection): Promise<void> {
     if (command.type === "guided") return this.performGuided(command.action);
-    if (command.type === "choose") {
-      const option = detection.kind === "proof_choice" ? this.offered?.find((o) => o.id === command.id) : undefined;
-      if (!option || !this.mayAct("proof_choice")) return void this.deps.trace("choose_ignored");
-      return this.pickMethod(option);
-    }
+    if (command.type === "choose") return this.onChoose(command.id, detection);
     if (command.type === "totp") {
       if (detection.kind !== "totp" || this.totpPending || !/^\d{6,8}$/.test(command.code)) return;
       await this.type(MS.totpInput, command.code);
@@ -544,8 +579,22 @@ export class LoginDriver {
     if (detection.kind === "number_match" || detection.kind === "push") {
       this.preferCode = true;
       this.acted.delete("proof_choice");
-      if (!(await this.click(MS.otherWay))) this.deps.trace("use_code_unavailable");
+      if (!(await this.clickOtherWay())) this.deps.trace("use_code_unavailable");
     }
+  }
+
+  /**
+   * A choice the attempt manager accepted (its status is now "working"). When the driver can't act on it, the user
+   * must not be left waiting: the list shown again → its options are offered again (the dedupe is reset, since the
+   * manager no longer shows them); every pick used up → the attempt ends now; the page moved on → its own state follows.
+   */
+  private async onChoose(id: string, detection: Detection): Promise<void> {
+    const option = detection.kind === "proof_choice" ? this.offered?.find((o) => o.id === id) : undefined;
+    if (option && this.mayAct("proof_choice")) return this.pickMethod(option);
+    this.deps.trace("choose_ignored", { why: option ? "budget" : "stale" });
+    if (option) throw new RelayError("interaction_required", "stuck:proof_choice");
+    this.lastEmitted = "";
+    if (detection.kind === "proof_choice" && this.offered) this.emit({ state: "choose_method", options: this.offered });
   }
 
   /** launch.php with a fresh passport; the reply's Location (or #launchapp link) carries the token. */

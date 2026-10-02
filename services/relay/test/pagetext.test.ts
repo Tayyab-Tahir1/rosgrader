@@ -17,6 +17,21 @@ describe("maskText", () => {
   });
 });
 
+describe("maskText with allDigits (titles and headings)", () => {
+  it("masks one- and two-digit runs too", () => {
+    expect(maskText("47", 80, true)).toBe(MASK);
+    expect(maskText("Step 2 of 12", 80, true)).toBe(`Step ${MASK} of ${MASK}`);
+    expect(maskText("Approve sign in 7", 80, true)).toBe(`Approve sign in ${MASK}`);
+  });
+
+  it("maskPageText applies it to the title and headings, not to control labels", () => {
+    const page = maskPageText({ title: "Sign in 3", headings: ["Approve sign in", "47"], actions: ["Step 2 of 12"], inputs: [] });
+    expect(page.title).toBe(`Sign in ${MASK}`);
+    expect(page.headings).toEqual(["Approve sign in", MASK]);
+    expect(page.actions).toEqual(["Step 2 of 12"]);
+  });
+});
+
 describe("maskPageText", () => {
   it("limits headings to 3 and actions to 8, drops empties and repeats, masks every field", () => {
     const text = maskPageText({

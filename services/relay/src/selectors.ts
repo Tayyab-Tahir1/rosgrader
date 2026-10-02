@@ -35,6 +35,13 @@ export interface PageRule {
   visible?: readonly string[];
   /** Case-insensitive regex sources matched against the page's rendered text (document.body.innerText). */
   text?: readonly string[];
+  /** Case-insensitive regex sources matched against each visible heading's own text (HEADING_SELECTORS). */
+  heading?: readonly string[];
+  /**
+   * The page may show a number-match number with no known id: look for it by its shape (see MS.numberShape) and
+   * read the page as number_match when one is there, as this rule's kind otherwise.
+   */
+  numberByShape?: boolean;
 }
 
 /** Controls the driver clicks or types into. The first visible selector of each list is used. */
@@ -51,6 +58,27 @@ export const MS = {
   totpSubmit: ["#idSubmit_SAOTCC_Continue"], // ✔
   totpError: ["#idSpan_SAOTCC_Error_OTC"], // ?
   numberDisplay: ["#idRichContext_DisplaySign", ".displaySign"], // ✔
+  /**
+   * New-UI "Approve sign in" page (live 2026-10-02: seen, without a known id for the number). Only when no
+   * `numberDisplay` element is shown, the number is looked for by its shape (detect.ts, FIND_NUMBER_SOURCE):
+   * - only inside the matched heading's nearest `container` (the page's main / form card, else the heading's parent), so
+   *   the footer and other page chrome are never searched;
+   * - a visible element with no child elements whose own text is only 1–3 digits, at least 4×4 px, not clipped, standing
+   *   alone (its parent holds no text of its own: a "phone ending in 34" inside a sentence is not a number);
+   * - nothing inside `exclude` (links, buttons, labels, timers, live regions, alerts, hidden-from-AT parts);
+   * - exactly one such element, else none: 0 or ≥ 2 candidates read as push (never a guess);
+   * - and only when the card's text asks for a number (`cues`): without one the page is push.
+   */
+  numberShape: {
+    digits: "^\\d{1,3}$",
+    /** Case-insensitive regex sources: the card's own words asking the user to type a number. */
+    cues: ["enter the number", "number shown", "type the number", "matching number"], // ? (live: wording of the new UI not yet seen)
+    container: 'main, form, [role="main"]',
+    exclude:
+      'footer, #footer, .footer, [role="contentinfo"], a, button, label, legend, time, [role="timer"], [aria-live], [role="alert"], [aria-hidden="true"]',
+  }, // ? (shape not yet confirmed)
+  /** The new UI's Back button; the passkey page offers it when it has no other way (live 2026-10-02: seen). */
+  back: ["#idBtn_Back"], // ? (live 2026-10-02: seen on the passkey page)
   /** "I can't use my Microsoft Authenticator app right now" / "Sign in another way". */
   otherWay: ["#signInAnotherWay"], // ?
   otherAccountTile: ["#otherTile", '[data-test-id="otherTile"]'], // ?
@@ -97,6 +125,9 @@ export const PAGE_RULES: readonly PageRule[] = [
   // "We're calling your phone": answer it and press #. Above "push", whose title it may share.
   { kind: "call", text: ["we['’]re calling your phone", "we are calling your phone", "answer the call"] }, // ?
   { kind: "push", visible: ["#idDiv_SAOTCAS_Title"], text: ["approve sign in request"] }, // ✔ text / ? id
+  // New UI (login.microsoftonline.com, live 2026-10-02: seen with the user's account): heading exactly "Approve sign
+  // in", with "Sign in another way". A visible 1–3 digit number makes it number_match.
+  { kind: "push", heading: ["^approve sign in$"], numberByShape: true }, // ? (live 2026-10-02: seen)
   { kind: "totp", visible: ["#idTxtBx_SAOTCC_OTC"] }, // ✔
   {
     kind: "proof_choice",

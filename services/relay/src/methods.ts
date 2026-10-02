@@ -1,6 +1,7 @@
 import type { Page } from "playwright-core";
-import { maskText } from "./pagetext";
-import { MS } from "./selectors";
+import { FIND_HEADING_SOURCE, FIND_NUMBER_SOURCE } from "./detect";
+import { HEADING_SELECTORS, maskText } from "./pagetext";
+import { MS, PAGE_RULES } from "./selectors";
 
 /**
  * Verification methods the relay can pass on to the user (S16). Everything Microsoft offers on "Verify your identity"
@@ -62,6 +63,7 @@ export interface ElementShape {
   id: string;
   role: string;
   dataValue?: string;
+  classes?: string[];
 }
 
 export interface ProofList {
@@ -125,4 +127,54 @@ export async function otherWayShape(page: Page): Promise<ElementShape[]> {
     return { tag: el.tagName.toLowerCase(), id: plain(el.id), role: plain(el.getAttribute("role")) };
   })`;
   return page.evaluate<ElementShape[]>(`(${source})(${JSON.stringify(OTHER_WAY_CANDIDATES)})`);
+}
+
+/** The new UI's Back button on a passkey page without an other way (live 2026-10-02: seen as button#idBtn_Back). */
+export const BACK_TEXT = /^\s*back\s*$/i;
+
+/** What `approveShape` returns: structure only, never digits or text. */
+export interface ApproveShape {
+  /** The container the number is looked for in (MS.numberShape.container). */
+  container: ElementShape | null;
+  /** Elements that passed the number rules; detection reads a number only when there is exactly one. */
+  candidates: ElementShape[];
+  picked: ElementShape | null;
+  /** The card's text asks for a number (MS.numberShape.cues). The text itself is never returned. */
+  cue: boolean;
+  otherWay: ElementShape[];
+}
+
+/**
+ * For RELAY_TRACE_PROOFS on the new-UI "Approve sign in" page: tag, id, classes and role of the number candidates (the
+ * same search as detection, never the digits), of the one picked, and of the "Sign in another way" control (never its
+ * text), so the live check can confirm the selector.
+ */
+export async function approveShape(page: Page): Promise<ApproveShape> {
+  const source = `(arg) => {
+    const findNumber = ${FIND_NUMBER_SOURCE};
+    const plain = (value) => (/^[A-Za-z0-9_-]{1,40}$/.test(value || "") ? value : "");
+    const shape = (el) => ({
+      tag: el.tagName.toLowerCase(),
+      id: plain(el.id),
+      role: plain(el.getAttribute("role")),
+      classes: Array.from(el.classList).map(plain).filter(Boolean).slice(0, 5),
+    });
+    const other = new RegExp(arg.other, "i");
+    // The same heading and card as detection.
+    const heading = (${FIND_HEADING_SOURCE})(arg.headings, arg.sources);
+    const found = findNumber(arg.shape, heading);
+    const container = heading ? found.root : null;
+    const candidates = found.candidates;
+    const controls = Array.from(document.querySelectorAll(arg.candidates)).filter((el) => other.test(el.textContent || ""));
+    return {
+      container: container ? shape(container) : null,
+      candidates: candidates.slice(0, 5).map(shape),
+      picked: found.cue && candidates.length === 1 ? shape(candidates[0]) : null,
+      cue: found.cue,
+      otherWay: controls.slice(0, 5).map(shape),
+    };
+  }`;
+  const sources = PAGE_RULES.filter((rule) => rule.numberByShape).flatMap((rule) => rule.heading ?? []);
+  const arg = { shape: MS.numberShape, sources, headings: HEADING_SELECTORS.join(","), other: OTHER_WAY_TEXT.source, candidates: OTHER_WAY_CANDIDATES };
+  return page.evaluate<ApproveShape>(`(${source})(${JSON.stringify(arg)})`);
 }

@@ -41,9 +41,17 @@ export interface FakeUser {
   moodle: MoodleProfile;
   /** passkey: what the passkey page offers instead (S16). "proofs" = #signInAnotherWay to the method list; "text" = a
    * button without id, found by its text; "loop" = a link back to another passkey page; "none" (default) = nothing. */
-  otherWay?: "proofs" | "text" | "loop" | "none";
+  otherWay?: "proofs" | "text" | "loop" | "none" | "newui" | "newuibutton" | "back" | "backtext" | "backloop";
   /** The method list's options as Microsoft data-values (default: Authenticator notification + verification code). */
   proofs?: readonly string[];
+  /** Where every option of the method list leads instead of its method: "bounce" = an unknown page that returns to
+   * the list (Microsoft re-showing it), "passkey" = a passkey page again. */
+  proofTarget?: "bounce" | "passkey";
+  /** The new-UI "Approve sign in" page instead of the classic number / push pages (live 2026-10-02), with or without a number. */
+  approveUi?: ApproveVariant;
+  /** The method list leaves by itself once, this many ms after it is first shown, for an unknown page held 1.2 s, then
+   * comes back (Microsoft re-rendering it). */
+  relistAfterMs?: number;
 }
 
 const PHONE = "+372 5555 1234";
@@ -56,6 +64,32 @@ const PROOF_LABELS: Record<string, string> = {
   FidoKey: "Use a security key",
   Passkey: "Use a passkey",
 };
+
+/**
+ * The new-UI "Approve sign in" page: "number" / "push" as seen live, and shapes that must not be taken for the number
+ * (S16 follow-ups review): a step counter, a screen-reader-only digit, a phone suffix in a sentence, an error code, a
+ * countdown; "blink" shows and hides the number every 150 ms; "heading" shows the number as a heading.
+ */
+export type ApproveVariant =
+  | "number"
+  | "push"
+  | "step"
+  | "sronly"
+  | "phone"
+  | "error"
+  | "countdown"
+  | "blink"
+  | "heading"
+  // A stand-alone digit and no words asking for a number (last review round): all must read as push.
+  | "stepsplit"
+  | "phoneline"
+  | "errordiv"
+  | "countdowndiv"
+  | "formfooter"
+  // With the words asking for a number: two numbers (→ push), a digit outside <main> or under an opacity:0 parent (→ 47).
+  | "twonumbers"
+  | "outside"
+  | "opacity";
 
 export type LaunchMode = "redirect" | "html" | "bad_siteid" | "no_token";
 
@@ -83,6 +117,7 @@ interface Flow {
   email?: string;
   mfaStatus: MfaStatus;
   picked: boolean;
+  relisted?: boolean;
   timer?: NodeJS.Timeout;
 }
 
@@ -166,6 +201,47 @@ function courseFunction(fn: string | null, params: URLSearchParams): unknown {
       return { assignments: [{ assignmentid: c.assignment.id, userflags: [] }] };
     default:
       return undefined;
+  }
+}
+
+function approveBlock(variant: ApproveVariant, n: string): string {
+  const number = `<div class="ext-display-sign" id="num">${n}</div><p>Open your Authenticator app, and enter the number shown to sign in.</p>`;
+  const push = "<p>Check your Microsoft Authenticator app to approve this sign-in.</p>";
+  switch (variant) {
+    case "number":
+      return number;
+    case "push":
+      return push;
+    case "step":
+      return `<div class="progress">Step <span>1</span> of 2</div><div style="display:none">9</div>${number}`;
+    case "sronly":
+      return `<span class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">3</span>${number}`;
+    case "phone":
+      return `<p>We sent a notification to your phone ending in <span>34</span>. Approve it to continue.</p>`;
+    case "error":
+      return `<div role="alert">Something went wrong. Error code: <span>500</span></div><div aria-hidden="true"><div>500</div></div>${number}`;
+    case "countdown":
+      return `${push}<div>Request expires in <span role="timer" aria-live="polite" id="t">59</span> s</div><div class="clock" aria-live="polite"><div id="c">59</div></div><script>let t=59;setInterval(()=>{t-=1;document.getElementById("t").textContent=String(t);document.getElementById("c").textContent=String(t);},200)</script>`;
+    case "blink":
+      return `${number}<script>setInterval(()=>{const e=document.getElementById("num");e.style.display=e.style.display==="none"?"block":"none";},150)</script>`;
+    case "stepsplit":
+      return `<div class="progress"><span>1</span><span>of 2</span></div>${push}`;
+    case "phoneline":
+      return `<p>We sent a notification to your phone ending in</p><div>34</div>${push}`;
+    case "errordiv":
+      return `<div>500</div>${push}`;
+    case "countdowndiv":
+      return `${push}<div id="c">59</div><script>let c=59;setInterval(()=>{c-=1;document.getElementById("c").textContent=String(c);},200)</script>`;
+    case "formfooter":
+      return `${push}<div class="card-footer"><div>12</div></div>`;
+    case "twonumbers":
+      return `${number}<div>12</div>`;
+    case "outside":
+      return number;
+    case "opacity":
+      return `<div style="opacity:0"><div>5</div></div>${number}`;
+    case "heading":
+      return `<div class="ext-display-sign" role="heading" aria-level="2">${n}</div><p>Open your Authenticator app, and enter the number shown to sign in.</p>`;
   }
 }
 
@@ -347,6 +423,10 @@ export class FakeSso {
       }
       case "GET /passkey":
         return html(res, this.passkeyPage(state, flow, user));
+      case "GET /bounce": {
+        const hold = Math.min(Number(url.searchParams.get("ms")) || 300, 5000);
+        return html(res, `<!doctype html><title>One moment</title><p>Please wait</p><script>setTimeout(()=>location.href="/proofs?state=${encodeURIComponent(state)}",${hold})</script>`);
+      }
       case "GET /call":
         return html(res, page("ms-call", { state }));
       case "GET /guided":
@@ -364,8 +444,14 @@ export class FakeSso {
         return html(res, page("ms-denied"));
       case "GET /mfa/timeout":
         return html(res, page("ms-timeout"));
-      case "GET /proofs":
-        return html(res, page("ms-proofs", {}, { options: this.proofOptions(state, user) }));
+      case "GET /proofs": {
+        let relist = "";
+        if (user?.relistAfterMs !== undefined && !flow.relisted) {
+          flow.relisted = true;
+          relist = `<script>setTimeout(()=>location.href="/bounce?ms=1200&state=${encodeURIComponent(state)}",${user.relistAfterMs})</script>`;
+        }
+        return html(res, page("ms-proofs", {}, { options: this.proofOptions(state, user) + relist }));
+      }
       case "GET /otc":
         return html(res, page("ms-totp", { state, errorDisplay: "none", description: this.otcText(url.searchParams.get("via")) }));
       case "POST /otc":
@@ -427,6 +513,12 @@ export class FakeSso {
       text: `<button type="button" onclick="location.href='/proofs?state=${s}'">Other ways to sign in</button>`,
       loop: `<a href="/passkey?state=${s}" id="signInAnotherWay">Sign in another way</a>`,
       none: "",
+      // New UI (live 2026-10-02): the other way has no known id; or there is none and only Back leads on.
+      newui: `<a role="button" href="/proofs?state=${s}">Sign in another way</a>`,
+      newuibutton: `<button type="button" onclick="location.href='/proofs?state=${s}'">Sign in another way</button>`,
+      back: `<button type="button" id="idBtn_Back" onclick="location.href='/proofs?state=${s}'">Back</button>`,
+      backtext: `<button type="button" onclick="location.href='/proofs?state=${s}'">Back</button>`,
+      backloop: `<button type="button" id="idBtn_Back" onclick="location.href='/passkey?state=${s}'">Back</button>`,
     }[user?.otherWay ?? "none"];
     return page("ms-passkey", { email: flow.email ?? "" }, { otherWay });
   }
@@ -445,6 +537,15 @@ export class FakeSso {
       }, this.options.autoApproveMs);
     }
     const asNumber = method === "number" || user.mfa === "number" || (user.mfa === "choice" && method !== "push");
+    if (user.approveUi) {
+      const variant = user.approveUi;
+      const raw = {
+        numberBlock: approveBlock(variant, escape(user.number ?? "47")),
+        card: variant === "formfooter" ? "form" : "main",
+        afterCard: variant === "outside" ? '<div class="aside"><div>8</div></div>' : "",
+      };
+      return html(res, page("ms-approve", { state }, raw));
+    }
     if (asNumber) return html(res, page("ms-number", { state, number: user.number ?? "47" }));
     return html(res, page("ms-push", { state }));
   }
@@ -459,9 +560,11 @@ export class FakeSso {
       OneWaySMS: `/otc?state=${s}&via=sms`,
       TwoWayVoiceMobile: `/call?state=${s}`,
     };
+    const override = user?.proofTarget ? `/${user.proofTarget}?state=${s}` : undefined;
     return values
       .map((value) => {
-        const onclick = target[value] ? ` onclick="location.href='${target[value]}'"` : "";
+        const to = target[value] ? (override ?? target[value]) : undefined;
+        const onclick = to ? ` onclick="location.href='${to}'"` : "";
         return `<div class="table" data-value="${value}" role="button"${onclick}>${escape(PROOF_LABELS[value] ?? value)}</div>`;
       })
       .join("\n");
