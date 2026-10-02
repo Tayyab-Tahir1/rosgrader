@@ -64,6 +64,8 @@ export interface DriverDeps {
   emit(state: ProgressState): void;
   /** Non-sensitive trace (page kinds, actions). */
   trace(event: string, fields?: Record<string, unknown>): void;
+  /** True once the browser refused a main-frame navigation to an origin outside the allow-list. */
+  navigationBlocked?: () => boolean;
   random?: () => number;
 }
 
@@ -117,6 +119,8 @@ export class LoginDriver {
   /** The step the user currently sees: its number, the page signature and the controls as found (raw labels). */
   private guided: { id: number; signature: string; found: FoundControl[] } | null = null;
   private guidedThisRound = false;
+  /** When the user last acted on a guided step (or when guided steps began): bounds how long one can be parked. */
+  private guidedIdleSince = 0;
   private stepCounter = 0;
   private lastEmitted = "";
   private preferCode = false;
@@ -136,10 +140,12 @@ export class LoginDriver {
       await page.goto(`${normalizeWwwroot(this.deps.wwwroot)}${MOODLE.oidcStart}`, { waitUntil: "domcontentloaded" });
     } catch (error) {
       this.checkAborted();
+      this.checkNavigation();
       throw new RelayError("moodle_error", navigationFailure(error));
     }
     for (;;) {
       this.checkAborted();
+      this.checkNavigation();
       const detection = await detectPage(page, this.moodleOrigin);
       this.observe(detection);
       this.guidedThisRound = false;
@@ -155,6 +161,11 @@ export class LoginDriver {
     const { signal } = this.deps;
     if (!signal.aborted) return;
     throw signal.reason instanceof RelayError ? signal.reason : new RelayError("cancelled");
+  }
+
+  /** A navigation to a foreign origin was aborted: the sign-in cannot go on, and nothing from there was loaded. */
+  private checkNavigation(): void {
+    if (this.deps.navigationBlocked?.()) throw new RelayError("interaction_required", "untrusted_origin");
   }
 
   private observe(detection: Detection): void {
@@ -344,7 +355,9 @@ export class LoginDriver {
 
   /** Show the page: screenshot (password boxes painted over), masked text and numbered controls. Once per page. */
   private async guide(detection: Detection): Promise<null> {
+    if (!this.guided && !this.guidedThisRound) this.guidedIdleSince = Date.now();
     this.guidedThisRound = true;
+    if (Date.now() - this.guidedIdleSince > this.deps.timing.waitMs) throw new RelayError("mfa_timeout", "idle:guided");
     const text = detection.text;
     const signature = text ? pageSignature(text) : detection.kind;
     if (this.guided?.signature === signature) return null;
@@ -370,6 +383,7 @@ export class LoginDriver {
 
   /** Perform one user action on the current step. Silently ignored when the step or control is no longer there. */
   private async performGuided(action: GuidedAction): Promise<void> {
+    this.guidedIdleSince = Date.now();
     const step = this.guided;
     const control = step && step.id === action.step ? step.found[action.handle] : undefined;
     if (!step || !control) return void this.deps.trace("guided_stale");

@@ -41,7 +41,7 @@ export interface AttemptLimits {
   guidedGapMs: number;
   /** Each accepted guided action keeps the attempt alive at least this much longer… */
   guidedExtendMs: number;
-  /** …but never past this long after it started. */
+  /** …but never past this long after it started (the web attempt cookie lives 240 s: keep this at or below it). */
   guidedMaxMs: number;
 }
 
@@ -55,7 +55,7 @@ export const DEFAULT_LIMITS: AttemptLimits = {
   retainMs: 5 * 60_000,
   guidedGapMs: 1000,
   guidedExtendMs: 60_000,
-  guidedMaxMs: 5 * 60_000,
+  guidedMaxMs: 4 * 60_000,
 };
 
 export type CreateResult =
@@ -75,6 +75,9 @@ interface Attempt {
   finishedAt?: number;
   timer?: NodeJS.Timeout;
   lastGuidedAt: number;
+  email: string;
+  /** A guided action was accepted and has not yet changed the page. */
+  pendingAction: boolean;
 }
 
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
@@ -116,6 +119,8 @@ export class AttemptManager {
       this.log.warn("attempt.rate_limited", { email: tag, retryAfterSec: retryAfter });
       return { ok: false, code: "rate_limited", retryAfterSec: retryAfter };
     }
+    // One running attempt per email: a new start replaces the old one (as in the web app), so nobody holds two slots.
+    for (const [oldId, old] of this.attempts) if (old.running && old.email === email) this.cancel(oldId);
     if (this.running() >= this.limits.maxConcurrent) {
       this.log.warn("attempt.busy", { running: this.running() });
       return { ok: false, code: "busy", retryAfterSec: 10 };
@@ -133,6 +138,8 @@ export class AttemptManager {
       controller: new AbortController(),
       running: true,
       lastGuidedAt: 0,
+      email,
+      pendingAction: false,
     };
     this.attempts.set(id, attempt);
     this.log.info("attempt.start", { attempt: id, email: tag });
@@ -157,7 +164,13 @@ export class AttemptManager {
       signal: attempt.controller.signal,
       emit: (state: ProgressState) => {
         if (!attempt.running) return;
+        const previous = attempt.status;
         attempt.status = state;
+        const pageChanged = previous.state === "guided_step" && (state.state !== "guided_step" || state.step.id !== previous.step.id);
+        if (attempt.pendingAction && pageChanged) {
+          attempt.pendingAction = false;
+          this.extend(attempt, Date.now());
+        }
         this.log.info("attempt.state", { attempt: attempt.id, state: state.state });
       },
       trace: (event: string, fields: Record<string, unknown> = {}) => this.log.info(`driver.${event}`, { attempt: attempt.id, ...fields }),
@@ -252,13 +265,13 @@ export class AttemptManager {
     }
     if (now - attempt.lastGuidedAt < this.limits.guidedGapMs) return "rate_limited";
     attempt.lastGuidedAt = now;
-    this.extend(attempt, now);
+    attempt.pendingAction = true;
     attempt.commands.push({ type: "guided", action: { step, handle, ...(value !== undefined ? { value } : {}) } });
     this.log.info("attempt.guided_action", { attempt: id, step, kind: control.kind });
     return "accepted";
   }
 
-  /** The user is working on it: push the deadline out (never beyond `guidedMaxMs` after the start). */
+  /** The user's action changed the page: push the deadline out (never beyond `guidedMaxMs` after the start). */
   private extend(attempt: Attempt, now: number): void {
     const deadline = Math.min(attempt.createdAt + this.limits.guidedMaxMs, Math.max(attempt.expiresAt, now + this.limits.guidedExtendMs));
     if (deadline <= attempt.expiresAt) return;

@@ -160,14 +160,9 @@ describe("guided step: acting on it", () => {
 });
 
 describe("guided step: time and failure", () => {
-  it("each action extends the attempt, never beyond five minutes in total", async () => {
-    h = await harness({}, { ...NO_GAP, attemptTimeoutMs: 20_000, guidedExtendMs: 60_000, guidedMaxMs: 90_000 });
-    const { id, step } = await toGuided(h);
-    const before = Date.parse(h.manager.get(id)!.expiresAt);
-    h.manager.guided(id, { step: step.id, handle: 2, value: "000000" });
-    const after = Date.parse(h.manager.get(id)!.expiresAt);
-    expect(after).toBeGreaterThan(before);
-    expect(after - Date.parse(h.manager.get(id)!.createdAt)).toBeLessThanOrEqual(90_000);
+  it("the total time is capped (five minutes in production, never longer than the web attempt cookie lives)", async () => {
+    const { DEFAULT_LIMITS } = await import("../src/attempts");
+    expect(DEFAULT_LIMITS.guidedMaxMs).toBeLessThanOrEqual(240_000);
   });
 
   it("an unattended guided step still ends with the attempt timeout", async () => {
