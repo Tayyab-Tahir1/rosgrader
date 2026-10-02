@@ -5,7 +5,7 @@ import { CheckerClient, CheckerError } from "@/lib/checker-client/client";
 import type { Db } from "@/lib/db/db";
 import { auditLog, courses, tasks } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { linkSpecsBySlug } from "./spec-link";
+import { linkSpecsBySlug, resetSpecListCache } from "./spec-link";
 
 describe("linking check specs by slug", () => {
   let db: Db;
@@ -21,6 +21,7 @@ describe("linking check specs by slug", () => {
     testEnv();
     db = memoryDb();
     calls = 0;
+    resetSpecListCache();
   });
 
   it("fills only empty spec ids whose slug the checker lists, and audits each change", async () => {
@@ -76,6 +77,17 @@ describe("linking check specs by slug", () => {
     expect(calls).toBe(1);
     // after 30 s it asks again, and a checker that is back links the task
     expect(await linkSpecsBySlug(db, checker(["task-2"]), { cacheMs: 60_000 }, new Date(at.getTime() + 31_000))).toHaveLength(1);
+    expect(calls).toBe(2);
+  });
+
+  it("a clock that steps back does not stretch the cached list or the outage window", async () => {
+    const c = makeCourse(db, 1);
+    makeTask(db, c.id, "Task 2", 2, null);
+    const at = new Date("2026-10-03T12:00:00Z");
+    await linkSpecsBySlug(db, checker(new CheckerError("down")), { cacheMs: 60_000 }, at);
+    expect(calls).toBe(1);
+    // 10 s earlier (NTP step): asked again rather than trusted
+    expect(await linkSpecsBySlug(db, checker(["task-2"]), { cacheMs: 60_000 }, new Date(at.getTime() - 10_000))).toHaveLength(1);
     expect(calls).toBe(2);
   });
 

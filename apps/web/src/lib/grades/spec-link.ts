@@ -6,7 +6,8 @@ import { courses, tasks } from "@/lib/db/schema";
 
 /**
  * The checker's spec list, reused for `cacheMs` when asked to (review pages: a task without any spec would otherwise
- * ask the checker on every open). Failures are not cached.
+ * ask the checker on every open). With `cacheMs`, a failure is remembered too: the checker is left alone for
+ * `DOWN_MS`. A clock that steps back never extends either window.
  */
 let lastList: { at: number; ids: Set<string> } | null = null;
 /** A checker that was down is not asked again for this long (when caching): pages don't wait on it every time. */
@@ -15,8 +16,9 @@ let downSince: number | null = null;
 
 async function specList(checker: SpecLister, cacheMs: number | undefined, now: Date): Promise<Set<string>> {
   const t = now.getTime();
-  if (cacheMs && lastList && t - lastList.at < cacheMs) return lastList.ids;
-  if (cacheMs && downSince !== null && t - downSince < DOWN_MS) throw new CheckerError("The checker was not reachable a moment ago");
+  const within = (since: number, ms: number) => t - since >= 0 && t - since < ms;
+  if (cacheMs && lastList && within(lastList.at, cacheMs)) return lastList.ids;
+  if (cacheMs && downSince !== null && within(downSince, DOWN_MS)) throw new CheckerError("The checker was not reachable a moment ago");
   try {
     const ids = new Set(await checker.tasks());
     if (cacheMs) [lastList, downSince] = [{ at: t, ids }, null];
@@ -25,6 +27,12 @@ async function specList(checker: SpecLister, cacheMs: number | undefined, now: D
     if (cacheMs && error instanceof CheckerError) downSince = t;
     throw error;
   }
+}
+
+/** Test seam: forget the cached spec list and a remembered outage. */
+export function resetSpecListCache(): void {
+  lastList = null;
+  downSince = null;
 }
 
 /** The part of the checker client this needs (tests pass a stub). */
