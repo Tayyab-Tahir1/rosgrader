@@ -9,16 +9,19 @@ import type { AdmitResult, IdentityProvider, VerifiedIdentity } from "../types";
 import { storeCapabilities } from "./capabilities";
 import { moodleUrl, relaySecret, relayUrl } from "./config";
 import type { LoginErrorCode } from "./messages";
+import type { MethodType } from "./method-cookie";
 import { identityLogins, resolveMoodleIdentity, type ResolvedIdentity } from "./moodle-identity";
 import { type CommandResult, type CreateAttemptResult, type GuidedActionRequest, RelayClient } from "./relay-client";
-import type { GuidedStepView } from "./view";
+import type { GuidedStepView, MethodOptionView } from "./view";
 
 /** What the login page needs to render next. */
 export type UniIdProgress =
   | { state: "working" }
   | { state: "mfa_number"; number: string }
   | { state: "push_wait" }
-  | { state: "totp_required"; retry: boolean }
+  | { state: "totp_required"; retry: boolean; via: "sms" | "app" }
+  | { state: "choose_method"; options: MethodOptionView[] }
+  | { state: "call_wait" }
   | { state: "guided_step"; step: GuidedStepView }
   | { state: "verified"; resolved: ResolvedIdentity }
   | { state: "failed"; code: LoginErrorCode };
@@ -33,6 +36,24 @@ export class NotVerifiedError extends Error {
     super("Uni-ID sign-in is not complete");
     this.name = "NotVerifiedError";
   }
+}
+
+const OPTION_TYPES = new Set(["push", "app_code", "sms", "call"]);
+const MAX_OPTIONS = 8;
+
+/** The relay's options, re-checked before they reach the page: known types, plain ids, short labels. */
+export function methodOptions(raw: unknown): MethodOptionView[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(isOption)
+    .slice(0, MAX_OPTIONS)
+    .map((o) => ({ id: o.id, type: o.type, label: o.label.slice(0, 80) }));
+}
+
+function isOption(value: unknown): value is MethodOptionView {
+  if (!value || typeof value !== "object") return false;
+  const o = value as Record<string, unknown>;
+  return typeof o.id === "string" && /^[A-Za-z0-9_#-]{1,40}$/.test(o.id) && typeof o.type === "string" && OPTION_TYPES.has(o.type) && typeof o.label === "string";
 }
 
 /**
@@ -52,8 +73,8 @@ export class UniIdRelayProvider implements IdentityProvider {
     return new UniIdRelayProvider(new RelayClient(relayUrl(), relaySecret()), (token) => resolveMoodleIdentity(token, { baseUrl }));
   }
 
-  start(email: string, password: string): Promise<CreateAttemptResult> {
-    return this.client.create(email.trim().toLowerCase(), password);
+  start(email: string, password: string, preferredMethod?: MethodType): Promise<CreateAttemptResult> {
+    return this.client.create(email.trim().toLowerCase(), password, preferredMethod);
   }
 
   /** `seenStep`: the guided step the browser already has; its screenshot is not sent again. */
@@ -76,7 +97,11 @@ export class UniIdRelayProvider implements IdentityProvider {
       case "push_wait":
         return { progress: { state: "push_wait" }, expiresAt };
       case "totp_required":
-        return { progress: { state: "totp_required", retry: status.retry }, expiresAt };
+        return { progress: { state: "totp_required", retry: status.retry, via: status.via === "sms" ? "sms" : "app" }, expiresAt };
+      case "choose_method":
+        return { progress: { state: "choose_method", options: methodOptions(status.options) }, expiresAt };
+      case "call_wait":
+        return { progress: { state: "call_wait" }, expiresAt };
       case "guided_step":
         return { progress: { state: "guided_step", step: status.step }, expiresAt };
       case "error":
@@ -103,6 +128,10 @@ export class UniIdRelayProvider implements IdentityProvider {
 
   useCode(attemptId: string): Promise<CommandResult> {
     return this.client.useCode(attemptId);
+  }
+
+  choose(attemptId: string, id: string): Promise<{ result: CommandResult; type?: string }> {
+    return this.client.choose(attemptId, id);
   }
 
   cancel(attemptId: string): Promise<void> {

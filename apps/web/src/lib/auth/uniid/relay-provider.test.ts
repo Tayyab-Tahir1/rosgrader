@@ -55,12 +55,38 @@ describe("UniIdRelayProvider", () => {
     expect(JSON.parse(seen[0].body!)).toEqual({ email: "synth@example.test", password: "pw" });
     expect((await provider.progress("att1")).progress).toEqual({ state: "working" });
     expect(await provider.progress("att1")).toEqual({ progress: { state: "mfa_number", number: "47" }, expiresAt: "2026-10-01T10:03:00Z" });
-    expect((await provider.progress("att1")).progress).toEqual({ state: "totp_required", retry: true });
+    expect((await provider.progress("att1")).progress).toEqual({ state: "totp_required", retry: true, via: "app" });
     const done = await provider.progress("att1");
     expect(done.progress.state).toBe("verified");
     expect(tokens).toEqual(["tok"]);
     expect(seen.every((s) => s.secret === SECRET)).toBe(true);
     expect(seen.at(-1)).toMatchObject({ method: "DELETE", path: "/attempts/att1" });
+  });
+
+  it("S16: passes the remembered method, maps the chooser (re-checking options), SMS codes and calls, and forwards a choice", async () => {
+    const options = [
+      { id: "PhoneAppNotification", type: "push", label: "Approve a request on my Microsoft Authenticator app" },
+      { id: "OneWaySMS", type: "sms", label: "Text •••" },
+      { id: "FidoKey", type: "other", label: "Use a security key" },
+      { id: "bad id\"", type: "sms", label: "x" },
+      { id: "TwoWayVoiceMobile", type: "call", label: "C".repeat(200) },
+    ];
+    const { seen, client } = fakeRelay([
+      { state: "choose_method", options: options as never },
+      { state: "totp_required", retry: false, via: "sms" },
+      { state: "call_wait" },
+    ]);
+    const provider = new UniIdRelayProvider(client, async () => resolved());
+    await provider.start("synth@example.test", "pw", "sms");
+    expect(JSON.parse(seen[0].body!)).toEqual({ email: "synth@example.test", password: "pw", preferredMethod: "sms" });
+    expect((await provider.progress("att1")).progress).toEqual({
+      state: "choose_method",
+      options: [options[0], options[1], { id: "TwoWayVoiceMobile", type: "call", label: "C".repeat(80) }],
+    });
+    expect((await provider.progress("att1")).progress).toEqual({ state: "totp_required", retry: false, via: "sms" });
+    expect((await provider.progress("att1")).progress).toEqual({ state: "call_wait" });
+    expect(await provider.choose("att1", "OneWaySMS")).toEqual({ result: "accepted" });
+    expect(seen.at(-1)).toMatchObject({ method: "POST", path: "/attempts/att1/choose", body: JSON.stringify({ id: "OneWaySMS" }) });
   });
 
   it("maps a guided step through, asks the relay to skip a screenshot the page already has, and forwards actions", async () => {

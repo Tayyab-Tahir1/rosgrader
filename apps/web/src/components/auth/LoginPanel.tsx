@@ -3,8 +3,10 @@ import type { FormEvent, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import type { MethodOptionView } from "@/lib/auth/uniid/view";
+import { CallWait, ChooseMethod, RememberNote } from "./MethodViews";
 
-export type LoginState = "credentials" | "working" | "mfa-number" | "push-wait" | "totp" | "guided";
+export type LoginState = "credentials" | "working" | "mfa-number" | "push-wait" | "totp" | "choose-method" | "call-wait" | "guided";
 
 /** Optional wiring; without handlers the panel is purely presentational (the mockup renders it that way). */
 export interface LoginPanelHandlers {
@@ -12,6 +14,9 @@ export interface LoginPanelHandlers {
   onSubmitCode?: (code: string, form: HTMLFormElement) => void;
   onCancel?: () => void;
   onUseCode?: () => void;
+  onChoose?: (id: string) => void;
+  /** "Use a different method next time": forget the method this browser remembers. */
+  onForgetMethod?: () => void;
 }
 
 export interface LoginPanelProps extends LoginPanelHandlers {
@@ -32,6 +37,12 @@ export interface LoginPanelProps extends LoginPanelHandlers {
   codeRetry?: boolean;
   /** Content of the "guided" state (a Microsoft page shown to the user). */
   guided?: ReactNode;
+  /** The methods offered in "choose-method". */
+  options?: readonly MethodOptionView[];
+  /** How the code of the "totp" state reaches the user. */
+  codeVia?: "sms" | "app";
+  /** This browser remembers a method (S16). */
+  remembered?: boolean;
 }
 
 /** Password sign-in through the Uni-ID relay, one view per relay state. /login wires the handlers to the relay; the mockup shows every state. */
@@ -53,6 +64,8 @@ export function LoginPanel(props: LoginPanelProps) {
       {state === "mfa-number" && <NumberMatch {...props} number={number} />}
       {state === "push-wait" && <PushWait {...props} />}
       {state === "totp" && <Totp {...props} />}
+      {state === "choose-method" && <Choose {...props} />}
+      {state === "call-wait" && <Call {...props} />}
       {state === "guided" && props.guided}
       {notice && <div className="mt-4 border-t border-rule pt-4 text-[0.8125rem] text-ink-2">{notice}</div>}
     </div>
@@ -135,7 +148,36 @@ function Working({ onCancel, busy, timeLeft }: LoginPanelProps) {
   );
 }
 
-function NumberMatch({ number, onCancel, onUseCode, busy, timeLeft }: LoginPanelProps) {
+function Choose({ options = [], onChoose, onCancel, onForgetMethod, busy, timeLeft, remembered }: LoginPanelProps) {
+  return (
+    <div className="grid gap-4">
+      <ChooseMethod options={options} onChoose={onChoose} busy={busy} remembered={remembered} onForget={onForgetMethod} />
+      <TimeLeft timeLeft={timeLeft} />
+      {onCancel && <CancelButton onCancel={onCancel} busy={busy} />}
+    </div>
+  );
+}
+
+function Call({ onCancel, onForgetMethod, busy, timeLeft, remembered }: LoginPanelProps) {
+  return (
+    <div className="grid gap-4">
+      <CallWait />
+      <TimeLeft timeLeft={timeLeft} />
+      <div className="flex flex-wrap items-center gap-2">
+        {onCancel && <CancelButton onCancel={onCancel} busy={busy} />}
+        <ForgetLink remembered={remembered} onForgetMethod={onForgetMethod} busy={busy} />
+      </div>
+    </div>
+  );
+}
+
+/** After a remembered method was picked automatically: the way back to the chooser next time. */
+function ForgetLink({ remembered, onForgetMethod, busy }: Pick<LoginPanelProps, "remembered" | "onForgetMethod" | "busy">) {
+  if (!remembered || !onForgetMethod) return null;
+  return <RememberNote remembered onForget={onForgetMethod} busy={busy} />;
+}
+
+function NumberMatch({ number, onCancel, onUseCode, onForgetMethod, remembered, busy, timeLeft }: LoginPanelProps) {
   return (
     <div className="grid gap-4" role="status" aria-live="polite">
       <div>
@@ -163,12 +205,13 @@ function NumberMatch({ number, onCancel, onUseCode, busy, timeLeft }: LoginPanel
             Use a verification code instead
           </Button>
         )}
+        <ForgetLink remembered={remembered} onForgetMethod={onForgetMethod} busy={busy} />
       </div>
     </div>
   );
 }
 
-function PushWait({ onCancel, onUseCode, busy, timeLeft }: LoginPanelProps) {
+function PushWait({ onCancel, onUseCode, onForgetMethod, remembered, busy, timeLeft }: LoginPanelProps) {
   return (
     <div className="grid gap-4" role="status" aria-live="polite">
       <div>
@@ -184,13 +227,14 @@ function PushWait({ onCancel, onUseCode, busy, timeLeft }: LoginPanelProps) {
         <Button type="button" variant="link" size="sm" className="justify-self-start px-0" onClick={onUseCode} disabled={busy}>
           Use a verification code instead
         </Button>
+        <ForgetLink remembered={remembered} onForgetMethod={onForgetMethod} busy={busy} />
         {onCancel && <CancelButton onCancel={onCancel} busy={busy} className="ml-auto" />}
       </div>
     </div>
   );
 }
 
-function Totp({ onSubmitCode, onCancel, busy, codeRetry, timeLeft }: LoginPanelProps) {
+function Totp({ onSubmitCode, onCancel, onForgetMethod, remembered, busy, codeRetry, timeLeft, codeVia = "app" }: LoginPanelProps) {
   const onSubmit = onSubmitCode
     ? (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -202,11 +246,11 @@ function Totp({ onSubmitCode, onCancel, busy, codeRetry, timeLeft }: LoginPanelP
     <form className="grid gap-4" aria-label="Enter verification code" method="post" action={NO_JS_ACTION} onSubmit={onSubmit}>
       <div>
         <h1 className="text-xl font-semibold tracking-[-0.01em]">Enter the code</h1>
-        <p className="mt-1 text-[0.8125rem] text-ink-2">Type the 6-digit code shown in your authenticator app.</p>
+        <p className="mt-1 text-[0.8125rem] text-ink-2">{codeVia === "sms" ? "Enter the code we texted to you." : "Enter the code from your authenticator app."}</p>
       </div>
       {codeRetry && (
         <p role="alert" className="text-[0.8125rem] text-fail">
-          That code didn&apos;t work. Check the newest code in your app and try again.
+          {codeVia === "sms" ? "That code didn't work. Check the newest text message and try again." : "That code didn't work. Check the newest code in your app and try again."}
         </p>
       )}
       <div className="grid gap-1.5">
@@ -226,7 +270,10 @@ function Totp({ onSubmitCode, onCancel, busy, codeRetry, timeLeft }: LoginPanelP
       <Button type="submit" className="w-full" disabled={busy}>
         Verify
       </Button>
-      {onCancel && <CancelButton onCancel={onCancel} busy={busy} />}
+      <div className="flex flex-wrap items-center gap-2">
+        {onCancel && <CancelButton onCancel={onCancel} busy={busy} />}
+        <ForgetLink remembered={remembered} onForgetMethod={onForgetMethod} busy={busy} />
+      </div>
     </form>
   );
 }

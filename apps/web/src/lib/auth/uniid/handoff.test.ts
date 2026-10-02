@@ -47,7 +47,7 @@ describe("relay → Microsoft hand-off", () => {
     ["a wrong password", { state: "failed", code: "bad_credentials" }],
     ["number match", { state: "mfa_number", number: "62" }],
     ["push", { state: "push_wait" }],
-    ["code entry", { state: "totp_required", retry: false }],
+    ["code entry", { state: "totp_required", retry: false, via: "app" }],
     ["a timeout", { state: "failed", code: "mfa_timeout" }],
   ])("%s is never handed off", async (_label, progress) => {
     expect(await handoffIfNeeded(provider(), PENDING, progress, { microsoft: true, guided: false })).toBeNull();

@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { GuidedStepPanel } from "@/components/auth/GuidedStepPanel";
 import { LoginPanel, type LoginState } from "@/components/auth/LoginPanel";
-import { loginErrorMessage } from "@/lib/auth/uniid/messages";
+import { PasskeyHelp } from "@/components/auth/MethodViews";
+import { loginErrorMessage, SELF_HELP_CODES } from "@/lib/auth/uniid/messages";
 import type { RelayClientView } from "@/lib/auth/uniid/view";
 import { HandOff } from "./HandOff";
 import { MicrosoftButton } from "./MicrosoftButton";
@@ -16,7 +17,7 @@ const noopSubscribe = () => () => {};
 function useHydrated(): boolean {
   return useSyncExternalStore(noopSubscribe, () => true, () => false);
 }
-const ACTIVE = new Set<RelayClientView["state"]>(["working", "mfa_number", "push_wait", "totp_required", "guided_step"]);
+const ACTIVE = new Set<RelayClientView["state"]>(["working", "mfa_number", "push_wait", "totp_required", "choose_method", "call_wait", "guided_step"]);
 
 const PANEL_STATE: Record<RelayClientView["state"], LoginState> = {
   idle: "credentials",
@@ -27,6 +28,8 @@ const PANEL_STATE: Record<RelayClientView["state"], LoginState> = {
   mfa_number: "mfa-number",
   push_wait: "push-wait",
   totp_required: "totp",
+  choose_method: "choose-method",
+  call_wait: "call-wait",
   guided_step: "guided",
 };
 
@@ -61,7 +64,9 @@ export interface RelayLoginProps {
  */
 export function RelayLogin({ invite, next, manualHref, microsoft = false, mode = "login" }: RelayLoginProps) {
   const [view, setView] = useState<RelayClientView>({ state: "idle" });
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
+  /** "Use a different method next time" was used on this page: hide the link until the server says otherwise. */
+  const [forgot, setForgot] = useState(false);
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState<string | undefined>(undefined);
   const [polls, setPolls] = useState(0);
@@ -81,7 +86,8 @@ export function RelayLogin({ invite, next, manualHref, microsoft = false, mode =
         window.location.assign(next.redirect);
         return;
       }
-      setError(next.message || loginErrorMessage(next.code, next.retryAfterSec));
+      // Nothing relayable left (only a passkey) and no hand-off: tell users how to fix it themselves (S16).
+      setError(SELF_HELP_CODES.includes(next.code) ? <PasskeyHelp /> : next.message || loginErrorMessage(next.code, next.retryAfterSec));
       setView({ state: "idle" });
       return;
     }
@@ -185,6 +191,26 @@ export function RelayLogin({ invite, next, manualHref, microsoft = false, mode =
     apply({ state: "working", expiresAt: "expiresAt" in view ? view.expiresAt : undefined });
   }
 
+  async function choose(id: string) {
+    setBusy(true);
+    setError(null);
+    const response = await post("/login/relay/choose", { id });
+    setBusy(false);
+    if (response?.status === 202) {
+      setForgot(false);
+      return apply({ state: "working", expiresAt: "expiresAt" in view ? view.expiresAt : undefined });
+    }
+    if (response?.status === 400) setError("That option is no longer offered. Choose one of the methods shown.");
+    setPolls((n) => n + 1);
+  }
+
+  async function forgetMethod() {
+    setBusy(true);
+    const response = await fetch("/login/relay/method", { method: "DELETE" }).catch(() => null);
+    setBusy(false);
+    if (response?.status === 204) setForgot(true);
+  }
+
   async function cancel() {
     setBusy(true);
     await fetch("/login/relay", { method: "DELETE" }).catch(() => null);
@@ -217,6 +243,9 @@ export function RelayLogin({ invite, next, manualHref, microsoft = false, mode =
       state={PANEL_STATE[view.state]}
       number={view.state === "mfa_number" ? view.number : undefined}
       codeRetry={view.state === "totp_required" && view.retry}
+      codeVia={view.state === "totp_required" ? view.via : undefined}
+      options={view.state === "choose_method" ? view.options : undefined}
+      remembered={!forgot && "remembered" in view && view.remembered === true}
       error={error}
       busy={busy}
       ready={hydrated}
@@ -226,6 +255,8 @@ export function RelayLogin({ invite, next, manualHref, microsoft = false, mode =
       onSubmitCode={submitCode}
       onCancel={cancel}
       onUseCode={switchToCode}
+      onChoose={choose}
+      onForgetMethod={forgetMethod}
       guided={
         view.state === "guided_step" ? (
           <GuidedStepPanel step={view.step} screenshot={shot?.step === view.step.id ? shot.data : null} onAction={guidedAction} onCancel={cancel} busy={busy} timeLeft={formatLeft(expiresAt, now)} />

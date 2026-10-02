@@ -46,6 +46,12 @@ describe("startUniIdAttempt", () => {
     expect(outcome).toEqual({ kind: "started", pending: { attemptId: "att1", email: "uni.id@example.test", purpose: "connect", userId: 7 } });
   });
 
+  it("passes the remembered method type on to the relay (S16)", async () => {
+    const p = provider();
+    await startUniIdAttempt(db, p, { email: "admin@example.test", password: "pw", preferredMethod: "call" });
+    expect(p.start).toHaveBeenCalledWith("admin@example.test", "pw", "call");
+  });
+
   it("maps relay refusals", async () => {
     const outcome = await startUniIdAttempt(db, provider({ ok: false, error: "busy", retryAfterSec: 10 }), { email: "admin@example.test", password: "pw" });
     expect(outcome).toEqual({ kind: "failed", code: "busy", status: 429, retryAfterSec: 10 });

@@ -2,6 +2,7 @@ import type { Db } from "@/lib/db/db";
 import { normalizeEmail } from "../authorize";
 import type { PendingAttempt } from "./attempt-cookie";
 import type { LoginErrorCode } from "./messages";
+import type { MethodType } from "./method-cookie";
 import { mayStartUniId } from "./precheck";
 import type { UniIdRelayProvider } from "./relay-provider";
 
@@ -12,6 +13,8 @@ export interface StartInput {
   next?: string;
   /** Connecting Moodle for this signed-in admin: the typed login must be one of theirs (no sign-in gate pre-check). */
   connect?: { userId: number; logins: readonly string[] };
+  /** The method type this browser remembered (S16), passed on to the relay. */
+  preferredMethod?: MethodType;
 }
 
 export type StartOutcome =
@@ -40,7 +43,7 @@ export async function startUniIdAttempt(
   const email = normalizeEmail(input.email);
   const allowed = input.connect ? input.connect.logins.includes(email) : mayStartUniId(db, email, input.invite);
   if (!allowed) return { kind: "refused" };
-  const result = await provider.start(email, input.password);
+  const result = input.preferredMethod ? await provider.start(email, input.password, input.preferredMethod) : await provider.start(email, input.password);
   if (!result.ok) {
     const { code, status } = RELAY_REFUSALS[result.error];
     return { kind: "failed", code, status, ...(result.retryAfterSec ? { retryAfterSec: result.retryAfterSec } : {}) };
