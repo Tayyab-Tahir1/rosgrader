@@ -10,6 +10,7 @@ import {
   type LucideIcon,
   ScanSearch,
   ScrollText,
+  ShieldCheck,
   Settings,
   Shuffle,
   UserRound,
@@ -21,6 +22,8 @@ export interface NavItem {
   key: string;
   label: string;
   href: string | null;
+  /** A count shown next to the label (the reviewer's grades waiting for review). */
+  badge?: number;
 }
 
 /** Icons are resolved by key on the client: components can't cross the server/client boundary. */
@@ -39,6 +42,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
   outbox: Mail,
   settings: Settings,
   similarity: ScanSearch,
+  review: ShieldCheck,
 };
 
 export const GRADER_NAV: NavItem[] = [
@@ -50,6 +54,7 @@ export const ADMIN_NAV: NavItem[] = [
   { key: "overview", label: "Overview", href: "/admin/overview" },
   // Every admin is always a grader too (PLAN §3 "Allocation").
   { key: "queue", label: "My queue", href: "/queue" },
+  { key: "review", label: "Review", href: "/admin/review" },
   { key: "tasks", label: "Tasks", href: "/admin/tasks" },
   { key: "rubrics", label: "Grading sheets", href: "/admin/rubrics" },
   { key: "allocation", label: "Allocation", href: "/admin/allocation" },

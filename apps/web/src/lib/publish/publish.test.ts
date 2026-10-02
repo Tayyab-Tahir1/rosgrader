@@ -1,16 +1,19 @@
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { appSettings, auditLog, courses, grades, publishLog, rubricVersions, students, tasks } from "@/lib/db/schema";
-import { addAdjustment, setOverride } from "@/lib/grades/adjustments";
+import { addAdjustment, removeAdjustment, setOverride } from "@/lib/grades/adjustments";
 import { MoodleClient } from "@/lib/moodle/client";
 import { createFakeMoodle, FAKE_BASE_URL, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
 import { assignToTask, editRubric, publishVersion } from "@/lib/rubrics/repo";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { fixedSafety } from "@/lib/safety/runtime";
 import { MODE_KEY } from "@/lib/safety/mode";
+import { returnGrade } from "@/lib/review/review";
+import { setReviewer } from "@/lib/review/reviewer";
+import { approveNow, markApproved } from "@/lib/review/testing";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { applyPublish } from "./apply";
 import { assignmentInfo, moodlePort } from "./moodle-port";
@@ -69,9 +72,13 @@ function world(opts: { safe?: boolean; sandbox?: number[]; grade?: number; workf
     makeAllocation(db, t.id, s.id, g.id, T0);
   });
   // 1001..1004 graded 8, 7.5, 6, 9
-  [8, 7.5, 6, 9].forEach((p, i) => makeGrade(db, t.id, studs[i].id, g.id, p, { commentStudent: `Comment ${i + 1}` }));
+  // the reviewing admin (the only admin here) approved all four: only approved grades are publishable
+  [8, 7.5, 6, 9].forEach((p, i) => markApproved(db, makeGrade(db, t.id, studs[i].id, g.id, p, { commentStudent: `Comment ${i + 1}` }).id, admin.id));
   return { db, admin: { id: admin.id, role: "admin" }, taskId: t.id, studentIds: studs.map((s) => s.id), graderId: g.id, moodle: moodleStack(opts) };
 }
+
+/** The reviewer approves every current grade again (after an adjustment or override changed a final score). */
+const reapprove = (w: World) => w.db.select().from(grades).where(eq(grades.isCurrent, true)).all().forEach((g) => markApproved(w.db, g.id, w.admin.id));
 
 const statuses = (w: World, a: AssignmentInfo = POINTS) => buildPublishPreview(w.db, w.admin, w.taskId, a).rows.map((r) => [r.name, r.status]);
 
@@ -82,6 +89,7 @@ describe("publish preview", () => {
     w.db.update(students).set({ fullName: "Student Ungraded" }).where(eq(students.id, extra.id)).run();
     makeSubmission(w.db, w.taskId, extra.id, { at: T0, late: false }); // submitted, never graded
     addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], 1.5, "bonus: extra feature");
+    reapprove(w);
     const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
     expect(p).toMatchObject({ mode: "apply", readOnly: false, courseMoodleId: 37892, assignId: 502 });
     const by = new Map(p.rows.map((r) => [r.name, r]));
@@ -176,6 +184,7 @@ describe("apply (live)", () => {
     expect(again).toMatchObject({ sent: 0, skipped: 4 });
     expect(w.moodle.saves).toHaveLength(4);
     addAdjustment(w.db, w.admin, w.taskId, w.studentIds[2], -1, "late handing in of the report");
+    reapprove(w);
     const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
     expect(p.rows.find((r) => r.name === "Student 03")).toMatchObject({ status: "changed", detail: "Changed since published (6 → 5)" });
     const third = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
@@ -186,6 +195,7 @@ describe("apply (live)", () => {
   it("includes the adjustments in the comment only when ticked (a changed comment re-publishes)", async () => {
     const w = world();
     addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], 1, "bonus: extra feature");
+    reapprove(w);
     await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
     expect(w.moodle.saves.find((p) => p.get("userid") === "1001")?.get("plugindata[assignfeedbackcomments_editor][text]")).toBe("Comment 1");
     const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, includeAdjustments: true }, T0);
@@ -196,6 +206,7 @@ describe("apply (live)", () => {
   it("uses an override as the score", async () => {
     const w = world();
     setOverride(w.db, w.admin, w.taskId, w.studentIds[3], 5, "appeal decision");
+    reapprove(w);
     await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, studentIds: [w.studentIds[3]] }, T0);
     expect(w.moodle.saves).toHaveLength(1);
     expect(w.moodle.saves[0].get("grade")).toBe("5");
@@ -298,6 +309,12 @@ describe("test grades", () => {
 });
 
 describe("fix round 1 — item 7: concurrent Apply sends each student once", () => {
+  // claims are stamped with the wall clock, so these tests pin it to T0
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
   it("a double submit produces exactly one save_grade per student", async () => {
     const w = world();
     // a slow Moodle, so the two runs overlap
@@ -337,3 +354,195 @@ describe("fix round 1 — item 7: concurrent Apply sends each student once", () 
     expect((await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0)).sent).toBe(1);
   });
 });
+
+describe("S9 N6: a claim is stamped when it is made, not when the run started", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("a long run stamps each student's claim with the clock at that moment", async () => {
+    const w = world();
+    // every Moodle call takes ten minutes of wall clock
+    const slow = { ...w.moodle.port, saveGrade: async (c: Parameters<typeof w.moodle.port.saveGrade>[0]) => { vi.setSystemTime(Date.now() + 10 * 60_000); return w.moodle.port.saveGrade(c); } };
+    await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: slow }, T0);
+    const stamps = w.db.select().from(publishLog).all().filter((l) => l.status === "sent").map((l) => l.createdAt.getTime());
+    expect(stamps).toEqual([0, 10, 20, 30].map((m) => T0.getTime() + m * 60_000));
+  });
+
+  it("the five-minute freshness check uses the same clock, so a long run's own claims are not mistaken for dead ones", async () => {
+    const w = world();
+    w.db.insert(publishLog).values({ runId: "other", taskId: w.taskId, studentId: w.studentIds[3], gradeId: null, actorId: w.admin.id, status: "sending", dryRun: false, score: 9, feedback: "", feedbackHash: "x", createdAt: new Date(T0.getTime() + 8 * 60_000) }).run();
+    const slow = { ...w.moodle.port, saveGrade: async (c: Parameters<typeof w.moodle.port.saveGrade>[0]) => { vi.setSystemTime(Date.now() + 5 * 60_000); return w.moodle.port.saveGrade(c); } };
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: slow }, T0);
+    // by the time the 4th student comes up (T0+15 min) the other run's claim (T0+8) is 7 minutes old → dead; it is taken over
+    expect(r.sent).toBe(4);
+  });
+});
+
+describe("S9: only approved grades are publishable, and only by the reviewer", () => {
+  const second = (w: World) => ({ id: makeUser(w.db, "admin", "Admin Second", "second@example.test", new Date(T0.getTime() + 86_400_000)).id, role: "admin" as const });
+  const gradeOf = (w: World, i: number) => w.db.select().from(grades).where(eq(grades.studentId, w.studentIds[i])).get()!;
+  const rowOf = (w: World, i: number, viewer: Actor = w.admin) => buildPublishPreview(w.db, viewer, w.taskId, POINTS).rows.find((r) => r.studentId === w.studentIds[i])!;
+
+  it("a submitted grade is 'awaiting review', a returned one 'returned', an approved one 'ready'", () => {
+    const w = world();
+    w.db.update(grades).set({ reviewStatus: "submitted", approvedFinal: null, approvedCommentHash: null }).where(eq(grades.studentId, w.studentIds[0])).run();
+    w.db.update(grades).set({ reviewStatus: "returned", reviewNote: "check", approvedFinal: null, approvedCommentHash: null }).where(eq(grades.studentId, w.studentIds[1])).run();
+    expect(rowOf(w, 0)).toMatchObject({ status: "awaiting_review", detail: expect.stringContaining("reviewing admin") });
+    expect(rowOf(w, 1)).toMatchObject({ status: "returned" });
+    expect(rowOf(w, 2)).toMatchObject({ status: "ready" });
+    expect(summarize(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows)).toMatchObject({ ready: 2, awaiting_review: 1, returned: 1 });
+  });
+
+  it("only approved grades go out: Apply sends the approved ones and skips the rest", async () => {
+    const w = world();
+    w.db.update(grades).set({ reviewStatus: "submitted", approvedFinal: null }).where(eq(grades.studentId, w.studentIds[0])).run();
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r).toMatchObject({ sent: 3, skipped: 1 });
+    expect(w.moodle.saves.map((p) => p.get("userid")).sort()).toEqual(["1002", "1003", "1004"]);
+    // forcing the student does not help
+    const forced = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, studentIds: [w.studentIds[0]] }, T0);
+    expect(forced.sent).toBe(0);
+  });
+
+  it("an adjustment by another admin after approval makes the row 'changed after approval' — not ready, not sent", async () => {
+    const w = world();
+    const other = second(w);
+    addAdjustment(w.db, other, w.taskId, w.studentIds[0], -1, "style", T0);
+    expect(rowOf(w, 0)).toMatchObject({ status: "approval_changed", score: 7 });
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r.sent).toBe(3);
+    // the reviewer approves it again → ready with the new final score
+    approveNow(w.db, w.admin, gradeOf(w, 0).id, T0);
+    expect(rowOf(w, 0)).toMatchObject({ status: "ready", score: 7 });
+  });
+
+  it("an override, a re-score and a comment change flip it too", () => {
+    const w = world();
+    setOverride(w.db, w.admin, w.taskId, w.studentIds[0], 3, "appeal", T0);
+    w.db.update(grades).set({ points: 2 }).where(eq(grades.studentId, w.studentIds[1])).run(); // what a re-score does in place
+    w.db.update(grades).set({ commentStudent: "Edited later" }).where(eq(grades.studentId, w.studentIds[2])).run();
+    expect([0, 1, 2, 3].map((i) => rowOf(w, i).status)).toEqual(["approval_changed", "approval_changed", "approval_changed", "ready"]);
+  });
+
+  it("a returned grade is not publishable; the preview names the reviewer and who may apply", () => {
+    const w = world();
+    const other = second(w);
+    returnGrade(w.db, w.admin, gradeOf(w, 0).id, "look again", T0);
+    expect(rowOf(w, 0).status).toBe("returned");
+    expect(() => approveNow(w.db, w.admin, gradeOf(w, 0).id, T0)).toThrow(/returned/);
+    const asReviewer = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(asReviewer).toMatchObject({ reviewer: { id: w.admin.id, name: "Admin" }, canApply: true });
+    const asOther = buildPublishPreview(w.db, other, w.taskId, POINTS);
+    expect(asOther).toMatchObject({ reviewer: { id: w.admin.id, name: "Admin" }, canApply: false });
+  });
+
+  it("applyPublish refuses everyone but the reviewer — Apply and Dry run, another admin and a grader", async () => {
+    const w = world();
+    const other = second(w);
+    const grader = { id: makeUser(w.db, "grader", "G2", "g2@example.test").id, role: "grader" as const };
+    for (const actor of [other, grader]) {
+      await expect(applyPublish(w.db, actor, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0)).rejects.toThrow(AccessDeniedError);
+    }
+    expect(w.moodle.saves).toHaveLength(0);
+    expect(w.db.select().from(publishLog).all()).toHaveLength(0);
+    const dry = world({ safe: true });
+    const dryOther = second(dry);
+    await expect(applyPublish(dry.db, dryOther, { taskId: dry.taskId, assignment: POINTS, port: dry.moodle.port }, T0)).rejects.toThrow(AccessDeniedError);
+    expect(dry.db.select().from(publishLog).all()).toHaveLength(0);
+  });
+
+  it("follows the setting: after the first admin picks Admin Second, Admin may no longer publish", async () => {
+    const w = world();
+    const other = second(w);
+    setReviewer(w.db, w.admin, w.db.select().from(courses).get()!.id, other.id, new Date(T0.getTime() + 3 * 86_400_000));
+    await expect(applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0)).rejects.toThrow(AccessDeniedError);
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).canApply).toBe(false);
+    expect(buildPublishPreview(w.db, other, w.taskId, POINTS)).toMatchObject({ canApply: true, reviewer: { id: other.id } });
+  });
+
+  it("safe mode: approved test grades go through the whole flow, and Publish is a dry run", async () => {
+    const w = world({ safe: true });
+    // approved by the reviewer: ready; one still waiting
+    w.db.update(grades).set({ reviewStatus: "submitted", approvedFinal: null }).where(eq(grades.studentId, w.studentIds[3])).run();
+    expect(rowOf(w, 3).status).toBe("awaiting_review");
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r).toMatchObject({ mode: "dry_run", dryRun: 3 });
+    expect(w.moodle.fake.calls).toHaveLength(0);
+  });
+});
+
+describe("fix round 1, L4: the reviewer is re-checked for every student", () => {
+  it("a reviewer change in the middle of a run stops the remaining students (Apply)", async () => {
+    const w = world();
+    const other = { id: makeUser(w.db, "admin", "Admin Second", "second@example.test", new Date(T0.getTime() + 86_400_000)).id, role: "admin" as const };
+    const courseId = w.db.select().from(courses).get()!.id;
+    let calls = 0;
+    const port = {
+      ...w.moodle.port,
+      saveGrade: async (c: Parameters<typeof w.moodle.port.saveGrade>[0]) => {
+        calls += 1;
+        if (calls === 1) setReviewer(w.db, w.admin, courseId, other.id, new Date(T0.getTime() + 3 * 86_400_000)); // the first admin hands the review over mid-run
+        return w.moodle.port.saveGrade(c);
+      },
+    };
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port }, T0);
+    expect(r).toMatchObject({ sent: 1, failed: 0 });
+    expect(r.stopped).toMatch(/no longer .*reviewing admin|Only Admin Second/);
+    expect(w.moodle.saves).toHaveLength(1);
+    expect(w.db.select().from(publishLog).all().map((l) => l.status)).toEqual(["sent"]);
+    expect(w.db.select().from(auditLog).all().find((a) => a.action === "publish.apply")?.meta).toMatchObject({ sent: 1, stopped: expect.any(String) });
+    // the new reviewer finishes the job
+    const rest = await applyPublish(w.db, other, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(rest.sent).toBe(3);
+  });
+
+  it("the same in a Dry run: no further log rows once the reviewer changed", async () => {
+    const w = world({ safe: true });
+    const other = { id: makeUser(w.db, "admin", "Admin Second", "second@example.test", new Date(T0.getTime() + 86_400_000)).id, role: "admin" as const };
+    const courseId = w.db.select().from(courses).get()!.id;
+    // the "reviewer change" happens between students: the first admin's own dry-run loop sees it on the next iteration
+    const real = w.db.insert.bind(w.db);
+    let logRows = 0;
+    (w.db as unknown as { insert: typeof w.db.insert }).insert = ((table: unknown) => {
+      if (table === publishLog && ++logRows === 2) setReviewer(w.db, w.admin, courseId, other.id, new Date(T0.getTime() + 3 * 86_400_000));
+      return real(table as never);
+    }) as typeof w.db.insert;
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r.dryRun).toBe(2);
+    expect(r.stopped).toBeTruthy();
+    expect(w.db.select().from(publishLog).all()).toHaveLength(2);
+  });
+});
+
+describe("fix round 1, item 1: text that reaches Moodle cannot change after approval", () => {
+  it("±2 adjustments with new reasons after a publish → 'changed after approval', nothing is re-sent", async () => {
+    const w = world();
+    const a = addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], 2, "bonus: extra feature", T0);
+    const b = addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], -2, "penalty: style", T0);
+    reapprove(w);
+    const sent = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, includeAdjustments: true }, T0);
+    expect(sent.sent).toBe(4);
+    removeAdjustment(w.db, w.admin, a.id, T0);
+    removeAdjustment(w.db, w.admin, b.id, T0);
+    addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], 2, "bonus: something else", T0);
+    addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], -2, "penalty: suspected copying", T0);
+    const row = buildPublishPreview(w.db, w.admin, w.taskId, POINTS, { includeAdjustments: true }).rows.find((r) => r.studentId === w.studentIds[0])!;
+    expect(row).toMatchObject({ score: 8, status: "approval_changed" });
+    const again = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, includeAdjustments: true }, T0);
+    expect(again.sent).toBe(0);
+    expect(w.moodle.saves).toHaveLength(4);
+  });
+
+  it("an override with the same value and a new reason → not ready until the reviewer approves it again", () => {
+    const w = world();
+    setOverride(w.db, w.admin, w.taskId, w.studentIds[1], 5, "appeal decision", T0);
+    reapprove(w);
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows.find((r) => r.studentId === w.studentIds[1])?.status).toBe("ready");
+    setOverride(w.db, w.admin, w.taskId, w.studentIds[1], 5, "a reason nobody approved", T0);
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows.find((r) => r.studentId === w.studentIds[1])?.status).toBe("approval_changed");
+  });
+});
+

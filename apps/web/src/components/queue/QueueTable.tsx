@@ -32,8 +32,17 @@ export interface QueueRowView {
   canDrop: boolean;
   /** Graded in safe mode. */
   testGrade?: boolean;
+  /** Admin-review state of the grade (graded rows only). */
+  review: { kind: "submitted" | "returned" | "approved" | "published"; note: string | null; editedBy: string | null; changed: boolean } | null;
   href: string;
 }
+
+const REVIEW_CHIP = {
+  submitted: { status: "submitted", label: "Submitted" },
+  returned: { status: "warn", label: "Returned" },
+  approved: { status: "graded", label: "Approved" },
+  published: { status: "pass", label: "Published" },
+} as const;
 
 const STATE_CHIP = {
   "to-do": { status: "submitted", label: "To do" },
@@ -199,7 +208,18 @@ export function QueueTable({
                 </Td>
                 <Td>
                   <span className="inline-flex flex-wrap items-center gap-1">
-                    <StatusChip status={chip.status} label={chip.label} />
+                    {row.review ? (
+                      <span data-testid="review-chip" data-review={row.review.kind} title={row.review.kind === "submitted" ? "Waiting for the reviewing admin" : (row.review.note ?? undefined)}>
+                        <StatusChip status={REVIEW_CHIP[row.review.kind].status} label={REVIEW_CHIP[row.review.kind].label} />
+                      </span>
+                    ) : (
+                      <StatusChip status={chip.status} label={chip.label} />
+                    )}
+                    {row.review?.editedBy && (
+                      <span data-testid="edited-chip" title={row.review.note ?? undefined} className="inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-rule-strong px-1.5 text-xs text-ink-2">
+                        Edited by {row.review.editedBy}
+                      </span>
+                    )}
                     {row.testGrade && (
                       <span data-testid="test-grade-chip" title="Saved in safe mode — never published to Moodle or a real sheet" className="inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-warn/40 bg-warn-bg px-1.5 text-xs text-warn">
                         Test grade

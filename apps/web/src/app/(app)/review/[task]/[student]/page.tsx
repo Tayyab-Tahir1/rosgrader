@@ -22,8 +22,14 @@ import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
 import { dataDir, getDb } from "@/lib/db/db";
-import { allocations, analysisRuns, grades, rubricVersions, students, submissions } from "@/lib/db/schema";
+import { allocations, analysisRuns, grades, rubricVersions, students, submissions, users } from "@/lib/db/schema";
 import { getSafetyMode } from "@/lib/safety/mode";
+import { ReviewActions } from "@/components/review/ReviewActions";
+import { ReviewStatusChip } from "@/components/review/ReviewStatusChip";
+import { effectiveReviewer } from "@/lib/review/reviewer";
+import { feedbackHashOf, reviewBucket, type ReviewBucket } from "@/lib/review/state";
+import { approveAction, editApproveAction, returnAction } from "../../../admin/review/actions";
+import { nextReviewHref } from "../../../_lib/review-view";
 import { modelSupportsVision } from "@/lib/ai/providers";
 import { activeKeyInfo } from "@/lib/ai/vault";
 import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
@@ -49,7 +55,10 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   const p = await params;
   const taskId = taskIdParam(p.task);
   const studentId = taskIdParam(p.student);
-  const viewOnly = (await searchParams).view === "1";
+  const sp = await searchParams;
+  // `?review=1`: an admin opened the grade from the review list — read-only, whoever they are; the reviewer also gets the actions
+  const reviewMode = sp.review === "1" && user.role === "admin";
+  const viewOnly = sp.view === "1" || reviewMode;
   const db = getDb();
   let task;
   try {
@@ -132,6 +141,17 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   if (canGrade && ownAllocation) markOpened(db, actorOf(user), taskId, studentId);
 
   const settings = taskSettingsOf(db, taskId);
+  const score = loadScores(db, [taskId]).get(scoreKey(taskId, studentId)) ?? null;
+  // Admin review (S9): where this grade stands, who reviews, and what the viewer may do about it
+  const bucket: ReviewBucket | null = current ? reviewBucket(current, score) : null;
+  const reviewer = task.courseId ? effectiveReviewer(db, task.courseId) : null;
+  const iAmReviewer = reviewMode && !archived && reviewer?.id === user.id;
+  // safe mode never changes real data: only test grades are reviewed there
+  const reviewBlocked = iAmReviewer && current && !current.isTest && getSafetyMode(db).mode === "safe" ? "Real grades are reviewed in live mode." : null;
+  const expected = score && score.final !== null && current ? { final: score.final, feedbackHash: feedbackHashOf(current.commentStudent, score) } : null;
+  const editor = current?.editedBy ? db.select({ name: users.fullName }).from(users).where(eq(users.id, current.editedBy)).get()?.name ?? null : null;
+  const reviewHref = (b: string | undefined) => `/admin/review?tab=${b ?? "to_review"}&task=${taskId}`;
+  const reviewNext = iAmReviewer && current && task.courseId ? nextReviewHref(db, actorOf(user), task.courseId, current.id, { tab: String(sp.tab ?? ""), taskId: sp.task ? Number(sp.task) : undefined, graderId: sp.grader ? Number(sp.grader) : undefined }) : null;
   const state = currentAnalysis(db, taskId, studentId);
   const run = state.state === "done" ? db.select().from(analysisRuns).where(eq(analysisRuns.id, state.runId)).get() : undefined;
   const analysis = workspaceAnalysis(db, state, studentId, settings.similarity, run?.finishedAt ?? null);
@@ -193,13 +213,26 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           {current.sheetStatus !== "none" && (
             <span key="sheet">
               {" · "}
-              <SheetSyncState live={getSafetyMode(db).mode === "live"} grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
+              <SheetSyncState live={getSafetyMode(db).mode === "live"} approved={bucket === "approved"} grade={current} action={canActOnSheet ? retrySheetAction.bind(null, taskId, studentId, current.id) : undefined} />
             </span>
           )}
         </span>
       ) : undefined,
+      banner:
+        current && bucket === "returned" ? (
+          <p key="returned" role="note" data-testid="returned-banner" className="mx-4 mt-3 rounded-[var(--p-radius-2)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">
+            <strong className="font-semibold">Returned: {current.reviewNote}</strong>
+            <span className="ml-1.5 text-xs">edit the sheet and resubmit it</span>
+          </p>
+        ) : current && editor && current.reviewNote && current.graderId === user.id ? (
+          <p key="edited" role="note" data-testid="edited-banner" className="mx-4 mt-3 rounded-[var(--p-radius-2)] border border-rule-strong bg-sunken px-3 py-2 text-[0.8125rem] text-ink-2">
+            <strong className="font-medium text-ink">Edited by {editor}</strong>
+            <span className="mt-0.5 block whitespace-pre-line text-xs">{current.reviewNote}</span>
+          </p>
+        ) : null,
+      reviewerEdit: iAmReviewer && Boolean(current) && !reviewBlocked,
       notice: current ? (olderSheetNotice(db, current)?.text ?? null) : null,
-      canResubmit: Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id),
+      canResubmit: iAmReviewer ? Boolean(current) && !reviewBlocked : Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id),
       toSheet: settings.appendToSheet && Boolean(task.responsesSheetId),
       nextHref: null,
       commentSnippets:
@@ -216,7 +249,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           })()
         : undefined,
       saveDraft: saveDraftAction.bind(null, taskId, studentId),
-      submit: submitGradeAction.bind(null, taskId, studentId),
+      submit: iAmReviewer && current && expected ? editApproveAction.bind(null, taskId, studentId, current.id, expected.final, expected.feedbackHash) : submitGradeAction.bind(null, taskId, studentId),
     };
   } else if (!versionId) {
     sheetMissing = true;
@@ -235,7 +268,6 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   const sub = db.select().from(submissions).where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId))).get();
   const deadline = task.dueAt ? Math.max(task.dueAt.getTime(), sub?.extensionUntil?.getTime() ?? 0) : null;
   const lateBy = sub && deadline !== null && sub.timemodified && isEffectivelyLate(sub) ? sub.timemodified.getTime() - deadline : null;
-  const score = loadScores(db, [taskId]).get(scoreKey(taskId, studentId)) ?? null;
   const autoStart = canGrade && (state.state === "failed" ? state.runId === null : false);
 
   return (
@@ -255,7 +287,32 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {sub?.timemodified && <StatusChip key="s" status="submitted" label={`Submitted ${shortDateTime(sub.timemodified)}`} />}
             {lateBy && lateBy > 0 && <StatusChip key="l" status="late" label={`Late ${duration(lateBy)}`} />}
             {sub?.extensionUntil && <StatusChip key="e" status="extension" label={`Ext. until ${shortDate(sub.extensionUntil)}`} />}
-            {current ? <StatusChip key="g" status="graded" /> : <StatusChip key="g" status="in-progress" />}
+            {current && bucket ? <ReviewStatusChip key="g" bucket={bucket} published={Boolean(current.publishedAt)} /> : <StatusChip key="g" status="in-progress" />}
+            {editor && (
+              <span key="edited" data-testid="edited-by" className="text-xs text-ink-2">
+                edited by {editor}
+              </span>
+            )}
+            {reviewMode && reviewer && !iAmReviewer && (
+              <span key="reviewer" data-testid="reviewer-readonly" className="text-xs text-ink-2">
+                Reviewer: <strong className="font-medium">{reviewer.fullName}</strong> · read-only
+              </span>
+            )}
+            {iAmReviewer && current && bucket && expected && (
+              <ReviewActions
+                key="actions"
+                gradeId={current.id}
+                blocked={reviewBlocked}
+                expected={expected}
+                studentName={student.fullName}
+                approvable={bucket === "to_review" || bucket === "changed"}
+                returnable
+                nextHref={reviewNext}
+                listHref={reviewHref(sp.tab as string | undefined)}
+                approve={approveAction}
+                returnToGrader={returnAction}
+              />
+            )}
             {access.via === "history" && <span key="h" className="text-xs text-ink-3">your earlier grade · read-only</span>}
             {viewOnly && access.via !== "history" && <span key="v" className="text-xs text-ink-3">view only</span>}
             {mine.length > 0 && (

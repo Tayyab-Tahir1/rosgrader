@@ -6,7 +6,7 @@ import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { encrypt } from "@/lib/crypto";
 import { grades, publishLog, tasks, users } from "@/lib/db/schema";
 import { closeContexts, newContext } from "./support/contexts";
-import { e2eDb, seedCourse } from "./support/seed";
+import { approveTaskGrades, e2eDb, seedCourse } from "./support/seed";
 import { makeGrade } from "@/lib/allocation/testing/synthetic";
 import { setOverride } from "@/lib/grades/adjustments";
 
@@ -26,6 +26,8 @@ test.beforeAll(() => {
   db.update(users).set({ encMoodleToken: encrypt("synthetic-moodle-token") }).where(eq(users.id, demo.admin.id)).run();
   db.update(tasks).set({ assignId: 7_000_000 + demo.tasks.t1.id }).where(eq(tasks.id, demo.tasks.t1.id)).run();
   db.update(tasks).set({ assignId: 7_000_000 + demo.tasks.t31.id }).where(eq(tasks.id, demo.tasks.t31.id)).run();
+  // Publish only sends approved grades: the reviewing admin (the first admin) approved Task 1
+  approveTaskGrades(demo.tasks.t1.id, demo.admin.id);
   // an override entered while testing (safe mode): it must not survive Go live (fix round 1, item 1)
   setOverride(db, { id: demo.admin.id, role: "admin" }, demo.tasks.t31.id, demo.students[5].id, 3, "test: appeal decision");
   // a test grade saved "in safe mode"

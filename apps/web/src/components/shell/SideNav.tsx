@@ -39,6 +39,11 @@ export function SideNav({ items, activeKey, label }: { items: NavItem[]; activeK
           >
             <Icon aria-hidden className={active ? "text-accent" : undefined} />
             <span className="md:max-xl:sr-only">{item.label}</span>
+            {item.badge ? (
+              <span data-testid={`nav-badge-${item.key}`} aria-label={`${item.badge} waiting`} className="ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[0.6875rem] font-semibold leading-none text-bg tabular-nums md:max-xl:hidden">
+                {item.badge}
+              </span>
+            ) : null}
           </Link>
         );
       })}

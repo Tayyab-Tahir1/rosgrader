@@ -1,9 +1,9 @@
-import { FlaskConical } from "lucide-react";
+import { FlaskConical, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import { Table, Td, Th, Tr } from "@/components/data/DataTable";
 import { PublishApply, PublishRetry } from "@/components/publish/PublishApply";
 import { PageHeader } from "@/components/shell/AppShell";
-import { StatusChip } from "@/components/status/StatusChip";
+import { type Status, StatusChip } from "@/components/status/StatusChip";
 import { Button } from "@/components/ui/button";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
@@ -20,8 +20,11 @@ import { taskAssignment } from "./load";
 
 export const metadata: Metadata = { title: "Publish to Moodle" };
 
-const CHIP: Record<PublishRowStatus, { status: "pass" | "warn" | "missing" | "needs-human" | "graded" | "fail" | "in-progress"; label: string }> = {
+const CHIP: Record<PublishRowStatus, { status: Status; label: string }> = {
   ready: { status: "pass", label: "Ready" },
+  awaiting_review: { status: "submitted", label: "Awaiting review" },
+  returned: { status: "warn", label: "Returned" },
+  approval_changed: { status: "warn", label: "Changed after approval" },
   changed: { status: "warn", label: "Changed since published" },
   published: { status: "graded", label: "Published" },
   no_grade: { status: "missing", label: "No grade" },
@@ -105,11 +108,17 @@ export default async function PublishPage({ params, searchParams }: PageProps<"/
           </Button>
         </form>
         <p className="text-xs text-ink-2" data-testid="publish-summary">
-          {counts.ready} ready · {counts.changed} changed · {counts.published} published · {counts.needs_rescore} need a re-score · {counts.no_grade} without a grade
+          {counts.ready} ready · {counts.awaiting_review} awaiting review · {counts.returned} returned · {counts.approval_changed} changed after approval · {counts.changed} changed since published · {counts.published} published · {counts.needs_rescore} need a re-score · {counts.no_grade} without a grade
           {counts.test_grade > 0 && ` · ${counts.test_grade} test grades excluded`}
           {counts.no_moodle_id + counts.out_of_range + counts.not_gradable > 0 && ` · ${counts.no_moodle_id + counts.out_of_range + counts.not_gradable} blocked`}
         </p>
-        <PublishApply taskId={taskId} mode={preview.mode} sendable={sendable} adjust={adjust} workflow={a.markingWorkflow} disabled={preview.readOnly} action={applyPublishAction} />
+        {!preview.canApply && !preview.readOnly && (
+          <p role="note" data-testid="publish-reviewer-only" className="flex items-center gap-2 text-[0.8125rem] text-ink-2">
+            <ShieldCheck className="size-4 shrink-0 text-ink-3" aria-hidden />
+            Only <strong className="font-medium text-ink">{preview.reviewer?.name ?? "the reviewing admin"}</strong> can publish — you see the preview read-only.
+          </p>
+        )}
+        <PublishApply taskId={taskId} mode={preview.mode} sendable={sendable} adjust={adjust} workflow={a.markingWorkflow} disabled={preview.readOnly || !preview.canApply} action={applyPublishAction} />
       </div>
       <div className="bg-surface">
         <Table aria-label="Publish preview">
@@ -160,7 +169,7 @@ export default async function PublishPage({ params, searchParams }: PageProps<"/
                 </Td>
                 <Td className="text-xs whitespace-nowrap text-ink-2">{r.lastPublished ? `${formatPoints(r.lastPublished.score)} · ${formatDateTime(r.lastPublished.at)}` : "—"}</Td>
                 <Td className="text-right">
-                  {r.lastError && !preview.readOnly && SENDABLE.includes(r.status) && !dry && (
+                  {r.lastError && preview.canApply && SENDABLE.includes(r.status) && !dry && (
                     <PublishRetry taskId={taskId} studentId={r.studentId} adjust={adjust} action={applyPublishAction} />
                   )}
                 </Td>

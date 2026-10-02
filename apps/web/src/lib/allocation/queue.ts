@@ -2,7 +2,8 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Actor } from "@/lib/auth/types";
 import { checkCounts, type CheckCounts, parseReport, similarityHits, similarityLevel, type SimilarityLevel } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
-import { allocations, analysisRuns, gradeDrafts, grades, students, submissions } from "@/lib/db/schema";
+import { allocations, analysisRuns, gradeDrafts, grades, students, submissions, users } from "@/lib/db/schema";
+import { reviewBucket } from "@/lib/review/state";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
@@ -37,6 +38,19 @@ export interface QueueRow {
   canDrop: boolean;
   /** The current grade was saved in safe mode: never published or appended. */
   testGrade: boolean;
+  /** Where the current grade is in the admin review (null while ungraded). */
+  review: QueueReview | null;
+}
+
+export interface QueueReview {
+  /** What the grader sees: waiting for review (also after a change), returned, approved, published. */
+  kind: "submitted" | "returned" | "approved" | "published";
+  /** The reviewer's return note (kind "returned"); for an edited grade, the summary of what changed. */
+  note: string | null;
+  /** The grade was approved once and changed since. */
+  changedAfterApproval: boolean;
+  /** Name of the reviewer who edited the current version. */
+  editedBy: string | null;
 }
 
 /** Rows the viewer grades on this task: their own allocations only (admins are graders too). */
@@ -68,11 +82,12 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
   );
   const current = new Map(
     db
-      .select({ studentId: grades.studentId, isTest: grades.isTest })
+      .select({ g: grades, editedBy: users.fullName })
       .from(grades)
+      .leftJoin(users, eq(users.id, grades.editedBy))
       .where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true), inArray(grades.studentId, ids)))
       .all()
-      .map((g) => [g.studentId, g.isTest]),
+      .map((r) => [r.g.studentId, r] as const),
   );
   const drafts = new Set(
     db
@@ -107,6 +122,8 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
     const deadline = task.dueAt ? Math.max(task.dueAt.getTime(), sub?.extensionUntil?.getTime() ?? 0) : null;
     const late = sub && deadline !== null && sub.timemodified && isEffectivelyLate(sub) ? sub.timemodified.getTime() - deadline : null;
     const graded = current.has(studentId);
+    const grade = current.get(studentId);
+    const bucket = grade ? reviewBucket(grade.g, scores.get(scoreKey(taskId, studentId)) ?? null) : null;
     const history = prior.get(studentId) ?? [];
     return {
       studentId,
@@ -126,7 +143,15 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
       mine: history.filter((p) => p.graderId === user.id),
       others: history.filter((p) => p.graderId !== user.id),
       canDrop: !graded && !drafts.has(studentId),
-      testGrade: current.get(studentId) === true,
+      testGrade: grade?.g.isTest === true,
+      review: grade && bucket
+        ? {
+            kind: bucket === "returned" ? "returned" : bucket === "approved" ? (grade.g.publishedAt ? "published" : "approved") : "submitted",
+            note: bucket === "returned" || grade.g.editedBy ? grade.g.reviewNote : null,
+            changedAfterApproval: bucket === "changed",
+            editedBy: grade.editedBy,
+          }
+        : null,
     } satisfies QueueRow;
   });
 }

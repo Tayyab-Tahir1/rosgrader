@@ -122,6 +122,9 @@ export const invites = sqliteTable(
   (t) => [uniqueIndex("invites_token_hash_unique").on(t.tokenHash)],
 );
 
+export const REVIEW_STATUSES = ["submitted", "returned", "approved"] as const;
+export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+
 export const COURSE_STATUSES = ["active", "archived"] as const;
 export type CourseStatus = (typeof COURSE_STATUSES)[number];
 
@@ -134,6 +137,13 @@ export const courses = sqliteTable(
     term: text("term"),
     status: text("status", { enum: COURSE_STATUSES }).notNull().default("active"),
     createdBy: integer("created_by").references(() => users.id),
+    /**
+     * The admin the first admin chose to review this course's grades before publishing. Only a hint: the effective
+     * reviewer is this user while they are an active admin, else the first (most senior) active admin.
+     */
+    reviewerUserId: integer("reviewer_user_id").references((): AnySQLiteColumn => users.id),
+    /** When the first admin chose them; a chosen user counts only while their `adminSince` is not later (a re-promoted admin was not chosen again). */
+    reviewerChosenAt: timestamp("reviewer_chosen_at"),
     createdAt: timestamp("created_at").notNull(),
     lastSyncedAt: timestamp("last_synced_at"),
   },
@@ -304,6 +314,21 @@ export const grades = sqliteTable(
     sheetAttempts: integer("sheet_attempts").notNull().default(0),
     sheetRow: integer("sheet_row"),
     isCurrent: integer("is_current", { mode: "boolean" }).notNull().default(true),
+    /** The grade this one replaced when it was saved (a resubmission); lets Go live restore exactly that grade. */
+    supersededGradeId: integer("superseded_grade_id").references((): AnySQLiteColumn => grades.id),
+    /** Admin review (S9): a grader's Submit sets `submitted`; the reviewer approves it or returns it with a note. */
+    reviewStatus: text("review_status", { enum: REVIEW_STATUSES }).notNull().default("submitted"),
+    reviewedBy: integer("reviewed_by").references(() => users.id),
+    reviewedAt: timestamp("reviewed_at"),
+    /** The return note, or — for an "Edit and approve" — the summary of what the reviewer changed. */
+    reviewNote: text("review_note"),
+    /** The final score and the student-comment hash at the last approval; a later difference = "changed after approval". */
+    approvedFinal: real("approved_final"),
+    approvedCommentHash: text("approved_comment_hash"),
+    /** Hash of the full student-visible text at approval (comment + every adjustment and override reason). */
+    approvedFeedbackHash: text("approved_feedback_hash"),
+    /** Set when the reviewer saved this version through "Edit and approve" (the grader stays `graderId`). */
+    editedBy: integer("edited_by").references(() => users.id),
     /** Saved while safe mode was on: never published to Moodle in live mode, never appended to a real sheet. */
     isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
     /** Soft delete (Go live → discard test grades); a discarded grade is also no longer current. */
@@ -579,6 +604,11 @@ export const gradeAdjustments = sqliteTable(
     createdBy: integer("created_by").references(() => users.id),
     /** Entered while safe mode was on: ignored once the app is live, soft-deleted by Go live. */
     isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
+    /**
+     * Test "tombstone": a safe-mode removal of the real adjustment with this id. It only hides that adjustment while
+     * safe mode is on (the real row stays untouched) and is ignored — and soft-deleted by Go live — otherwise.
+     */
+    tombstoneOf: integer("tombstone_of"),
     createdAt: timestamp("created_at").notNull(),
     removedAt: timestamp("removed_at"),
     removedBy: integer("removed_by").references(() => users.id),
@@ -604,13 +634,16 @@ export const scoreOverrides = sqliteTable(
       .references(() => users.id),
     /** Entered while safe mode was on: ignored once the app is live, soft-deleted by Go live. */
     isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
+    /** A safe-mode "clear": while safe mode is on the student has no override, whatever real override exists. */
+    isTombstone: integer("is_tombstone", { mode: "boolean" }).notNull().default(false),
     createdAt: timestamp("created_at").notNull(),
     clearedAt: timestamp("cleared_at"),
     clearedBy: integer("cleared_by").references(() => users.id),
   },
   (t) => [
+    // one active real override and one active test override per task × student (a test one shadows the real one)
     uniqueIndex("score_overrides_active_unique")
-      .on(t.taskId, t.studentId)
+      .on(t.taskId, t.studentId, t.isTest)
       .where(sql`${t.clearedAt} is null`),
   ],
 );
@@ -662,12 +695,13 @@ export const gradeDrafts = sqliteTable(
   (t) => [uniqueIndex("grade_drafts_unique").on(t.taskId, t.studentId, t.graderId)],
 );
 
-export const MAIL_STATUSES = ["queued", "sent", "failed", "suppressed"] as const;
+export const MAIL_STATUSES = ["queued", "sending", "sent", "failed", "suppressed"] as const;
 export type MailStatus = (typeof MAIL_STATUSES)[number];
 
 /**
  * Outgoing email (S5). The template payload is stored AES-GCM encrypted (it can hold a one-time invite link) and
  * wiped once the mail is sent; `status` stays `queued` between retries and becomes `failed` after the last attempt.
+ * A pass claims a row (`sending`, claim time in `nextAttemptAt`) before it sends, so a row suppressed meanwhile is skipped.
  */
 export const mailOutbox = sqliteTable(
   "mail_outbox",

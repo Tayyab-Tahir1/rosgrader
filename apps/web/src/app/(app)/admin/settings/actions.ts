@@ -9,6 +9,7 @@ import { getDb } from "@/lib/db/db";
 import { setAiDefaults } from "@/lib/ai/vault";
 import { sweepSheetRows } from "../../_lib/background";
 import { goLive, goSafe } from "@/lib/safety/mode";
+import { setReviewer } from "@/lib/review/reviewer";
 
 export async function goLiveAction(_prev: GoLiveState, formData: FormData): Promise<GoLiveState> {
   const admin = await requireAdmin();
@@ -45,4 +46,20 @@ export async function setAiDefaultsAction(formData: FormData): Promise<void> {
   }
   revalidatePath("/admin/settings");
   redirect("/admin/settings?ai=saved");
+}
+
+/** Pick the reviewing admin of a course (first admin only; empty = the first admin reviews). */
+export async function setReviewerAction(formData: FormData): Promise<void> {
+  const admin = await requireAdmin();
+  const courseId = Number(formData.get("courseId"));
+  const raw = String(formData.get("reviewer") ?? "");
+  try {
+    if (!Number.isSafeInteger(courseId) || courseId <= 0) throw new DomainError("course_not_found", "Course not found");
+    setReviewer(getDb(), actorOf(admin), courseId, raw === "" ? null : Number(raw));
+  } catch (error) {
+    if (!(error instanceof DomainError) && !(error instanceof AccessDeniedError)) throw error;
+    redirect(`/admin/settings?reviewerror=${encodeURIComponent(error.message)}#reviewer`);
+  }
+  revalidatePath("/", "layout");
+  redirect("/admin/settings?reviewer=saved#reviewer");
 }

@@ -4,6 +4,8 @@ import { entryFor, type WsAnalysis, type WsEntry } from "@/components/workspace/
 import { similarityHits, similarityLevel } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
 import { students } from "@/lib/db/schema";
+import type { Actor } from "@/lib/auth/types";
+import { listReview } from "@/lib/review/review";
 import type { AnalysisState } from "@/lib/grades/analysis";
 import type { TreeEntry } from "@/lib/grades/submission-view";
 
@@ -84,4 +86,16 @@ export function flaggedEntries(tree: TreeEntry[], analysis: WsAnalysis): WsEntry
     }
   }
   return entries;
+}
+
+/** The grade after `gradeId` in the review list the reviewer came from (same tab, task and grader filters), else null. */
+export function nextReviewHref(db: Db, actor: Actor, courseId: number, gradeId: number, from: { tab: string; taskId?: number; graderId?: number }): string | null {
+  const bucket = (["to_review", "returned", "approved", "changed"] as const).find((b) => b === from.tab);
+  const rows = listReview(db, actor, courseId, { taskId: from.taskId, graderId: from.graderId }).rows.filter((r) => (bucket ? r.bucket === bucket : r.bucket === "to_review" || r.bucket === "changed"));
+  const at = rows.findIndex((r) => r.gradeId === gradeId);
+  // after the grade that was just acted on, the list moves up: the "next" one is whatever now sits at its place
+  const next = at >= 0 ? rows[at + 1] : rows[0];
+  if (!next) return null;
+  const qs = new URLSearchParams({ review: "1", ...(from.tab ? { tab: from.tab } : {}), ...(from.taskId ? { task: String(from.taskId) } : {}), ...(from.graderId ? { grader: String(from.graderId) } : {}) });
+  return `/review/${next.taskId}/${next.studentId}?${qs}`;
 }

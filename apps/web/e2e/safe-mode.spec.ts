@@ -69,10 +69,18 @@ test("a grade saved in safe mode is a test grade and its sheet row is 'Not sent 
   const info = page.getByTestId("submitted-info");
   await expect(info).toContainText("Submitted by Grader Alpha");
   await expect(info.getByTestId("test-grade-chip")).toHaveText("Test grade");
-  await expect(info.getByTestId("sheet-skipped")).toHaveText("Not sent — safe mode");
-
-  const stored = e2eDb().select().from(grades).where(and(eq(grades.taskId, demo.tasks.t2.id), eq(grades.studentId, student.id))).get()!;
-  expect(stored).toMatchObject({ isTest: true, sheetStatus: "skipped_safe_mode" });
+  // the responses-sheet row waits for the reviewing admin; only the approval sends it (and safe mode then holds it back)
+  await expect(info.getByTestId("sheet-after-approval")).toBeVisible();
+  let stored = e2eDb().select().from(grades).where(and(eq(grades.taskId, demo.tasks.t2.id), eq(grades.studentId, student.id))).get()!;
+  expect(stored).toMatchObject({ isTest: true, sheetStatus: "pending" });
+  const reviewer = await signIn(page.context().browser()!, "admin.bootstrap@example.test");
+  await reviewer.goto(`/review/${demo.tasks.t2.id}/${student.id}?review=1`);
+  await reviewer.getByTestId("approve-button").click();
+  await expect.poll(() => e2eDb().select().from(grades).where(eq(grades.id, stored.id)).get()?.sheetStatus).toBe("skipped_safe_mode");
+  stored = e2eDb().select().from(grades).where(eq(grades.id, stored.id)).get()!;
+  expect(stored).toMatchObject({ isTest: true, reviewStatus: "approved" });
+  await page.reload();
+  await expect(page.getByTestId("submitted-info").getByTestId("sheet-skipped")).toHaveText("Not sent — safe mode");
 
   // the queue and the admin's grades page mark it too
   await page.goto(`/queue/${demo.tasks.t2.id}`);

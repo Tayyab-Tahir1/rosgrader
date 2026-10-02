@@ -8,6 +8,7 @@ import { addAdjustment, setOverride } from "@/lib/grades/adjustments";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { buildPublishPreview } from "@/lib/publish/preview";
 import type { AssignmentInfo } from "@/lib/publish/types";
+import { markApproved } from "@/lib/review/testing";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { countTestAdjustments, goLive } from "./mode";
 
@@ -39,7 +40,12 @@ beforeEach(() => {
   });
 });
 
-const preview = () => buildPublishPreview(db, admin, taskId, POINTS).rows;
+/** What the reviewer's approval leaves behind: publishing needs approved current grades. */
+const approveCurrent = () => db.select().from(grades).where(and(eq(grades.isCurrent, true), eq(grades.isTest, false))).all().forEach((g) => markApproved(db, g.id, admin.id));
+const preview = () => {
+  approveCurrent();
+  return buildPublishPreview(db, admin, taskId, POINTS).rows;
+};
 const live = (discard: boolean) => goLive(db, admin, { confirm: "LIVE", discardTestGrades: discard }, ENV, T0);
 
 describe("fix 1: overrides and adjustments entered in safe mode never leak into live", () => {
@@ -99,9 +105,9 @@ describe("fix 5: discarding a test grade restores the real grade it superseded",
     // a test resubmission replaces it, and a second one replaces that
     db.update(grades).set({ isCurrent: false }).where(eq(grades.id, real.id)).run();
     const t1 = makeGrade(db, taskId, studentIds[0], graderId, 4);
-    db.update(grades).set({ isTest: true, isCurrent: false }).where(eq(grades.id, t1.id)).run();
+    db.update(grades).set({ isTest: true, isCurrent: false, supersededGradeId: real.id }).where(eq(grades.id, t1.id)).run();
     const t2 = makeGrade(db, taskId, studentIds[0], graderId, 5);
-    db.update(grades).set({ isTest: true }).where(eq(grades.id, t2.id)).run();
+    db.update(grades).set({ isTest: true, supersededGradeId: t1.id }).where(eq(grades.id, t2.id)).run();
 
     const r = live(true);
     expect(r).toMatchObject({ discarded: 1, restored: 1 });
@@ -126,3 +132,70 @@ describe("fix 5: discarding a test grade restores the real grade it superseded",
     expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[2]), eq(grades.isCurrent, true))).all()).toHaveLength(0);
   });
 });
+
+describe("S9 N1: Go live restores exactly the grade the test grade superseded", () => {
+  it("not a re-score history copy that happens to have a newer id", () => {
+    // real grade R was re-scored in place; the re-score inserted its old version as a non-current copy H (newer id)
+    const r = makeGrade(db, taskId, studentIds[0], graderId, 7);
+    const h = db.insert(grades).values({ ...r, id: undefined, isCurrent: false, points: 5 }).returning().get();
+    expect(h.id).toBeGreaterThan(r.id);
+    // back to safe, then a test resubmission replaces R
+    db.update(grades).set({ isCurrent: false }).where(eq(grades.id, r.id)).run();
+    const t = makeGrade(db, taskId, studentIds[0], graderId, 4);
+    db.update(grades).set({ isTest: true, supersededGradeId: r.id }).where(eq(grades.id, t.id)).run();
+
+    expect(live(true)).toMatchObject({ discarded: 1, restored: 1 });
+    const current = db.select().from(grades).where(and(eq(grades.studentId, studentIds[0]), eq(grades.isCurrent, true))).all();
+    expect(current.map((g) => g.id)).toEqual([r.id]);
+    expect(db.select().from(grades).where(eq(grades.id, h.id)).get()?.isCurrent).toBe(false);
+    expect(preview().find((x) => x.studentId === studentIds[0])).toMatchObject({ status: "ready", score: 7 });
+  });
+
+  it("follows the chain back through several test grades", () => {
+    const r = makeGrade(db, taskId, studentIds[1], graderId, 6);
+    const h = db.insert(grades).values({ ...r, id: undefined, isCurrent: false }).returning().get();
+    db.update(grades).set({ isCurrent: false }).where(eq(grades.id, r.id)).run();
+    const t1 = makeGrade(db, taskId, studentIds[1], graderId, 3);
+    db.update(grades).set({ isTest: true, isCurrent: false, supersededGradeId: r.id }).where(eq(grades.id, t1.id)).run();
+    const t2 = makeGrade(db, taskId, studentIds[1], graderId, 2);
+    db.update(grades).set({ isTest: true, supersededGradeId: t1.id }).where(eq(grades.id, t2.id)).run();
+    live(true);
+    expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[1]), eq(grades.isCurrent, true))).all().map((g) => g.id)).toEqual([r.id]);
+    expect(h.id).not.toBe(r.id);
+  });
+
+  it("a chain that ends in a test grade with no predecessor leaves the student ungraded", () => {
+    const t1 = makeGrade(db, taskId, studentIds[2], graderId, 3);
+    db.update(grades).set({ isTest: true, isCurrent: false }).where(eq(grades.id, t1.id)).run();
+    const t2 = makeGrade(db, taskId, studentIds[2], graderId, 2);
+    db.update(grades).set({ isTest: true, supersededGradeId: t1.id }).where(eq(grades.id, t2.id)).run();
+    expect(live(true)).toMatchObject({ restored: 0 });
+    expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[2]), eq(grades.isCurrent, true))).all()).toHaveLength(0);
+  });
+});
+
+describe("fix round 1, item 3: test grades saved before supersededGradeId existed", () => {
+  it("fall back to the latest real grade created before them — not a re-score history copy with a newer id", () => {
+    const r = makeGrade(db, taskId, studentIds[0], graderId, 7, { at: new Date("2026-10-01T09:00:00Z") });
+    const h = db.insert(grades).values({ ...r, id: undefined, isCurrent: false, points: 5 }).returning().get(); // same created_at, newer id
+    db.update(grades).set({ isCurrent: false }).where(eq(grades.id, r.id)).run();
+    const t = makeGrade(db, taskId, studentIds[0], graderId, 4, { at: new Date("2026-10-01T09:30:00Z") });
+    db.update(grades).set({ isTest: true }).where(eq(grades.id, t.id)).run(); // supersededGradeId stays NULL: a legacy row
+    expect(h.id).toBeGreaterThan(r.id);
+    expect(live(true)).toMatchObject({ discarded: 1, restored: 1 });
+    expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[0]), eq(grades.isCurrent, true))).all().map((g) => g.id)).toEqual([r.id]);
+  });
+
+  it("a chain of legacy test grades still ends at the real grade; a real grade created after the test grade is never picked", () => {
+    const r = makeGrade(db, taskId, studentIds[1], graderId, 6, { at: new Date("2026-10-01T08:00:00Z") });
+    db.update(grades).set({ isCurrent: false }).where(eq(grades.id, r.id)).run();
+    const t1 = makeGrade(db, taskId, studentIds[1], graderId, 3, { at: new Date("2026-10-01T09:00:00Z") });
+    db.update(grades).set({ isTest: true, isCurrent: false }).where(eq(grades.id, t1.id)).run();
+    const t2 = makeGrade(db, taskId, studentIds[1], graderId, 2, { at: new Date("2026-10-01T10:00:00Z") });
+    db.update(grades).set({ isTest: true }).where(eq(grades.id, t2.id)).run();
+    db.insert(grades).values({ ...r, id: undefined, isCurrent: false, points: 9, createdAt: new Date("2026-10-02T10:00:00Z") }).run(); // a real grade created after the test grades
+    live(true);
+    expect(db.select().from(grades).where(and(eq(grades.studentId, studentIds[1]), eq(grades.isCurrent, true))).all().map((g) => g.id)).toEqual([r.id]);
+  });
+});
+

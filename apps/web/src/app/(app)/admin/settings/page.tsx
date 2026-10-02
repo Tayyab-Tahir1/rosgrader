@@ -13,7 +13,10 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Input } from "@/components/ui/input";
 import { PRESETS } from "@/lib/ai/providers";
 import { getAiDefaults } from "@/lib/ai/vault";
-import { goLiveAction, goSafeAction, setAiDefaultsAction } from "./actions";
+import { activeAdmins, seniorAdminId } from "@/lib/auth/admin-rules";
+import { effectiveReviewer } from "@/lib/review/reviewer";
+import { courseLabel, listCourses } from "../../_lib/context";
+import { goLiveAction, goSafeAction, setAiDefaultsAction, setReviewerAction } from "./actions";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -31,8 +34,12 @@ function Allowlist({ label, env, values, testId }: { label: string; env: string;
 }
 
 export default async function SettingsPage({ searchParams }: PageProps<"/admin/settings">) {
-  await requireAdmin();
-  const { switched, ai, aierror } = await searchParams;
+  const me = await requireAdmin();
+  const { switched, ai, aierror, reviewer, reviewerror } = await searchParams;
+  const db = getDb();
+  const admins = activeAdmins(db);
+  const firstAdminId = seniorAdminId(db);
+  const courseRows = listCourses().map((c) => ({ course: c, effective: effectiveReviewer(db, c.id) }));
   const defaults = getAiDefaults(getDb());
   const o = safetyOverview(getDb());
   const live = o.mode === "live";
@@ -83,6 +90,46 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
           <Allowlist label="Email recipients" env="ROSGRADER_SAFE_MAIL_TO" values={[...safeMailTo()].map(maskEmail)} testId="allow-mail" />
         </div>
       </Section>
+      <section id="reviewer" data-testid="reviewer-settings">
+        <Section title="Reviewing admin" description="Grades graders submit wait for this admin, who approves, returns or edits them. Only approved grades can be published, and only the reviewing admin can publish. Only the first admin can change it; without a choice the first admin reviews.">
+          <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]">
+            {reviewer === "saved" && <p role="status" className="text-pass">Saved.</p>}
+            {typeof reviewerror === "string" && <p role="alert" className="text-danger">{reviewerror}</p>}
+            {courseRows.length === 0 && <p className="text-ink-2">No course yet.</p>}
+            {courseRows.map(({ course, effective }) => (
+              <form key={course.id} action={setReviewerAction} className="flex flex-wrap items-end gap-3" data-testid="reviewer-course">
+                <input type="hidden" name="courseId" value={course.id} />
+                <div className="grid min-w-56 gap-0.5">
+                  <strong className="font-medium">{courseLabel(course)}{course.status === "archived" ? " (archived)" : ""}</strong>
+                  <span className="text-ink-2" data-testid="reviewer-current">
+                    Reviewer: {effective?.fullName ?? "none"}
+                    {effective && effective.chosenId === null && " (first admin)"}
+                    {effective?.fallback && " — the chosen admin stopped being an admin after being chosen"}
+                  </span>
+                </div>
+                {me.id === firstAdminId && course.status === "active" ? (
+                  <>
+                    <label className="grid gap-1">
+                      Reviewing admin
+                      <NativeSelect name="reviewer" defaultValue={course.reviewerUserId !== null && admins.some((a) => a.id === course.reviewerUserId) ? String(course.reviewerUserId) : ""} className="w-64">
+                        <option value="">First admin (default)</option>
+                        {admins.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.fullName}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </label>
+                    <Button variant="outline">Save</Button>
+                  </>
+                ) : (
+                  <span className="text-xs text-ink-3">{course.status === "archived" ? "Archived courses are read-only." : "Only the first admin can change this."}</span>
+                )}
+              </form>
+            ))}
+          </div>
+        </Section>
+      </section>
       <Section title="AI assistant" description="A default provider and model for the suggestions. Graders add their own free key under Profile; nobody else can see or use it.">
         <form action={setAiDefaultsAction} className="flex flex-wrap items-end gap-3 px-5 pb-5 text-[0.8125rem]" data-testid="ai-defaults">
           <label className="grid gap-1">

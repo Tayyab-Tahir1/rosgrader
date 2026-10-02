@@ -9,11 +9,16 @@ import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { olderSheetNotice } from "@/lib/grades/save";
 import { isAllowlisted } from "@/lib/safety/guard";
 import { getSafetyMode } from "@/lib/safety/mode";
+import { effectiveReviewer } from "@/lib/review/reviewer";
+import { reviewBucket } from "@/lib/review/state";
 import { buildFeedback } from "./feedback";
 import type { AssignmentInfo } from "./types";
 
 export type PublishRowStatus =
   | "ready"
+  | "awaiting_review"
+  | "returned"
+  | "approval_changed"
   | "changed"
   | "published"
   | "no_grade"
@@ -58,6 +63,10 @@ export interface PublishPreview {
   mode: PublishMode;
   readOnly: boolean;
   includeAdjustments: boolean;
+  /** Who reviews this course's grades: only they may Apply or Dry run (everyone else sees the preview read-only). */
+  reviewer: { id: number; name: string } | null;
+  /** The viewer is the reviewer and the course is writable. */
+  canApply: boolean;
   rows: PublishRow[];
 }
 
@@ -79,6 +88,8 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
   const includeAdjustments = opts.includeAdjustments ?? false;
   const mode = publishMode(db, course.moodleCourseId);
   const live = getSafetyMode(db).mode === "live";
+  const reviewer = effectiveReviewer(db, course.id);
+  const readOnly = course.status === "archived" || task.removedAt !== null;
 
   const scores = loadScores(db, [taskId]);
   const current = new Map(
@@ -134,6 +145,12 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
       const notice = olderSheetNotice(db, grade);
       if (notice) return row("needs_rescore", notice.text);
     }
+    // only a grade the reviewing admin approved — and whose final score and comment still match the approval — goes out
+    if (!grade) return row("no_grade", "No approved grade yet");
+    const bucket = reviewBucket(grade, score);
+    if (bucket === "to_review") return row("awaiting_review", "Waiting for the reviewing admin");
+    if (bucket === "returned") return row("returned", "Returned to the grader");
+    if (bucket === "changed") return row("approval_changed", "Changed after approval — the reviewer approves it again");
     // a test grade never goes out for real: live mode excludes it (safe mode only reaches sandbox courses)
     if (live && grade?.isTest) return row("test_grade", "Saved in safe mode — never published");
     if (sent) {
@@ -152,14 +169,16 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
     assignId: task.assignId,
     assignment,
     mode,
-    readOnly: course.status === "archived" || task.removedAt !== null,
+    readOnly,
     includeAdjustments,
+    reviewer: reviewer ? { id: reviewer.id, name: reviewer.fullName } : null,
+    canApply: reviewer?.id === actor.id && !readOnly,
     rows,
   };
 }
 
 export function summarize(rows: readonly PublishRow[]): Record<PublishRowStatus, number> {
-  const out = { ready: 0, changed: 0, published: 0, no_grade: 0, needs_rescore: 0, test_grade: 0, no_moodle_id: 0, out_of_range: 0, not_gradable: 0 } as Record<PublishRowStatus, number>;
+  const out = { ready: 0, awaiting_review: 0, returned: 0, approval_changed: 0, changed: 0, published: 0, no_grade: 0, needs_rescore: 0, test_grade: 0, no_moodle_id: 0, out_of_range: 0, not_gradable: 0 } as Record<PublishRowStatus, number>;
   for (const r of rows) out[r.status] += 1;
   return out;
 }

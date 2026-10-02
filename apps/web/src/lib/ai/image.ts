@@ -44,9 +44,15 @@ function stripJpeg(b: Uint8Array): Uint8Array | null {
       continue;
     }
     if (marker === 0xda) {
-      // start of scan: everything after is entropy-coded image data up to EOI
-      parts.push(b.slice(at));
-      return concat(parts);
+      // start of scan: entropy-coded data follows, where FF is always followed by 00 (stuffing) or D0–D7 (restart),
+      // so the first FFD9 is the end of the image; whatever comes after it (a payload, a thumbnail) is dropped
+      for (let i = at + 2; i + 1 < b.length; i++) {
+        if (b[i] === 0xff && b[i + 1] === 0xd9) {
+          parts.push(b.slice(at, i + 2));
+          return concat(parts);
+        }
+      }
+      return null;
     }
     const len = (b[at + 2] << 8) | b[at + 3];
     const end = at + 2 + len;

@@ -9,8 +9,26 @@ type Action = () => Promise<{ ok?: boolean; error?: string }>;
  * row N · sending… · failed (Retry) · "may already be in the sheet" (Check & reconcile — looks for the row
  * before sending anything). `action` is omitted when the viewer may not act (read-only, someone else's grade).
  */
-export function SheetSyncState({ grade, action, live = false }: { grade: Pick<Grade, "isCurrent" | "isTest" | "sheetStatus" | "sheetRow" | "sheetError" | "updatedAt">; action?: Action; live?: boolean }) {
+export function SheetSyncState({
+  grade,
+  action,
+  live = false,
+  approved = true,
+}: {
+  grade: Pick<Grade, "isCurrent" | "isTest" | "sheetStatus" | "sheetRow" | "sheetError" | "updatedAt">;
+  action?: Action;
+  live?: boolean;
+  /** The reviewing admin approved this grade: only then does its row go to the sheet. */
+  approved?: boolean;
+}) {
   if (grade.sheetStatus === "none") return null;
+  if (grade.sheetStatus === "pending" && !approved) {
+    return (
+      <span data-testid="sheet-after-approval" className="text-ink-3">
+        row goes to the sheet after approval
+      </span>
+    );
+  }
   if (grade.sheetStatus === "skipped_safe_mode") {
     // a real grade held back while the app was in safe mode can go out now that it is live
     const retry = sheetRetryable(grade, new Date(), live);

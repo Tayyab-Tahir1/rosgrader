@@ -14,6 +14,8 @@ export interface PublishState {
     failed: number;
     dryRun: number;
     skipped: number;
+    /** The run stopped early: the reviewing admin changed in the middle of it. */
+    stopped?: string;
     failures: { name: string; error: string }[];
   };
 }
@@ -58,6 +60,11 @@ function Result({ state }: { state: PublishState }) {
           </>
         )}
       </p>
+      {r.stopped && (
+        <p role="alert" data-testid="publish-stopped" className="text-xs text-danger">
+          Stopped early: {r.stopped} The remaining students were not sent.
+        </p>
+      )}
       {r.failures.length > 0 && (
         <ul className="text-xs text-danger">
           {r.failures.map((f) => (

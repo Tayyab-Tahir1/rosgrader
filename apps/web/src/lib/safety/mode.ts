@@ -1,4 +1,4 @@
-import { and, count, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNull, lt } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
@@ -86,6 +86,41 @@ function writeMode(tx: Pick<Db, "insert">, actor: Actor, mode: SafetyModeName, n
     .run();
 }
 
+/**
+ * The real (non-test, not discarded) grade a test grade ultimately replaced; null when it replaced none. Follows
+ * `supersededGradeId` back through test grades. Where the chain has no link (a test grade saved before the column
+ * existed — migration 0016 backfills these with the same rule), the real grade is the latest one created before that test
+ * grade, lowest id on ties, so a re-score's history copy (same `createdAt`, newer id) never wins over the grade it copies.
+ */
+function supersededRealGrade(tx: Pick<Db, "select">, testGradeId: number): number | null {
+  const seen = new Set<number>();
+  let at: number | null = testGradeId;
+  while (at !== null && !seen.has(at)) {
+    seen.add(at);
+    const row: { superseded: number | null; taskId: number; studentId: number; createdAt: Date } | undefined = tx
+      .select({ superseded: grades.supersededGradeId, taskId: grades.taskId, studentId: grades.studentId, createdAt: grades.createdAt })
+      .from(grades)
+      .where(eq(grades.id, at))
+      .get();
+    if (!row) return null;
+    const next: number | null =
+      row.superseded ??
+      tx
+        .select({ id: grades.id })
+        .from(grades)
+        .where(and(eq(grades.taskId, row.taskId), eq(grades.studentId, row.studentId), eq(grades.isTest, false), isNull(grades.discardedAt), lt(grades.createdAt, row.createdAt)))
+        .orderBy(desc(grades.createdAt), asc(grades.id))
+        .get()?.id ??
+      null;
+    if (next === null) return null;
+    const prev = tx.select({ id: grades.id, isTest: grades.isTest, discardedAt: grades.discardedAt }).from(grades).where(eq(grades.id, next)).get();
+    if (!prev || prev.discardedAt) return null;
+    if (!prev.isTest) return prev.id;
+    at = prev.id;
+  }
+  return null;
+}
+
 export interface GoLiveInput {
   /** Must be exactly "LIVE". */
   confirm: string;
@@ -132,20 +167,16 @@ export function goLive(db: Db, actor: Actor, input: GoLiveInput, env: Env = proc
           .all();
         discarded = gone.length;
         if (discarded > 0) audit(tx, { actorId: actor.id, action: "safety.discard_test_grades", meta: { count: discarded } }, now);
-        // a test resubmission may have replaced a real grade: bring the latest real one back as current
+        // a test resubmission may have replaced a real grade: bring back exactly that grade (not "the latest real
+        // one", which can be a re-score's history copy) by following `supersededGradeId` back through test grades
         for (const k of new Map(gone.map((g) => [`${g.taskId}:${g.studentId}`, g])).values()) {
           const stillCurrent = tx.select({ id: grades.id }).from(grades).where(and(eq(grades.taskId, k.taskId), eq(grades.studentId, k.studentId), eq(grades.isCurrent, true))).get();
           if (stillCurrent) continue;
-          const real = tx
-            .select({ id: grades.id })
-            .from(grades)
-            .where(and(eq(grades.taskId, k.taskId), eq(grades.studentId, k.studentId), eq(grades.isTest, false), isNull(grades.discardedAt)))
-            .orderBy(desc(grades.id))
-            .get();
+          const real = supersededRealGrade(tx, k.id);
           if (!real) continue;
-          tx.update(grades).set({ isCurrent: true }).where(eq(grades.id, real.id)).run();
+          tx.update(grades).set({ isCurrent: true }).where(eq(grades.id, real)).run();
           restored += 1;
-          audit(tx, { actorId: actor.id, action: "safety.restore_grade", target: `task:${k.taskId}/student:${k.studentId}`, meta: { gradeId: real.id } }, now);
+          audit(tx, { actorId: actor.id, action: "safety.restore_grade", target: `task:${k.taskId}/student:${k.studentId}`, meta: { gradeId: real } }, now);
         }
         // test adjustments and overrides are soft-deleted too (history kept)
         const adj = tx

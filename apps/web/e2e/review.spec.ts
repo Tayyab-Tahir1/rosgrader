@@ -79,11 +79,13 @@ test("a grader grades a student end-to-end: analysis on open, pre-filled sheet, 
   const points = ((await summary.getByTestId("summary-points").textContent()) ?? "").trim().split(/\s+/)[0];
   await summary.getByTestId("confirm-submit").click();
   await expect(sheet).toHaveAttribute("data-mode", "view", { timeout: 15_000 });
-  await expect(page.getByTestId("submitted-info")).toContainText(/Submitted by Grader Alpha · .+ · sheet row \d+/);
+  // the responses-sheet row waits for the reviewing admin's approval (S9)
+  await expect(page.getByTestId("submitted-info")).toContainText(/Submitted by Grader Alpha · .+/);
+  await expect(page.getByTestId("submitted-info").getByTestId("sheet-after-approval")).toBeVisible();
 
   await page.goto(`/queue/${demo.tasks.t2.id}`);
   const row = page.locator(`[data-testid=queue-row][data-student="${student.fullName}"]`);
-  await expect(row).toContainText("Graded");
+  await expect(row.getByTestId("review-chip")).toHaveText("Submitted");
   await expect(row).toContainText(/auto/);
   await expect(row.getByTestId("queue-points")).toHaveText(points);
   expect(errors).toEqual([]);
@@ -96,7 +98,7 @@ test("the admin sees the submitted grade on the task's grades page and can adjus
   const row = admin.locator(`[data-testid=score-row][data-student="${student.fullName}"]`);
   const before = Number(await row.getByTestId("final-score").textContent());
   expect(before).toBeGreaterThan(0);
-  await expect(row.getByTestId("sheet-state")).toHaveText(/^sheet row \d+$/);
+  await expect(row.getByTestId("sheet-state")).toHaveText("row goes to the sheet after approval");
   await row.getByRole("button", { name: `Adjust points for ${student.fullName}` }).click();
   const dialog = admin.getByTestId("adjust-dialog");
   await dialog.getByLabel(/Points/).fill("-1");

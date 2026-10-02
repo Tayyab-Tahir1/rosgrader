@@ -6,6 +6,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { isNull, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { tasks } from "./schema";
+import { settleLegacyApprovals } from "@/lib/review/legacy";
 
 export type Db = BetterSQLite3Database<typeof schema>;
 
@@ -38,6 +39,7 @@ export function openDb(file: string): Db {
   const db = drizzle(sqlite, { schema });
   migrate(db, { migrationsFolder: MIGRATIONS_DIR });
   assertNoLegacyTasks(db);
+  settleLegacyApprovals(db);
   return db;
 }
 

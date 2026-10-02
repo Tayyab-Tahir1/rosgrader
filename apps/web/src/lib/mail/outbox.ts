@@ -15,6 +15,8 @@ export const DEFAULT_DAILY_CAP = 100;
 const BACKOFF_BASE_MS = 60_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BATCH = 20;
+/** A row still "sending" after this long was claimed by a pass that died: it goes back in the queue. */
+const CLAIM_TTL_MS = 10 * 60_000;
 const EMAIL_RE = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 
 export function dailyCap(env: Env = process.env): number {
@@ -143,6 +145,10 @@ export async function processOutbox(db: Db, now: Date = new Date(), transportOve
     }
     transport = choice.transport;
   }
+  db.update(mailOutbox)
+    .set({ status: "queued", nextAttemptAt: null })
+    .where(and(eq(mailOutbox.status, "sending"), lte(mailOutbox.nextAttemptAt, new Date(now.getTime() - CLAIM_TTL_MS))))
+    .run();
   const due = db
     .select()
     .from(mailOutbox)
@@ -152,6 +158,15 @@ export async function processOutbox(db: Db, now: Date = new Date(), transportOve
     .all();
   let budget = dailyCap(env) - sentInLast24h(db, now);
   for (const row of due) {
+    // Claim the row first: if Go live suppressed it (or another pass took it) since the batch was read, this affects
+    // no row and nothing is sent.
+    const claimed = db
+      .update(mailOutbox)
+      .set({ status: "sending", nextAttemptAt: now })
+      .where(and(eq(mailOutbox.id, row.id), eq(mailOutbox.status, "queued")))
+      .returning({ id: mailOutbox.id })
+      .all();
+    if (claimed.length === 0) continue;
     // re-read per row: a switch to safe mode while the pass is running stops the very next send
     const safe = getSafetyMode(db, env).mode === "safe";
     // Safe mode: only allowlisted addresses are delivered; everything else is kept as "suppressed" (never sent later).
@@ -171,6 +186,7 @@ export async function processOutbox(db: Db, now: Date = new Date(), transportOve
       continue;
     }
     if (budget <= 0) {
+      db.update(mailOutbox).set({ status: "queued", nextAttemptAt: row.nextAttemptAt }).where(eq(mailOutbox.id, row.id)).run();
       result.skippedByCap += 1;
       continue;
     }
@@ -284,6 +300,7 @@ export function retryMail(db: Db, actor: Actor, id: number, now: Date = new Date
       const row = tx.select().from(mailOutbox).where(eq(mailOutbox.id, id)).get();
       if (!row) throw new DomainError("not_found", "That mail is no longer in the outbox.");
       if (row.status === "sent") throw new DomainError("already_sent", "That mail was already sent.");
+      if (row.status === "sending") throw new DomainError("in_flight", "That mail is being sent right now.");
       if (row.status === "suppressed") throw new DomainError("suppressed", "That mail was suppressed by safe mode and is never sent later.");
       tx.update(mailOutbox).set({ status: "queued", attempts: 0, nextAttemptAt: null }).where(eq(mailOutbox.id, id)).run();
       audit(tx, { actorId: actor.id, action: "mail.retry", target: `mail:${id}`, meta: { template: row.template } }, now);
