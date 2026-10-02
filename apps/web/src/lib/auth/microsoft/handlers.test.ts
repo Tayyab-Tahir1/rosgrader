@@ -5,7 +5,7 @@ import { BOOTSTRAP_EMAIL, insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { createInvite } from "../invites";
 import type { MicrosoftConfig } from "./config";
 import { FakeOidcProvider, fakeOid } from "./fake-provider";
-import { callbackParams, continuePage, finishMicrosoftSignIn, microsoftCallbackLimiter, startMicrosoftSignIn } from "./handlers";
+import { callbackParams, continuePage, finishMicrosoftSignIn, isNavigation, microsoftCallbackLimiter, notNavigation, startMicrosoftSignIn } from "./handlers";
 import { openFlow } from "./flow-cookie";
 import { resetDiscovery } from "./oidc";
 
@@ -142,5 +142,14 @@ describe("continuePage (the POST answer: CSP form-action 'self' would block a re
     expect(html).toContain(`<meta http-equiv="refresh" content="0; url='https://login.example.test/t/oauth2/v2.0/authorize?a=1&amp;b=&quot;2&quot;&lt;x&gt;'">`);
     expect(html).toContain(`<a href="https://login.example.test/t/oauth2/v2.0/authorize?a=1&amp;b=&quot;2&quot;&lt;x&gt;">`);
     expect(html).not.toMatch(/<script/i);
+  });
+});
+
+describe("isNavigation (rate-limit tokens only for top-level navigations)", () => {
+  it("counts a navigation or a request without fetch metadata, never a cross-site image, script or fetch", () => {
+    expect(isNavigation(new Headers({ "sec-fetch-mode": "navigate" }))).toBe(true);
+    expect(isNavigation(new Headers())).toBe(true);
+    for (const mode of ["no-cors", "cors", "same-origin", "websocket"]) expect(isNavigation(new Headers({ "sec-fetch-mode": mode }))).toBe(false);
+    expect(notNavigation().status).toBe(400);
   });
 });

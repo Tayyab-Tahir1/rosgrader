@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { baseUrl } from "@/lib/auth/invites";
 import { microsoftConfig } from "@/lib/auth/microsoft/config";
 import { flowCookieName, flowCookieOptions } from "@/lib/auth/microsoft/flow-cookie";
-import { continuePage, microsoftStartLimiter, startMicrosoftSignIn } from "@/lib/auth/microsoft/handlers";
+import { continuePage, isNavigation, microsoftStartLimiter, notNavigation, startMicrosoftSignIn } from "@/lib/auth/microsoft/handlers";
 import { isSameOriginForm } from "@/lib/auth/origin";
 import { clientKey } from "@/lib/auth/uniid/client-limit";
 
@@ -48,6 +48,7 @@ export async function POST(request: Request) {
 }
 
 export async function GET(request: Request) {
+  if (!isNavigation(request.headers)) return notNavigation();
   const query = new URL(request.url).searchParams;
   return start(request, { invite: query.get("invite"), next: query.get("next") }, "link");
 }

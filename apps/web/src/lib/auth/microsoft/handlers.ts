@@ -79,6 +79,20 @@ export async function finishMicrosoftSignIn(db: Db, cfg: MicrosoftConfig, query:
   return { kind: "session", userId: admitted.userId, redirect: safeNext(flow.next) ?? homeFor(user ?? { role: "grader" }) };
 }
 
+/**
+ * Only a top-level navigation (`Sec-Fetch-Mode: navigate`, or a client that sends no fetch metadata) may take a
+ * rate-limit token on the GET endpoints: cross-site images, scripts or fetches are answered 400 without counting, so
+ * another site cannot drain someone's sign-in budget.
+ */
+export function isNavigation(headers: Headers): boolean {
+  const mode = headers.get("sec-fetch-mode");
+  return mode === null || mode === "navigate";
+}
+
+export function notNavigation(): Response {
+  return new Response(null, { status: 400, headers: { "cache-control": "no-store" } });
+}
+
 const globalForLimiter = globalThis as unknown as { rosgraderMsStart?: ClientLimiter; rosgraderMsCallback?: ClientLimiter };
 
 /** Starting Microsoft sign-ins: 20 per client per 15 min. */

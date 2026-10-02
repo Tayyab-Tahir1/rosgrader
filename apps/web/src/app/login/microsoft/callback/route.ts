@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { microsoftConfig } from "@/lib/auth/microsoft/config";
 import { flowCookieDeletion, flowCookieName } from "@/lib/auth/microsoft/flow-cookie";
-import { finishMicrosoftSignIn, microsoftCallbackLimiter } from "@/lib/auth/microsoft/handlers";
+import { finishMicrosoftSignIn, isNavigation, microsoftCallbackLimiter, notNavigation } from "@/lib/auth/microsoft/handlers";
 import { startSession } from "@/lib/auth/server";
 import { clientKey } from "@/lib/auth/uniid/client-limit";
 import { getDb } from "@/lib/db/db";
@@ -11,10 +11,11 @@ function to(location: string): Response {
 }
 
 /**
- * Microsoft sends the browser back here (public, GET only, rate-limited). The flow cookie is used once and cleared,
+ * Microsoft sends the browser back here (public, GET only, top-level navigations only, rate-limited). The flow cookie is used once and cleared,
  * whatever the outcome; on success the normal session cookie is set and the browser goes on to `next`.
  */
 export async function GET(request: Request) {
+  if (!isNavigation(request.headers)) return notNavigation();
   const cfg = microsoftConfig();
   if (!cfg) return to("/login?ms_error=unavailable");
   if (microsoftCallbackLimiter().take(clientKey(request.headers)) > 0) return to("/login?ms_error=rate_limited");

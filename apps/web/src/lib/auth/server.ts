@@ -5,7 +5,7 @@ import { cache } from "react";
 import { getDb } from "@/lib/db/db";
 import type { AuthMethod, User } from "@/lib/db/schema";
 import { homeFor } from "./home";
-import { secureCookies, sessionCookieName, sessionCookieOptions } from "./cookie";
+import { secureCookies, sessionCookieDeletion, sessionCookieName, sessionCookieOptions } from "./cookie";
 import { createSession, destroySession, lookupSession } from "./session";
 import type { Actor } from "./types";
 
@@ -48,6 +48,6 @@ export async function endSession(): Promise<void> {
   const store = await cookies();
   const token = store.get(sessionCookieName())?.value;
   if (token) destroySession(getDb(), token);
-  store.delete(sessionCookieName());
+  store.delete(sessionCookieDeletion());
 }
 

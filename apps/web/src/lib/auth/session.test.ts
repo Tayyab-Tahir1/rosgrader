@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { ResponseCookies } from "next/dist/compiled/@edge-runtime/cookies";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
@@ -14,6 +15,7 @@ import {
   lookupSession,
   sessionCookieOptions,
 } from "./session";
+import { sessionCookieDeletion } from "./cookie";
 
 describe("sessions", () => {
   let db: Db;
@@ -111,5 +113,16 @@ describe("session cookie name", () => {
     expect(sessionCookieName()).toBe("__Host-rg_session");
     vi.stubEnv("NODE_ENV", "development");
     expect(sessionCookieName()).toBe(SESSION_COOKIE);
+  });
+
+  it("logout's deletion repeats the attributes, so the __Host- cookie is really cleared (Secure in production)", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const headers = new Headers();
+    new ResponseCookies(headers).delete(sessionCookieDeletion());
+    const header = headers.get("set-cookie") ?? "";
+    expect(header).toMatch(/^__Host-rg_session=;/);
+    expect(header).toMatch(/; Secure/);
+    expect(header).toMatch(/; Path=\//);
+    expect(header).toMatch(/Expires=Thu, 01 Jan 1970/);
   });
 });

@@ -16,3 +16,11 @@ export function sessionCookieName(): string {
 export function sessionCookieOptions(expires: Date, secure: boolean) {
   return { httpOnly: true, secure, sameSite: "lax" as const, path: "/", expires };
 }
+
+/**
+ * For `cookies().delete(…)`: the expiring Set-Cookie must repeat the attributes, or browsers ignore it for the
+ * `__Host-` name (which requires Secure and Path=/).
+ */
+export function sessionCookieDeletion() {
+  return { name: sessionCookieName(), path: "/", secure: secureCookies(), httpOnly: true, sameSite: "lax" as const };
+}
