@@ -20,7 +20,7 @@ Relay (`~/.config/rosgrader/relay.env`, mode 0600; template `services/relay/.env
 | `RELAY_SHARED_SECRET` | — (required, ≥ 32 chars) | Must equal the web app's `RELAY_SHARED_SECRET`. Every call except `/healthz` needs it in `x-relay-secret`. |
 | `RELAY_PORT` | `7790` | Loopback port. The relay **always** binds `127.0.0.1`. |
 | `RELAY_MOODLE_URL` | `https://moodle.taltech.ee` | Moodle `wwwroot`, no trailing slash (the token's md5 is checked against it). |
-| `RELAY_IDP_ORIGINS` | `https://login.microsoftonline.com` | Comma-separated origins where the email/password may be typed. Anything else → `interaction_required / untrusted_origin`. |
+| `RELAY_IDP_ORIGINS` | `https://login.microsoftonline.com,https://login.microsoft.com` | Comma-separated origins where the email/password may be typed. Anything else → `interaction_required / untrusted_origin`. |
 | `RELAY_BROWSER_CHANNEL` | `chrome` | Playwright channel. `chrome` = system Google Chrome (production). Empty = Playwright's Chromium (tests). |
 | `RELAY_HEADLESS` | `1` | `0` opens a visible window (local debugging only). |
 | `RELAY_ATTEMPT_TIMEOUT_MS` | `180000` | Hard limit per attempt (browser closed afterwards). |

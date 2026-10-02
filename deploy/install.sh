@@ -88,6 +88,8 @@ ensure_env() {
   ensure_key ROSGRADER_LOGIN_MODE relay
   ensure_key ROSGRADER_RELAY_URL http://127.0.0.1:7790
   ensure_key MOODLE_URL https://moodle.taltech.ee
+  # Where the relay may type credentials and follow navigations (Microsoft hops through login.microsoft.com).
+  ensure_key RELAY_IDP_ORIGINS https://login.microsoftonline.com,https://login.microsoft.com
   ensure_key CHECKER_URL http://127.0.0.1:7791
   ensure_key CHECKER_PORT 7791
   # RLIMIT_NPROC counts every task of this uid (a desktop session included); the sandbox scope's TasksMax is the cap.

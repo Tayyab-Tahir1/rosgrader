@@ -2,6 +2,9 @@ import { type DriverTiming, PRODUCTION_TIMING } from "./driver";
 import { type AttemptLimits, DEFAULT_LIMITS } from "./attempts";
 import { normalizeWwwroot } from "./token";
 
+/** Microsoft sign-in hops through both hosts (login.microsoft.com is seen right after the password). Same list as deploy/install.sh. */
+const DEFAULT_IDP_ORIGINS = "https://login.microsoftonline.com,https://login.microsoft.com";
+
 export interface RelayConfig {
   host: "127.0.0.1";
   port: number;
@@ -52,7 +55,7 @@ export function loadConfig(env: Env = process.env): RelayConfig {
     port: int(env, "RELAY_PORT", 7790),
     secret,
     wwwroot,
-    idpOrigins: origins(env.RELAY_IDP_ORIGINS || "https://login.microsoftonline.com"),
+    idpOrigins: origins(env.RELAY_IDP_ORIGINS || DEFAULT_IDP_ORIGINS),
     channel: env.RELAY_BROWSER_CHANNEL ?? "chrome",
     headless: env.RELAY_HEADLESS !== "0",
     limits: {

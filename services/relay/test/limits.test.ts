@@ -90,7 +90,8 @@ describe("config", () => {
   it("defaults to system Chrome, TalTech Moodle, Microsoft IdP and loopback", () => {
     const c = loadConfig(base);
     expect(c).toMatchObject({ host: "127.0.0.1", port: 7790, channel: "chrome", headless: true, wwwroot: "https://moodle.taltech.ee" });
-    expect(c.idpOrigins).toEqual(["https://login.microsoftonline.com"]);
+    // Microsoft hops through login.microsoft.com after the password (seen on the live tenant).
+    expect(c.idpOrigins).toEqual(["https://login.microsoftonline.com", "https://login.microsoft.com"]);
     expect(c.limits).toMatchObject({ attemptTimeoutMs: 180_000, maxConcurrent: 2, perEmail: 5, emailWindowMs: 300_000 });
     expect(c.timing.waitMs).toBe(60_000);
   });
