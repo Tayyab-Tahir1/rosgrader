@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import { audit } from "@/lib/audit";
@@ -182,13 +182,36 @@ function matchGrader(ctx: Context, excelName: string): GraderMatch {
  * Dry run: what importing this workbook into a course would change. Read-only; admin only.
  * Grader first names are matched to users; ambiguous or unknown names are reported and never guessed.
  */
-export function planImport(db: Db, actor: Actor, courseId: number, wb: GradingWorkbook): ImportPlan {
+export function planImport(db: Db, actor: Actor, courseId: number, wb: GradingWorkbook, opts: Pick<ApplyOptions, "overwriteAllocations"> = {}): ImportPlan {
   assertAdmin(db, actor);
-  return computePlan(db, courseId, wb);
+  return computePlan(db, courseId, wb, opts);
 }
 
-function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportPlan {
+/** The workbook's grader ends up holding this cell: a new allocation, an unchanged one, or a replaced one (opt-in). */
+function holdsCell(a: { action: "add" | "change" | "unchanged" }, opts: Pick<ApplyOptions, "overwriteAllocations">): boolean {
+  return a.action !== "change" || opts.overwriteAllocations === true;
+}
+
+/** Who holds each of the workbook's codes now, across every course (apply's reclaim looks at all students too). */
+function codeHolders(db: Reader, wb: GradingWorkbook): Map<string, Holder> {
+  const codes = [...new Set(wb.tasks.flatMap((t) => t.rows.map((r) => codeOfPackage(r.packageNumber))).filter((c): c is string => c !== null))];
+  const out = new Map<string, Holder>();
+  for (let i = 0; i < codes.length; i += 500) {
+    const rows = db
+      .select({ id: students.id, fullName: students.fullName, code: students.code, codeSource: students.codeSource })
+      .from(students)
+      .where(inArray(students.code, codes.slice(i, i + 500)))
+      .all();
+    for (const h of rows) out.set(h.code!, { id: h.id, fullName: h.fullName, codeSource: h.codeSource });
+  }
+  return out;
+}
+
+type Holder = { id: number; fullName: string; codeSource: Student["codeSource"] };
+
+function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pick<ApplyOptions, "overwriteAllocations"> = {}): ImportPlan {
   const ctx = buildContext(db, courseId);
+  const holders = codeHolders(db, wb);
   const courseTasks = new Map(
     db.select().from(tasks).where(eq(tasks.courseId, courseId)).all().map((t) => [t.slug, t]),
   );
@@ -245,13 +268,23 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
       if (code && !codeSeen.has(student.id)) {
         codeSeen.add(student.id);
         const cur = db.select().from(students).where(eq(students.id, student.id)).get()!;
-        // same rule as applyStudentCode: an Excel code takes over one a classmate holds only through a package name
-        const blocked = (c: string) => ctx.byCode.get(c)?.some((s) => s.id !== student.id && s.codeSource !== "package") ?? false;
+        // same rule as applyStudentCode: an Excel code takes over one another student (any course) holds only through a
+        // package name; the holders map follows the plan, so a code planned for one row is blocked for the next
+        const other = (c: string) => {
+          const h = holders.get(c);
+          return h && h.id !== student.id ? h : undefined;
+        };
+        const blocked = (c: string) => {
+          const h = other(c);
+          return h !== undefined && h.codeSource !== "package";
+        };
         const next = previewStudentCode(cur, { excel: code }, blocked);
         if (next.changed) {
-          const squatter = next.code && next.code !== cur.code ? ctx.byCode.get(next.code)?.find((s) => s.id !== student.id && s.codeSource === "package") : undefined;
+          const squatter = next.code && next.code !== cur.code ? other(next.code) : undefined;
           if (squatter && next.code) plan.codeReclaims.push({ code: next.code, holder: squatter.fullName, to: student.fullName });
           plan.codeChanges.push({ student: ref, from: cur.code, to: next.code, source: next.source, conflict: next.conflict, incoming: code });
+          if (cur.code && holders.get(cur.code)?.id === student.id) holders.delete(cur.code);
+          if (next.code) holders.set(next.code, { id: student.id, fullName: student.fullName, codeSource: next.source });
         }
       }
 
@@ -289,7 +322,7 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
     if (g.status === "unmatched") plan.warnings.push(`Grader "${g.excelName}" matches no active user; allocations for them were not imported`);
   }
   plan.pendingGraders = summarisePending(plan.pendingAllocationChanges, ctx.pending);
-  const retiring = plan.allocationChanges.filter((a) => a.retiresPendingRow !== null && a.action !== "change");
+  const retiring = plan.allocationChanges.filter((a) => a.retiresPendingRow !== null && holdsCell(a, opts));
   plan.pendingRetired = retiring.length;
   const byPair = new Map<string, { excelName: string; userName: string; rows: number }>();
   for (const a of retiring) {
@@ -364,7 +397,7 @@ export function applyImport(
   const now = opts.now ?? new Date();
   return db.transaction((tx) => {
     assertCourseWritable(tx, courseId);
-    const plan = computePlan(tx, courseId, wb);
+    const plan = computePlan(tx, courseId, wb, opts);
     const fresh = plan.pendingGraders.filter((p) => p.isNew).length;
     if (fresh > MAX_NEW_PENDING_GRADERS) {
       throw new DomainError("too_many_pending", `Too many grader names without an account (${fresh}); check the workbook's Grader column.`);
@@ -376,7 +409,7 @@ export function applyImport(
     }
 
     for (const a of plan.allocationChanges) {
-      const holds = a.action !== "change" || opts.overwriteAllocations;
+      const holds = holdsCell(a, opts);
       // the workbook now names a real user for this cell, and they hold it: the old pending row is not history any more
       if (holds && a.retiresPendingRow !== null) {
         tx.delete(pendingAllocations).where(eq(pendingAllocations.id, a.retiresPendingRow.id)).run();

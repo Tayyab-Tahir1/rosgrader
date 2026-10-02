@@ -148,6 +148,7 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     applyImport(db, admin, courseId, wb);
     expect(db.select().from(students).where(eq(students.moodleUserId, 1005)).get()).toMatchObject({ code: "900005", codeSource: "excel" });
     expect(db.select().from(students).where(eq(students.moodleUserId, 1006)).get()).toMatchObject({ code: null });
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).get()).toMatchObject({ actorId: admin.id, meta: { code: "900005" } });
   });
 
   it("the dry-run payload names every destructive change: pending rows a user replaces, codes a reclaim takes away", async () => {
@@ -192,6 +193,31 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     insertUser(db, "grader", { fullName: "Juhan Newuser" });
     applyImport(db, admin, courseId, wb);
     expect(db.select().from(auditLog).where(eq(auditLog.action, "excel.import")).all().at(-1)!.meta).toMatchObject({ retired: 1 });
+  });
+
+  it("with Replace checked, the dry run counts the same retired rows as the apply", async () => {
+    const wb = await workbook();
+    applyImport(db, admin, courseId, wb);
+    insertUser(db, "grader", { fullName: "Dimitris Newuser" });
+    db.insert(allocations).values({ taskId: taskId("task-1"), studentId: sid(1001), graderId: laura, assignedAt: new Date() }).run();
+    expect(planImport(db, admin, courseId, wb).pendingRetired).toBe(3);
+    const dry = planImport(db, admin, courseId, wb, { overwriteAllocations: true });
+    expect(dry.pendingRetired).toBe(4);
+    expect(applyImport(db, admin, courseId, wb, { overwriteAllocations: true }).applied.retired).toBe(dry.pendingRetired);
+  });
+
+  it("the dry run sees a package holder outside this course, and a second row with that code is blocked, not reclaimed twice", async () => {
+    const outsider = db.insert(students).values({ fullName: "Out Sider", code: "900005", codeSource: "package", createdAt: new Date() }).returning().get().id;
+    const wb = await workbook();
+    const t2 = wb.tasks.find((t) => t.slug === "task-2")!;
+    t2.rows = t2.rows.map((r) => (r.firstName === "Zeta" ? { ...r, packageNumber: "900005" } : r));
+    const plan = planImport(db, admin, courseId, wb);
+    expect(summarise(plan, "dry-run").reclaims).toEqual(["900005: package holder Out Sider loses it to Epsilon Student"]);
+    expect(plan.codeChanges.find((c) => c.student.studentId === sid(1006))?.conflict).toMatch(/already assigned/);
+    applyImport(db, admin, courseId, wb);
+    expect(db.select().from(students).where(eq(students.id, outsider)).get()).toMatchObject({ code: null });
+    expect(db.select().from(students).where(eq(students.moodleUserId, 1005)).get()).toMatchObject({ code: "900005", codeSource: "excel" });
+    expect(db.select().from(students).where(eq(students.moodleUserId, 1006)).get()?.code).toBeNull();
   });
 });
 

@@ -133,11 +133,11 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
           {summary.unknownTaskSheets.length > 0 && <p className="text-xs text-warn">Sheets with no matching task: {summary.unknownTaskSheets.join(", ")}</p>}
           {(summary.retired.length > 0 || summary.reclaims.length > 0) && (
             <ul className="grid gap-1 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn" aria-label="Changes that replace existing data">
-              {summary.retired.map((t) => (
-                <li key={t}>{t}</li>
+              {summary.retired.map((t, i) => (
+                <li key={`retired-${i}`}>{t}</li>
               ))}
-              {summary.reclaims.map((t) => (
-                <li key={t}>{t}</li>
+              {summary.reclaims.map((t, i) => (
+                <li key={`reclaim-${i}`}>{t}</li>
               ))}
             </ul>
           )}

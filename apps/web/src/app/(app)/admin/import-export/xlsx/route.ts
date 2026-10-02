@@ -37,11 +37,12 @@ export async function POST(request: Request): Promise<Response> {
     const wb = await importGradingWorkbook(new Uint8Array(await file.arrayBuffer()));
     const db = getDb();
     const actor = actorOf(auth.admin);
+    const overwriteAllocations = form.get("overwrite") === "on";
     if (mode === "apply") {
-      const result = applyImport(db, actor, course.id, wb, { overwriteAllocations: form.get("overwrite") === "on" });
+      const result = applyImport(db, actor, course.id, wb, { overwriteAllocations });
       return Response.json(summarise(result.plan, mode, result.applied), { headers: noStore });
     }
-    return Response.json(summarise(planImport(db, actor, course.id, wb), mode), { headers: noStore });
+    return Response.json(summarise(planImport(db, actor, course.id, wb, { overwriteAllocations }), mode), { headers: noStore });
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError) return Response.json({ error: error.message }, { status: 400, headers: noStore });
     return Response.json({ error: `Could not read the workbook: ${error instanceof Error ? error.message : "unknown error"}` }, { status: 400, headers: noStore });

@@ -207,6 +207,13 @@ describe("package-code squatting (S19)", () => {
     const grader = makeUser(db, "grader", "G R", "gr@example.test");
     const g = makeGrade(db, task.id, squatter, grader.id, 5);
     db.update(grades).set({ answers: { student_code: "900777" } }).where(eq(grades.id, g.id)).run();
+    // a superseded grade carrying the code and a current one without it do not count
+    const task2 = makeTask(db, course.id, "Task 2", 2, null);
+    const task3 = makeTask(db, course.id, "Task 3", 3, null);
+    const old = makeGrade(db, task2.id, squatter, grader.id, 4);
+    db.update(grades).set({ answers: { student_code: "900777" }, isCurrent: false }).where(eq(grades.id, old.id)).run();
+    const other = makeGrade(db, task3.id, squatter, grader.id, 6);
+    db.update(grades).set({ answers: { student_code: "900111" } }).where(eq(grades.id, other.id)).run();
     setManualCode(db, admin, owner, "900777");
     expect(row(squatter).codeConflict).toMatch(/1 saved grade still carries code 900777 — re-save it/);
     expect(db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).get()).toMatchObject({
