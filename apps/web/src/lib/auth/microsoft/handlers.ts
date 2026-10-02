@@ -80,13 +80,14 @@ export async function finishMicrosoftSignIn(db: Db, cfg: MicrosoftConfig, query:
 }
 
 /**
- * Only a top-level navigation (`Sec-Fetch-Mode: navigate`, or a client that sends no fetch metadata) may take a
- * rate-limit token on the GET endpoints: cross-site images, scripts or fetches are answered 400 without counting, so
- * another site cannot drain someone's sign-in budget.
+ * Only a top-level navigation (`Sec-Fetch-Mode: navigate` with `Sec-Fetch-Dest: document`, or a client that sends no
+ * fetch metadata) may take a rate-limit token on the GET endpoints: cross-site iframes, images, scripts or fetches are
+ * answered 400 without counting, so another site cannot drain someone's sign-in budget.
  */
 export function isNavigation(headers: Headers): boolean {
   const mode = headers.get("sec-fetch-mode");
-  return mode === null || mode === "navigate";
+  const dest = headers.get("sec-fetch-dest");
+  return (mode === null || mode === "navigate") && (dest === null || dest === "document");
 }
 
 export function notNavigation(): Response {

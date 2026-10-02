@@ -148,6 +148,8 @@ describe("continuePage (the POST answer: CSP form-action 'self' would block a re
 describe("isNavigation (rate-limit tokens only for top-level navigations)", () => {
   it("counts a navigation or a request without fetch metadata, never a cross-site image, script or fetch", () => {
     expect(isNavigation(new Headers({ "sec-fetch-mode": "navigate" }))).toBe(true);
+    expect(isNavigation(new Headers({ "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }))).toBe(true);
+    for (const dest of ["iframe", "frame", "embed", "object", "image"]) expect(isNavigation(new Headers({ "sec-fetch-mode": "navigate", "sec-fetch-dest": dest }))).toBe(false);
     expect(isNavigation(new Headers())).toBe(true);
     for (const mode of ["no-cors", "cors", "same-origin", "websocket"]) expect(isNavigation(new Headers({ "sec-fetch-mode": mode }))).toBe(false);
     expect(notNavigation().status).toBe(400);
