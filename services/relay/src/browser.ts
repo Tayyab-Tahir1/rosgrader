@@ -29,18 +29,21 @@ async function launch(options: BrowserOptions): Promise<Browser> {
  * Done over CDP `Fetch` because Playwright's own routing does not see the hops of a redirect chain, and any hop
  * of a chain can leave the allow-list. Chromium only, which is all the relay uses.
  */
-async function guardNavigation(context: BrowserContext, page: Page, allowed: ReadonlySet<string>, onBlocked: () => void): Promise<void> {
+async function guardNavigation(context: BrowserContext, page: Page, allowed: ReadonlySet<string>, onBlocked: (host: string) => void): Promise<void> {
   const session = await context.newCDPSession(page);
   const mainFrame = ((await session.send("Page.getFrameTree")) as { frameTree: { frame: { id: string } } }).frameTree.frame.id;
   session.on("Fetch.requestPaused", (event: { requestId: string; frameId: string; resourceType: string; request: { url: string } }) => {
     let origin = "";
+    let host = "";
     try {
-      origin = new URL(event.request.url).origin;
+      const url = new URL(event.request.url);
+      origin = url.origin;
+      host = url.host;
     } catch {
       // an unparsable URL is not allowed either
     }
     if (event.resourceType === "Document" && event.frameId === mainFrame && !allowed.has(origin)) {
-      onBlocked();
+      onBlocked(host);
       void session.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "BlockedByClient" }).catch(() => undefined);
       return;
     }
@@ -73,8 +76,14 @@ export function browserRunner(options: BrowserOptions): AttemptRunner {
         const page = await context.newPage();
         const allowed = new Set([...options.idpOrigins, new URL(normalizeWwwroot(options.wwwroot)).origin]);
         let navigationBlocked = false;
-        await guardNavigation(context, page, allowed, () => {
+        const reported = new Set<string>();
+        await guardNavigation(context, page, allowed, (host) => {
           navigationBlocked = true;
+          // Host (and port) only: never the path, query or credentials of the URL that was refused.
+          if (!reported.has(host)) {
+            reported.add(host);
+            io.trace("navigation_blocked", { host });
+          }
         });
         await context.addInitScript(PAGE_GUARD_SOURCE);
         // The relay never needs a second window: close any popup a page opens.
