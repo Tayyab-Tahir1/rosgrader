@@ -1,10 +1,10 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { audit } from "@/lib/audit";
 import { randomToken, sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { enqueueMail } from "@/lib/mail/outbox";
-import { type Invite, invites, type Role, ROLES, users } from "@/lib/db/schema";
+import { type Invite, invites, type PendingGrader, pendingGraders, type Role, ROLES, users } from "@/lib/db/schema";
 import { assertAdmin, normalizeEmail } from "./authorize";
 import { type Actor, DomainError } from "./types";
 
@@ -18,6 +18,8 @@ export interface CreateInviteInput {
   role: Role;
   boundEmail?: string | null;
   expiresInDays?: number;
+  /** S19: the workbook grader this person is; their history moves to them when they redeem the invite. */
+  pendingGraderId?: number | null;
 }
 
 export interface InviteView {
@@ -38,6 +40,48 @@ export function inviteStatus(invite: Invite, now: Date = new Date()): InviteStat
   if (invite.usedAt) return "used";
   if (invite.expiresAt.getTime() <= now.getTime()) return "expired";
   return "pending";
+}
+
+type Reader = Pick<Db, "select">;
+
+/** A pending (unused, unrevoked, unexpired) invite already made for this workbook name, if any. */
+function reservingInvite(tx: Reader, pendingGraderId: number, now: Date): Invite | undefined {
+  return tx
+    .select()
+    .from(invites)
+    .where(and(eq(invites.pendingGraderId, pendingGraderId), isNull(invites.usedAt), isNull(invites.revokedAt), gt(invites.expiresAt, now)))
+    .get();
+}
+
+/** Refuse a workbook name that does not exist, was already claimed, or has an open invite. */
+function assertPendingAvailable(tx: Reader, pendingGraderId: number | null | undefined, now: Date): number | null {
+  if (pendingGraderId === null || pendingGraderId === undefined) return null;
+  if (!Number.isInteger(pendingGraderId) || pendingGraderId <= 0) throw new DomainError("pending_not_found", "Excel grader name not found");
+  const pg = tx.select().from(pendingGraders).where(eq(pendingGraders.id, pendingGraderId)).get();
+  if (!pg) throw new DomainError("pending_not_found", "Excel grader name not found");
+  if (pg.claimedBy !== null) throw new DomainError("pending_claimed", `${pg.excelName}'s history was already claimed.`);
+  if (reservingInvite(tx, pg.id, now)) throw new DomainError("pending_reserved", `An open invite is already waiting for ${pg.excelName}. Revoke it first.`);
+  return pg.id;
+}
+
+/** Workbook graders of the course an invite can be made for: unclaimed and without an open invite. Admin only. */
+export function availablePendingGraders(db: Db, actor: Actor, courseId: number, now: Date = new Date()): PendingGrader[] {
+  assertAdmin(db, actor);
+  return db
+    .select()
+    .from(pendingGraders)
+    .where(and(eq(pendingGraders.courseId, courseId), isNull(pendingGraders.claimedBy)))
+    .orderBy(asc(pendingGraders.excelName))
+    .all()
+    .filter((pg) => !reservingInvite(db, pg.id, now));
+}
+
+/** userId → the workbook names they claimed (Admin → Users). */
+export function claimedExcelNames(db: Reader): Map<number, string[]> {
+  const out = new Map<number, string[]>();
+  const rows = db.select().from(pendingGraders).where(isNotNull(pendingGraders.claimedBy)).orderBy(asc(pendingGraders.excelName)).all();
+  for (const r of rows) out.set(r.claimedBy!, [...(out.get(r.claimedBy!) ?? []), r.excelName]);
+  return out;
 }
 
 export function baseUrl(): string {
@@ -64,22 +108,27 @@ export function createInvite(db: Db, actor: Actor, input: CreateInviteInput, now
   assertAdmin(db, actor);
   const { days, boundEmail } = validate(input);
   const token = randomToken(32);
-  const invite = db.transaction((tx) => {
-    const [row] = tx
-      .insert(invites)
-      .values({
-        tokenHash: sha256(token),
-        role: input.role,
-        boundEmail,
-        createdBy: actor.id,
-        createdAt: now,
-        expiresAt: new Date(now.getTime() + days * DAY_MS),
-      })
-      .returning()
-      .all();
-    audit(tx, { actorId: actor.id, action: "invite.create", target: `invite:${row.id}`, meta: { role: row.role, boundEmail, days } }, now);
-    return row;
-  });
+  const invite = db.transaction(
+    (tx) => {
+      const pendingGraderId = assertPendingAvailable(tx, input.pendingGraderId, now);
+      const [row] = tx
+        .insert(invites)
+        .values({
+          tokenHash: sha256(token),
+          role: input.role,
+          boundEmail,
+          createdBy: actor.id,
+          createdAt: now,
+          expiresAt: new Date(now.getTime() + days * DAY_MS),
+          pendingGraderId,
+        })
+        .returning()
+        .all();
+      audit(tx, { actorId: actor.id, action: "invite.create", target: `invite:${row.id}`, meta: { role: row.role, boundEmail, days, pendingGraderId } }, now);
+      return row;
+    },
+    { behavior: "immediate" },
+  );
   return { invite, link: `${baseUrl()}/invite/${token}` };
 }
 
@@ -90,6 +139,7 @@ export interface EmailedInviteInput {
   expiresInDays?: number;
   /** Shown in the mail ("ROSGrader (IAS0220 · 2026 Autumn)"); null = no course context. */
   courseName?: string | null;
+  pendingGraderId?: number | null;
 }
 
 /** Queue the invitation mail inside the caller's transaction; the plain link only ever lives in the encrypted payload. */
@@ -124,13 +174,14 @@ export function createEmailedInvite(db: Db, actor: Actor, input: EmailedInviteIn
   const invite = db.transaction(
     (tx) => {
       assertNoAccountFor(tx, boundEmail!);
+      const pendingGraderId = assertPendingAvailable(tx, input.pendingGraderId, now);
       const [row] = tx
         .insert(invites)
-        .values({ tokenHash: sha256(token), role: input.role, boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + days * DAY_MS) })
+        .values({ tokenHash: sha256(token), role: input.role, boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + days * DAY_MS), pendingGraderId })
         .returning()
         .all();
       const mailId = queueInviteMail(tx, actor, row, link, input.courseName ?? null, now);
-      audit(tx, { actorId: actor.id, action: "invite.create", target: `invite:${row.id}`, meta: { role: row.role, boundEmail, days, emailed: true, mail: mailId } }, now);
+      audit(tx, { actorId: actor.id, action: "invite.create", target: `invite:${row.id}`, meta: { role: row.role, boundEmail, days, emailed: true, mail: mailId, pendingGraderId } }, now);
       return row;
     },
     { behavior: "immediate" },
@@ -155,9 +206,11 @@ export function resendInvite(db: Db, actor: Actor, inviteId: number, courseName:
       if (!old.boundEmail) throw new DomainError("email_required", "This invite isn't tied to an email address, so it can't be resent. Create a new emailed invite.");
       if (inviteStatus(old, now) === "pending") tx.update(invites).set({ revokedAt: now }).where(eq(invites.id, old.id)).run();
       assertNoAccountFor(tx, old.boundEmail);
+      // the old invite is revoked above, so the name it was made for is free again for the new one
+      const pendingGraderId = assertPendingAvailable(tx, old.pendingGraderId, now);
       const [row] = tx
         .insert(invites)
-        .values({ tokenHash: sha256(token), role: old.role, boundEmail: old.boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + DEFAULT_INVITE_DAYS * DAY_MS) })
+        .values({ tokenHash: sha256(token), role: old.role, boundEmail: old.boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + DEFAULT_INVITE_DAYS * DAY_MS), pendingGraderId })
         .returning()
         .all();
       const mailId = queueInviteMail(tx, actor, row, link, courseName, now);

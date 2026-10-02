@@ -1,0 +1,120 @@
+import { and, eq, sql } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
+import { makeAllocation, makeCourse, makeStudents, makeTask, makeUser, TEST_EPOCH } from "@/lib/allocation/testing/synthetic";
+import type { Db } from "@/lib/db/db";
+import { allocations, auditLog, type Course, invites, pendingAllocations, pendingGraders, type Student, type Task, users } from "@/lib/db/schema";
+import { identity, memoryDb, testEnv } from "@/test/helpers";
+import { admitIdentity } from "./gate";
+import { availablePendingGraders, claimedExcelNames, createEmailedInvite, createInvite, resendInvite, revokeInvite } from "./invites";
+import { admitMicrosoftIdentity } from "./microsoft/gate";
+import { type Actor, DomainError } from "./types";
+
+const tokenOf = (link: string) => link.split("/invite/")[1];
+
+describe("invites for a workbook grader: claiming their history", () => {
+  let db: Db;
+  let admin: Actor;
+  let course: Course;
+  let t1: Task;
+  let t2: Task;
+  let roster: Student[];
+  let dimitris: number;
+  let juhan: number;
+
+  const pending = (excelName: string) =>
+    db.insert(pendingGraders).values({ courseId: course.id, excelName, nameKey: excelName.toLowerCase(), createdAt: TEST_EPOCH }).returning().get().id;
+  const row = (taskId: number, studentId: number, pendingGraderId: number) => db.insert(pendingAllocations).values({ taskId, studentId, pendingGraderId }).run();
+  const pg = (id: number) => db.select().from(pendingGraders).where(eq(pendingGraders.id, id)).get()!;
+  const allocOf = (taskId: number, studentId: number) =>
+    db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
+
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    admin = { id: makeUser(db, "admin", "Admin Boss", "boss@example.test").id, role: "admin" };
+    course = makeCourse(db, 701);
+    t1 = makeTask(db, course.id, "Task 1", 1, null);
+    t2 = makeTask(db, course.id, "Task 2", 2, null);
+    roster = makeStudents(db, course.id, 3, 900300);
+    dimitris = pending("Dimitris");
+    juhan = pending("Juhan");
+    row(t1.id, roster[0].id, dimitris);
+    row(t1.id, roster[1].id, dimitris);
+    row(t2.id, roster[2].id, dimitris);
+    row(t2.id, roster[0].id, juhan);
+  });
+
+  it("lists unclaimed names without a pending invite; an invite reserves the name, revoking frees it", () => {
+    expect(availablePendingGraders(db, admin, course.id).map((p) => p.excelName)).toEqual(["Dimitris", "Juhan"]);
+    const { invite } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+    expect(db.select().from(invites).where(eq(invites.id, invite.id)).get()!.pendingGraderId).toBe(dimitris);
+    expect(availablePendingGraders(db, admin, course.id).map((p) => p.excelName)).toEqual(["Juhan"]);
+    expect(() => createInvite(db, admin, { role: "grader", pendingGraderId: dimitris })).toThrow(DomainError);
+    revokeInvite(db, admin, invite.id);
+    expect(availablePendingGraders(db, admin, course.id).map((p) => p.excelName)).toEqual(["Dimitris", "Juhan"]);
+    expect(() => createInvite(db, admin, { role: "grader", pendingGraderId: 9999 })).toThrow(/not found/i);
+  });
+
+  it("a resent invite keeps the name it was made for", () => {
+    const { invite } = createEmailedInvite(db, admin, { role: "grader", email: "d@example.test", pendingGraderId: dimitris });
+    const again = resendInvite(db, admin, invite.id);
+    expect(again.invite.pendingGraderId).toBe(dimitris);
+  });
+
+  it("redeeming moves the rows into allocations where nobody holds the student; clashes stay as history", () => {
+    const laura = makeUser(db, "grader", "Laura Testova", "laura@example.test");
+    makeAllocation(db, t2.id, roster[2].id, laura.id); // clash: Task 2 / student 3 is already Laura's
+    const { link } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+
+    const result = admitIdentity(db, identity({ email: "dimitris@example.test" }), tokenOf(link), TEST_EPOCH);
+    expect(result).toMatchObject({ ok: true, via: "invite" });
+    const userId = (result as { userId: number }).userId;
+
+    expect(allocOf(t1.id, roster[0].id)).toMatchObject({ graderId: userId, assignedBy: admin.id });
+    expect(allocOf(t1.id, roster[1].id)?.graderId).toBe(userId);
+    expect(allocOf(t2.id, roster[2].id)?.graderId).toBe(laura.id);
+    const left = db.select().from(pendingAllocations).where(eq(pendingAllocations.pendingGraderId, dimitris)).all();
+    expect(left.map((r) => [r.taskId, r.studentId])).toEqual([[t2.id, roster[2].id]]);
+    expect(pg(dimitris)).toMatchObject({ claimedBy: userId });
+    expect(pg(juhan).claimedBy).toBeNull();
+
+    const actions = db.select().from(auditLog).all();
+    expect(actions.find((a) => a.action === "history.claimed")).toMatchObject({ actorId: userId, meta: { pendingGraderId: dimitris, excelName: "Dimitris", moved: 2, clashes: 1 } });
+    expect(actions.find((a) => a.action === "history.clash")).toMatchObject({ target: `task:${t2.id}/student:${roster[2].id}`, meta: { heldBy: laura.id } });
+    expect(claimedExcelNames(db).get(userId)).toEqual(["Dimitris"]);
+    expect(availablePendingGraders(db, admin, course.id).map((p) => p.excelName)).toEqual(["Juhan"]);
+  });
+
+  it("works the same through the Microsoft gate (same transaction helper)", () => {
+    const { link } = createInvite(db, admin, { role: "grader", pendingGraderId: juhan });
+    const tid = "11111111-2222-4333-8444-555555555555";
+    const result = admitMicrosoftIdentity(db, { oid: "00000099-aaaa-4bbb-8ccc-dddddddddddd", tid, upn: "juhan@example.test", email: "juhan@example.test", name: "Juhan J" }, tokenOf(link));
+    expect(result).toMatchObject({ ok: true, via: "invite" });
+    expect(allocOf(t2.id, roster[0].id)?.graderId).toBe((result as { userId: number }).userId);
+    expect(pg(juhan).claimedBy).toBe((result as { userId: number }).userId);
+  });
+
+  it("moves nothing when the invite was already used (the whole login rolls back)", () => {
+    const { link } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+    db.run(sql`CREATE TRIGGER lose_race BEFORE UPDATE ON invites BEGIN SELECT RAISE(IGNORE); END`);
+    expect(admitIdentity(db, identity({ email: "late@example.test" }), tokenOf(link))).toEqual({ ok: false, reason: "invite_used" });
+    expect(db.select().from(allocations).all()).toHaveLength(0);
+    expect(db.select().from(pendingAllocations).all()).toHaveLength(4);
+    expect(pg(dimitris).claimedBy).toBeNull();
+    expect(db.select().from(users).where(eq(users.email, "late@example.test")).get()).toBeUndefined();
+  });
+
+  it("a revoked invite cannot claim the name", () => {
+    const { link, invite } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+    revokeInvite(db, admin, invite.id);
+    expect(admitIdentity(db, identity({ email: "x@example.test" }), tokenOf(link))).toEqual({ ok: false, reason: "invite_revoked" });
+    expect(pg(dimitris).claimedBy).toBeNull();
+    expect(db.select().from(allocations).all()).toHaveLength(0);
+  });
+
+  it("only admins see or reserve pending graders", () => {
+    const grader = { id: makeUser(db, "grader", "G", "g@example.test").id, role: "grader" as const };
+    expect(() => availablePendingGraders(db, grader, course.id)).toThrow();
+    expect(() => createInvite(db, grader, { role: "grader", pendingGraderId: dimitris })).toThrow();
+  });
+});
