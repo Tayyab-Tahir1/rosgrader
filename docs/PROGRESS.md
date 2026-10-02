@@ -122,3 +122,15 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **Review (Opus)**: round 0 — 3 HIGH (test overrides and queued mail outliving Go live, AI redaction gaps), 3 MEDIUM,
   3 LOW → all fixed in fix round 1, re-verified. Follow-ups N1–N7 (none triggerable before real grading) moved to S9.
 - **Next**: S9 (admin review before publish, new user requirement + S5 follow-ups) running; then live Uni-ID test and S7.
+
+## 2026-10-02 — S9 Admin review before publish + S5 follow-ups — ACCEPTED, merged (PR #8)
+- **Evidence (supervisor, fresh checkout `794aa55`)**: lint ✓ (0 warnings) · typecheck ✓ · 88 files / **975 tests** ✓ ·
+  build ✓ · **83 e2e** ✓ (115 opt-in screenshot specs skipped). Migrations 0000→0016.
+- **Built**: reviewer per course (first admin chooses; falls back to the first admin), review states, Approve /
+  Return / Edit and approve / Approve all (with holds), `/admin/review`, grader-side chips and notes, publish and
+  sheet append gated on approval, reviewer-only publish; S5 follow-ups N1–N8.
+- **Review (Opus)**: round 0 — 1 HIGH (unreviewed reason text could reach Moodle), 4 MEDIUM, 5 LOW → fixed; round 1
+  re-verification — 2 MEDIUM (legacy settle, edit-and-approve unseen changes), 1 LOW → fixed in round 2. The last
+  cloud session for this project.
+- **Decision**: in safe mode, review actions on real grades are refused (test grades go through the full flow).
+- **Next**: S10 fix round (local), then the live Uni-ID test and S7 deploy (with the `rosgrader` update command).
