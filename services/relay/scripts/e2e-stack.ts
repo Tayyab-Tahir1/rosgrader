@@ -20,8 +20,9 @@ function account(mfa: FakeUser["mfa"], id: number, username: string, fullname: s
 }
 
 const users: Record<string, FakeUser> = {
-  // Same Moodle id as the dev stub's bootstrap admin, so both sign-in paths agree on the account binding.
-  "admin.bootstrap@example.test": account("number", 900001, "admin.bootstrap", "Admin Bootstrap", "admin.bootstrap@example.test"),
+  // Same Moodle id as the dev stub's bootstrap admin, so both sign-in paths agree on the account binding. Its Moodle
+  // username is the UPN, as auth_oidc sets it: an admin created by Sign in with Microsoft binds only that (S14).
+  "admin.bootstrap@example.test": account("number", 900001, "admin.bootstrap@example.test", "Admin Bootstrap", "admin.bootstrap@example.test"),
   "relay.grader@example.test": account("number", 910001, "relay.grader", "Relay Grader", "relay.grader@example.test"),
   "relay.totp@example.test": account("totp", 910002, "relay.totp", "Relay Totp", "relay.totp@example.test"),
   "relay.push@example.test": account("push", 910003, "relay.push", "Relay Push", "relay.push@example.test"),

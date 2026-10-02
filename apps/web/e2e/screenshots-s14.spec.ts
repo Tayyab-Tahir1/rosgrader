@@ -8,7 +8,7 @@ import { e2eDb, seedCourse } from "./support/seed";
 
 /**
  * Opt-in captures for the S14 pull request: SCREENSHOTS=1 npx playwright test e2e/screenshots-s14.spec.ts
- * → docs/screens/s14-{login,signin-settings,moodle-connection,grader-waiting}-{1440,390}-{light,dark}.png (synthetic data only).
+ * → docs/screens/s14-{login,signin-settings,users-upn,moodle-connection,grader-waiting}-{1440,390}-{light,dark}.png (synthetic data only).
  */
 test.skip(!process.env.SCREENSHOTS, "set SCREENSHOTS=1");
 test.describe.configure({ mode: "serial" });
@@ -54,6 +54,18 @@ test("Admin → Settings → Sign-in options, with the manual switch's state", a
       await expect(section.getByTestId("signin-manual-status")).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       await section.screenshot({ path: path.join(OUT, `s14-signin-settings-${width}-${scheme}.png`), animations: "disabled" });
+    }
+});
+
+test("Admin → Users: TalTech username (UPN) for users not yet linked to Microsoft", async ({ browser }) => {
+  for (const scheme of SCHEMES)
+    for (const width of WIDTHS) {
+      const page = await open(browser, width, scheme, "admin.bootstrap@example.test");
+      await page.goto("/admin/users");
+      const table = page.getByRole("table", { name: "Users" });
+      await expect(table.getByTestId("upn-form").first()).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await table.screenshot({ path: path.join(OUT, `s14-users-upn-${width}-${scheme}.png`), animations: "disabled" });
     }
 });
 

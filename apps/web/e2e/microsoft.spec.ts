@@ -63,7 +63,7 @@ test("an admin signs in with Microsoft, connects Moodle with the paste flow, and
   await page.getByRole("button", { name: "Connect Moodle" }).click();
   await expect(page).toHaveURL(/\/admin\/moodle\?connected=paste$/);
   await expect(page.getByTestId("moodle-status")).toHaveText(/Connected/);
-  await expect(page.getByTestId("moodle-connection")).toContainText("admin.bootstrap · #900001");
+  await expect(page.getByTestId("moodle-connection")).toContainText("admin.bootstrap@example.test · #900001");
   expect(db.select().from(moodleConnections).all()).toHaveLength(1);
 
   // A course the synthetic Moodle serves: sync reads it with the connected admin's access.
@@ -104,12 +104,45 @@ test("a grader invited by email signs in with Microsoft and sees the queue witho
   await expect(page.getByText(/sign in again/i)).toHaveCount(0);
 });
 
-test("the Microsoft GET endpoints answer cross-site subresource requests with 400, without starting a sign-in", async ({ request }) => {
-  for (const path of ["/login/microsoft", "/login/microsoft/callback?code=x&state=y"]) {
-    const response = await request.get(path, { headers: { "sec-fetch-mode": "no-cors", "sec-fetch-site": "cross-site" }, maxRedirects: 0 });
-    expect(response.status()).toBe(400);
-    expect(response.headers()["set-cookie"]).toBeUndefined();
+const CROSS_SITE = [
+  { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" },
+  { "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" },
+  { "sec-fetch-mode": "no-cors", "sec-fetch-dest": "script" },
+  { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
+];
+
+test("cross-site iframes, images and fetches get 400 without draining the limiter: a real navigation still reaches Microsoft", async ({ request }) => {
+  // 25 > the limiter's 20 per window: if any of these took a token (the gate after take()), the navigation below would be rate-limited.
+  for (let i = 0; i < 25; i++) {
+    for (const path of ["/login/microsoft", "/login/microsoft/callback?code=x&state=y"]) {
+      const response = await request.get(path, { headers: { ...CROSS_SITE[i % CROSS_SITE.length], "sec-fetch-site": "cross-site" }, maxRedirects: 0 });
+      expect(response.status()).toBe(400);
+      expect(response.headers()["set-cookie"]).toBeUndefined();
+    }
   }
+  const navigation = await request.get("/login/microsoft", { headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-site": "none" }, maxRedirects: 0 });
+  expect(navigation.status()).toBe(303);
+  expect(navigation.headers()["location"]).toMatch(new RegExp(`^${OIDC.replace(/\./g, "\\.")}/`));
+});
+
+test("an admin sets a user's TalTech username (UPN) in Admin → Users; their next Microsoft sign-in links by it", async ({ page, browser }) => {
+  const db = e2eDb();
+  db.insert(users).values({ role: "grader", email: "upn.target.mail@example.test", username: "upn-target-legacy", fullName: "UPN Target", createdAt: new Date() }).onConflictDoNothing().run();
+  const target = db.select().from(users).where(eq(users.email, "upn.target.mail@example.test")).get()!;
+  const admin = await devAdmin(browser);
+  await admin.goto("/admin/users");
+  await admin.getByLabel("TalTech username (UPN) for UPN Target").fill("UPN.Target@example.test");
+  await admin.getByLabel("TalTech username (UPN) for UPN Target").locator("xpath=..").getByRole("button", { name: "Set UPN" }).click();
+  await expect(admin.getByLabel("TalTech username (UPN) for UPN Target")).toHaveValue("upn.target@example.test");
+  expect(db.select().from(auditLog).where(eq(auditLog.action, "user.username_set")).all().at(-1)?.meta).toEqual({ from: "upn-target-legacy", to: "upn.target@example.test" });
+
+  await page.goto("/login");
+  await page.getByRole("button", { name: /Sign in with Microsoft instead/ }).click();
+  await microsoftPage(page, "upn.target@example.test");
+  await expect(page).toHaveURL(/\/queue$/);
+  expect(db.select().from(users).where(eq(users.id, target.id)).get()?.msOid).toMatch(/^[0-9a-f-]{36}$/);
+  await admin.reload();
+  await expect(admin.getByLabel("TalTech username (UPN) for UPN Target")).toHaveCount(0);
 });
 
 test("an account nobody invited is refused with the generic copy, and only an audit entry is kept", async ({ page }) => {
