@@ -11,6 +11,8 @@ export interface BrowserOptions {
   wwwroot: string;
   idpOrigins: readonly string[];
   timing: DriverTiming;
+  /** RELAY_TRACE_PROOFS: trace the structure of the proof list and the passkey page's other-way link (no text). */
+  traceProofs?: boolean;
   /** Injected in tests to observe the browser; defaults to Playwright's chromium.launch. */
   launch?: (options: BrowserOptions) => Promise<Browser>;
 }
@@ -99,6 +101,7 @@ export function browserRunner(options: BrowserOptions): AttemptRunner {
           emit: io.emit,
           trace: io.trace,
           navigationBlocked: () => navigationBlocked,
+          traceProofs: options.traceProofs ?? false,
         });
         return await driver.run(creds);
       } finally {

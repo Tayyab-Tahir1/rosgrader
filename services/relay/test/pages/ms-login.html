@@ -33,6 +33,10 @@
     const response = await fetch("/GetCredentialType", { method: "POST", body: JSON.stringify({ username: byId("i0116").value }) });
     const body = await response.json();
     if (!body.exists) { byId("usernameError").style.display = "block"; return; }
+    if (body.passwordless) {
+      location.href = "/passwordless?state=" + encodeURIComponent("{{state}}") + "&email=" + encodeURIComponent(byId("i0116").value);
+      return;
+    }
     byId("displayName").textContent = byId("i0116").value;
     setTimeout(() => show("password"), 150);
   });

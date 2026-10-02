@@ -3,6 +3,7 @@ import type { Command, CommandQueue } from "./commands";
 import { detectPage, type Detection, type PageKind } from "./detect";
 import { RelayError } from "./errors";
 import { type FoundControl, findControls, markPasswordBox, PASSWORD_BOX_ATTR, subframeHasInput, type GuidedAction, type GuidedStep, isTextKind, MAX_VALUE_CHARS, resolveControl, screenshotBase64, toGuidedControls } from "./guided";
+import { autoPick, type MethodOption, type MethodType, OTHER_WAY_CANDIDATES, OTHER_WAY_TEXT, otherWayShape, readProofList, relayableOptions } from "./methods";
 import { pageSignature } from "./pagetext";
 import { MOODLE, MS } from "./selectors";
 import { decodeLaunchLink, launchUrl, type LaunchToken, newPassport, normalizeWwwroot, TokenError, tokenLinkFromHtml } from "./token";
@@ -13,7 +14,9 @@ export type ProgressState =
   | { state: "credentials_sent" }
   | { state: "mfa_number"; number: string }
   | { state: "push_wait" }
-  | { state: "totp_required"; retry: boolean }
+  | { state: "totp_required"; retry: boolean; via: "sms" | "app" }
+  | { state: "choose_method"; options: MethodOption[] }
+  | { state: "call_wait" }
   | { state: "guided_step"; step: GuidedStep };
 
 export interface DriverTiming {
@@ -49,6 +52,8 @@ export interface Credentials {
   email: string;
   /** Returns the password once and forgets it; later calls return "". */
   takePassword(): string;
+  /** The method type this browser picked last time (S16): chosen automatically when Microsoft offers it. */
+  preferredMethod?: MethodType;
 }
 
 export interface DriverDeps {
@@ -66,6 +71,8 @@ export interface DriverDeps {
   trace(event: string, fields?: Record<string, unknown>): void;
   /** True once the browser refused a main-frame navigation to an origin outside the allow-list. */
   navigationBlocked?: () => boolean;
+  /** RELAY_TRACE_PROOFS: trace the structure (tags, ids, roles, data-values; never text) of the proof list and other-way link. */
+  traceProofs?: boolean;
   random?: () => number;
 }
 
@@ -76,7 +83,7 @@ const ACTION_BUDGET: Partial<Record<PageKind, number>> = {
   password: 1,
   kmsi: 2,
   account_picker: 1,
-  proof_choice: 2,
+  proof_choice: 3,
 };
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -126,6 +133,14 @@ export class LoginDriver {
   private preferCode = false;
   private totpPending = false;
   private totpTries = 0;
+  /** The passkey page's "other ways to sign in": clicked at most once per attempt, then left behind. */
+  private otherWay: "unused" | "clicked" | "left" = "unused";
+  /** Options shown to the user in `choose_method`, while the proof list is on screen. */
+  private offered: MethodOption[] | null = null;
+  /** An option was clicked and the proof list has not gone away yet. */
+  private pickPending = false;
+  private codeVia: "sms" | "app" = "app";
+  private preferred: MethodType | undefined;
   private readonly moodleOrigin: string;
 
   constructor(private readonly deps: DriverDeps) {
@@ -135,6 +150,7 @@ export class LoginDriver {
   async run(creds: Credentials): Promise<LaunchToken> {
     const { page, timing } = this.deps;
     this.emit({ state: "starting" });
+    this.preferred = creds.preferredMethod;
     page.setDefaultTimeout(timing.navTimeoutMs);
     try {
       await page.goto(`${normalizeWwwroot(this.deps.wwwroot)}${MOODLE.oidcStart}`, { waitUntil: "domcontentloaded" });
@@ -169,7 +185,14 @@ export class LoginDriver {
   }
 
   private observe(detection: Detection): void {
-    if (detection.kind !== this.current.kind) this.current = { kind: detection.kind, since: Date.now() };
+    if (detection.kind !== this.current.kind) {
+      if (this.current.kind === "proof_choice") {
+        this.offered = null;
+        this.pickPending = false;
+      }
+      if (this.current.kind === "passkey" && this.otherWay === "clicked" && detection.kind !== "unknown") this.otherWay = "left";
+      this.current = { kind: detection.kind, since: Date.now() };
+    }
     const signature = `${detection.kind}|${detection.text ? pageSignature(detection.text) : ""}`;
     if (signature === this.lastLogged) return;
     this.lastLogged = signature;
@@ -269,8 +292,7 @@ export class LoginDriver {
       case "ms_error":
         throw new RelayError("interaction_required", kind);
       case "passkey":
-        // Nothing of the page goes back: the web app hands the user over to Microsoft in their own browser (S14).
-        throw new RelayError("needs_browser", kind);
+        return this.onPasskey();
       case "moodle_error":
         throw new RelayError("moodle_error", "error_page");
       case "moodle_login":
@@ -314,8 +336,10 @@ export class LoginDriver {
         if (!(await this.click(MS.otherAccountTile))) throw new RelayError("interaction_required", "account_picker");
         return null;
       case "proof_choice":
-        if (!this.mayAct(kind)) return this.stuckGuided(kind, detection);
-        await this.chooseProof();
+        return this.onProofChoice(detection);
+      case "call":
+        this.failIfIdle(kind);
+        this.emit({ state: "call_wait" });
         return null;
       case "number_match":
         this.failIfIdle(kind);
@@ -416,12 +440,74 @@ export class LoginDriver {
     }
   }
 
-  private async chooseProof(): Promise<void> {
-    const order = this.preferCode ? [MS.proofCode, MS.proofPush] : [MS.proofPush, MS.proofCode];
-    for (const selectors of order) {
-      if (await this.click(selectors)) return;
+  /**
+   * A passkey can't be relayed: take Microsoft's "other ways to sign in" once (S16). Without one, or when it leads
+   * back to a passkey page, nothing of the page goes back: the web app hands the user over or explains (S14/S16).
+   */
+  private async onPasskey(): Promise<null> {
+    if (this.otherWay === "left") throw new RelayError("needs_browser", "passkey_loop");
+    if (this.otherWay === "clicked") {
+      if (this.stuckFor() > this.guidedAfterMs()) throw new RelayError("needs_browser", "passkey_loop");
+      return null;
     }
-    throw new RelayError("unsupported_mfa");
+    this.otherWay = "clicked";
+    if (this.deps.traceProofs) this.deps.trace("other_way_shape", { candidates: await otherWayShape(this.deps.page).catch(() => []) });
+    if (!(await this.clickOtherWay())) throw new RelayError("needs_browser", "passkey");
+    this.current = { kind: "passkey", since: Date.now() };
+    this.deps.trace("other_way");
+    return null;
+  }
+
+  private async clickOtherWay(): Promise<boolean> {
+    if (await this.click(MS.otherWay)) return true;
+    const link = this.deps.page.locator(OTHER_WAY_CANDIDATES).filter({ hasText: OTHER_WAY_TEXT, visible: true }).first();
+    if (!(await link.isVisible().catch(() => false))) return false;
+    await this.pause();
+    await link.click();
+    return true;
+  }
+
+  /** "Verify your identity": pick the remembered or only relayable method, else let the user choose (S16). */
+  private async onProofChoice(detection: Detection): Promise<null> {
+    if (this.pickPending) return this.stuck("proof_choice");
+    if (this.offered) {
+      this.failIfIdle("proof_choice");
+      return null;
+    }
+    let list;
+    try {
+      list = await readProofList(this.deps.page);
+    } catch {
+      this.checkAborted();
+      return null;
+    }
+    if (this.deps.traceProofs) this.deps.trace("proofs_shape", list.shape);
+    const options = relayableOptions(list.options);
+    if (options.length === 0) throw new RelayError("needs_browser", "no_relayable_method");
+    const pick = this.preferCode
+      ? (options.find((o) => o.type === "app_code") ?? options.find((o) => o.type === "sms"))
+      : autoPick(options, this.preferred);
+    if (pick) {
+      if (!this.mayAct("proof_choice")) return this.stuckGuided("proof_choice", detection);
+      await this.pickMethod(pick);
+      return null;
+    }
+    this.offered = options;
+    this.current = { kind: "proof_choice", since: Date.now() };
+    this.emit({ state: "choose_method", options });
+    return null;
+  }
+
+  private async pickMethod(option: MethodOption): Promise<void> {
+    if (!(await this.click([`${MS.proofList[0]} [data-value="${option.id}"]`, `[data-value="${option.id}"]`]))) {
+      throw new RelayError("interaction_required", "proof_option_missing");
+    }
+    this.codeVia = option.type === "sms" ? "sms" : "app";
+    this.offered = null;
+    this.pickPending = true;
+    this.current = { kind: "proof_choice", since: Date.now() };
+    this.deps.trace("method", { type: option.type });
+    this.emit({ state: "credentials_sent" });
   }
 
   private onTotpPage(detection: Detection): null {
@@ -433,12 +519,17 @@ export class LoginDriver {
       this.current = { kind: "totp", since: Date.now() };
     }
     this.failIfIdle("totp");
-    this.emit({ state: "totp_required", retry: this.totpTries > 0 });
+    this.emit({ state: "totp_required", retry: this.totpTries > 0, via: detection.viaSms || this.codeVia === "sms" ? "sms" : "app" });
     return null;
   }
 
   private async handleCommand(command: Command, detection: Detection): Promise<void> {
     if (command.type === "guided") return this.performGuided(command.action);
+    if (command.type === "choose") {
+      const option = detection.kind === "proof_choice" ? this.offered?.find((o) => o.id === command.id) : undefined;
+      if (!option || !this.mayAct("proof_choice")) return void this.deps.trace("choose_ignored");
+      return this.pickMethod(option);
+    }
     if (command.type === "totp") {
       if (detection.kind !== "totp" || this.totpPending || !/^\d{6,8}$/.test(command.code)) return;
       await this.type(MS.totpInput, command.code);

@@ -13,6 +13,8 @@ export interface RelayConfig {
   idpOrigins: string[];
   channel: string;
   headless: boolean;
+  /** RELAY_TRACE_PROOFS=1: log the structure (never the text) of Microsoft's method list. Off by default. */
+  traceProofs: boolean;
   limits: AttemptLimits;
   timing: DriverTiming;
 }
@@ -58,6 +60,7 @@ export function loadConfig(env: Env = process.env): RelayConfig {
     idpOrigins: origins(env.RELAY_IDP_ORIGINS || DEFAULT_IDP_ORIGINS),
     channel: env.RELAY_BROWSER_CHANNEL ?? "chrome",
     headless: env.RELAY_HEADLESS !== "0",
+    traceProofs: env.RELAY_TRACE_PROOFS === "1",
     limits: {
       ...DEFAULT_LIMITS,
       attemptTimeoutMs: int(env, "RELAY_ATTEMPT_TIMEOUT_MS", DEFAULT_LIMITS.attemptTimeoutMs, 1000),

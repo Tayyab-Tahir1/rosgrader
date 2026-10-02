@@ -49,10 +49,11 @@ const COMMAND_STATUS: Record<CommandResult, number> = { accepted: 202, not_found
 
 /**
  * Relay HTTP API (JSON). Every route except /healthz requires the shared secret header.
- *   POST   /attempts              {email, password} → 201 {attemptId}
+ *   POST   /attempts              {email, password, preferredMethod?} → 201 {attemptId}
  *   GET    /attempts/:id[?step=N] → 200 AttemptView (a guided step N the reader already has comes without its screenshot)
  *   POST   /attempts/:id/totp     {code} → 202
  *   POST   /attempts/:id/use-code → 202 (switch from push/number match to a code)
+ *   POST   /attempts/:id/choose   {id} → 202 (one of the options of the current choose_method state)
  *   POST   /attempts/:id/guided   {step, handle, value?} → 202 (click / fill+Enter on a control of the current guided step)
  *   DELETE /attempts/:id          → 204
  */
@@ -78,7 +79,7 @@ export function createRelayServer(manager: AttemptManager, secret: string, log: 
     if (parts.length === 1) {
       if (method !== "POST") return send(res, 405, { error: "method_not_allowed" });
       const body = await readJson(req);
-      const result = manager.create(body.email, body.password);
+      const result = manager.create(body.email, body.password, { preferredMethod: body.preferredMethod });
       if (result.ok) return send(res, 201, { attemptId: result.attemptId });
       const status = result.code === "invalid" ? 400 : 429;
       const headers: Record<string, string> = result.retryAfterSec ? { "retry-after": String(result.retryAfterSec) } : {};
@@ -104,6 +105,11 @@ export function createRelayServer(manager: AttemptManager, secret: string, log: 
       const body = await readJson(req);
       const value = typeof body.value === "string" ? body.value : undefined;
       const result = manager.guided(id, { step: Number(body.step), handle: Number(body.handle), ...(value !== undefined ? { value } : {}) });
+      return send(res, COMMAND_STATUS[result], { result });
+    }
+    if (parts[2] === "choose") {
+      const body = await readJson(req);
+      const result = manager.choose(id, body.id);
       return send(res, COMMAND_STATUS[result], { result });
     }
     if (parts[2] === "use-code") {

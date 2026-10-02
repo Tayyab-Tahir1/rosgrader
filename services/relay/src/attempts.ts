@@ -4,6 +4,7 @@ import type { Credentials, ProgressState } from "./driver";
 import { type ErrorCode, messageFor, RelayError } from "./errors";
 import { type GuidedAction, isTextKind, MAX_VALUE_CHARS } from "./guided";
 import { emailTag, type Logger } from "./logger";
+import { isMethodType } from "./methods";
 import { SlidingWindowLimiter } from "./rate-limit";
 import type { LaunchToken } from "./token";
 
@@ -109,7 +110,8 @@ export class AttemptManager {
     return n;
   }
 
-  create(emailInput: unknown, passwordInput: unknown, now = Date.now()): CreateResult {
+  /** `preferredMethod` is the type this browser picked last time; anything that is not a known type is ignored. */
+  create(emailInput: unknown, passwordInput: unknown, options: { preferredMethod?: unknown } = {}, now = Date.now()): CreateResult {
     if (typeof emailInput !== "string" || typeof passwordInput !== "string") return { ok: false, code: "invalid" };
     const email = emailInput.trim().toLowerCase();
     if (!EMAIL.test(email) || passwordInput.length === 0 || passwordInput.length > 256) return { ok: false, code: "invalid" };
@@ -143,15 +145,16 @@ export class AttemptManager {
     };
     this.attempts.set(id, attempt);
     this.log.info("attempt.start", { attempt: id, email: tag });
-    this.start(attempt, email, passwordInput);
+    this.start(attempt, email, passwordInput, isMethodType(options.preferredMethod) ? options.preferredMethod : undefined);
     return { ok: true, attemptId: id };
   }
 
-  private start(attempt: Attempt, email: string, secret: string): void {
+  private start(attempt: Attempt, email: string, secret: string, preferredMethod: Credentials["preferredMethod"]): void {
     let password: string | null = secret;
     this.log.redactor.add(secret);
     const creds: Credentials = {
       email,
+      ...(preferredMethod ? { preferredMethod } : {}),
       takePassword: () => {
         const value = password ?? "";
         password = null;
@@ -233,6 +236,23 @@ export class AttemptManager {
     if (!attempt.running || attempt.status.state !== "totp_required") return "not_waiting";
     attempt.commands.push({ type: "totp", code: code.trim() });
     attempt.status = { state: "credentials_sent" };
+    return "accepted";
+  }
+
+  /** The user picked one of the methods offered in `choose_method`. Any other id is refused and traced (S16). */
+  choose(id: string, optionId: unknown): CommandResult {
+    const attempt = this.attempts.get(id);
+    if (!attempt) return "not_found";
+    const status = attempt.status;
+    if (!attempt.running || status.state !== "choose_method") return "not_waiting";
+    const option = typeof optionId === "string" ? status.options.find((o) => o.id === optionId) : undefined;
+    if (!option) {
+      this.log.warn("attempt.choose_refused", { attempt: id });
+      return "invalid";
+    }
+    attempt.commands.push({ type: "choose", id: option.id });
+    attempt.status = { state: "credentials_sent" };
+    this.log.info("attempt.choose", { attempt: id, type: option.type });
     return "accepted";
   }
 

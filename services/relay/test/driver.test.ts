@@ -56,12 +56,12 @@ describe("happy paths", () => {
   it("totp: asks for a code, re-asks after a wrong one, accepts the right one", async () => {
     h = await harness();
     const id = start(h.manager, "totp@example.test");
-    expect((await waitFor(h.manager, id, isState("totp_required"))).status).toEqual({ state: "totp_required", retry: false });
+    expect((await waitFor(h.manager, id, isState("totp_required"))).status).toEqual({ state: "totp_required", retry: false, via: "app" });
     expect(h.manager.submitTotp(id, "12")).toBe("invalid");
     expect(h.manager.submitTotp(id, "000000")).toBe("accepted");
     expect(h.manager.submitTotp(id, "000000")).toBe("not_waiting");
     const retry = await waitFor(h.manager, id, (v) => v.status.state === "totp_required" && v.status.retry);
-    expect(retry.status).toEqual({ state: "totp_required", retry: true });
+    expect(retry.status).toEqual({ state: "totp_required", retry: true, via: "app" });
     expect(h.manager.submitTotp(id, "123456")).toBe("accepted");
     expect(h.fake.tokens.has(tokenOf(await waitFor(h.manager, id, settled)))).toBe(true);
   });
@@ -77,9 +77,11 @@ describe("happy paths", () => {
     expect(errorOf(await waitFor(h.manager, id, settled))).toBe("mfa_denied");
   });
 
-  it("proof choice: picks the Authenticator notification when Microsoft asks how to verify", async () => {
+  it("proof choice: the user picks the Authenticator notification when Microsoft asks how to verify (S16)", async () => {
     h = await harness();
     const id = start(h.manager, "choice@example.test");
+    await waitFor(h.manager, id, isState("choose_method"));
+    expect(h.manager.choose(id, "PhoneAppNotification")).toBe("accepted");
     await waitFor(h.manager, id, isState("push_wait"));
     h.fake.approve();
     expect(tokenOf(await waitFor(h.manager, id, settled))).toBeTruthy();
@@ -145,10 +147,10 @@ describe("typed errors", () => {
     expect(errorOf(await waitFor(h.manager, id, settled))).toBe("mfa_timeout");
   });
 
-  it("only unsupported verification methods → unsupported_mfa", async () => {
+  it("only unsupported verification methods → needs_browser (S16: nothing relayable is left)", async () => {
     h = await harness();
     const id = start(h.manager, "fido@example.test");
-    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("unsupported_mfa");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("needs_browser");
   });
 
   it.each([

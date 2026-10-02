@@ -17,6 +17,7 @@ export const PAGE_KINDS = [
   "blocked",
   "kmsi",
   "number_match",
+  "call",
   "push",
   "totp",
   "proof_choice",
@@ -53,18 +54,31 @@ export const MS = {
   /** "I can't use my Microsoft Authenticator app right now" / "Sign in another way". */
   otherWay: ["#signInAnotherWay"], // ?
   otherAccountTile: ["#otherTile", '[data-test-id="otherTile"]'], // ?
-  /** Options on "Verify your identity", best first. OTC-style options lead to the code-entry page. */
-  proofPush: ['[data-value="PhoneAppNotification"]'], // ?
-  proofCode: ['[data-value="PhoneAppOTP"]', '[data-value="OneWaySMS"]'], // ?
+  /** "Verify your identity": the list of methods and its options (S16: the user picks one). */
+  proofList: ["#idDiv_SAOTCS_Proofs"], // ?
+  proofOption: ["[data-value]"], // ?
+  /** Option `data-value` → method type. Anything else (FidoKey, WindowsHello, passkeys…) is never offered. */
+  proofTypes: {
+    push: ["PhoneAppNotification"], // ?
+    app_code: ["PhoneAppOTP", "SoftwareTokenBasedTOTP"], // ? (third-party authenticator apps)
+    sms: ["OneWaySMS"], // ?
+    call: ["TwoWayVoiceMobile", "TwoWayVoiceOffice", "TwoWayVoiceAlternateMobile"], // ?
+  },
+  /** The code-entry page after "Text me": its text says the code was texted (case-insensitive regex sources). */
+  smsHint: ["\\bwe texted\\b", "\\btext message\\b", "\\bsms\\b"], // ?
 } as const;
 
 export const PAGE_RULES: readonly PageRule[] = [
   { kind: "bad_username", visible: ["#usernameError"] }, // ✔
   { kind: "bad_password", visible: ["#passwordError"] }, // ✔
   // After "Deny" in Authenticator / "It's not me".
-  { kind: "mfa_denied", visible: ["#idDiv_SAASDS_Title"], text: ["\\brequest (was )?denied\\b", "we didn't sign you in"] }, // ?
+  {
+    kind: "mfa_denied",
+    visible: ["#idDiv_SAASDS_Title"],
+    text: ["\\brequest (was )?denied\\b", "we didn't sign you in", "the call was (denied|declined|ended)"],
+  }, // ? (call texts unchecked)
   // Authenticator was not answered in time.
-  { kind: "mfa_timeout", visible: ["#idDiv_SAASTO_Title"], text: ["we didn't hear from you"] }, // ?
+  { kind: "mfa_timeout", visible: ["#idDiv_SAASTO_Title"], text: ["we didn't hear from you", "you didn't answer the call"] }, // ? (call text unchecked)
   // Security-info registration ("More information required") needs a real browser session.
   { kind: "proof_up", visible: ["#idSubmit_ProofUp_Redirect"], text: ["more information required"] }, // ✔ text / ? id
   // Conditional access, blocked accounts, locked accounts.
@@ -80,9 +94,14 @@ export const PAGE_RULES: readonly PageRule[] = [
   }, // ?
   { kind: "kmsi", visible: ["#KmsiCheckboxField", "#kmsiTitle", "#KmsiDescription"], text: ["stay signed in\\?"] }, // ✔
   { kind: "number_match", visible: ["#idRichContext_DisplaySign"] }, // ✔
+  // "We're calling your phone": answer it and press #. Above "push", whose title it may share.
+  { kind: "call", text: ["we['’]re calling your phone", "we are calling your phone", "answer the call"] }, // ?
   { kind: "push", visible: ["#idDiv_SAOTCAS_Title"], text: ["approve sign in request"] }, // ✔ text / ? id
   { kind: "totp", visible: ["#idTxtBx_SAOTCC_OTC"] }, // ✔
-  { kind: "proof_choice", visible: ["#idDiv_SAOTCS_Proofs", '[data-value="PhoneAppNotification"]', '[data-value="PhoneAppOTP"]'] }, // ?
+  {
+    kind: "proof_choice",
+    visible: ["#idDiv_SAOTCS_Proofs", '[data-value="PhoneAppNotification"]', '[data-value="PhoneAppOTP"]', '[data-value="OneWaySMS"]'],
+  }, // ?
   { kind: "account_picker", visible: ["#tilesHolder", "#otherTile"], text: ["pick an account"] }, // ?
   // A visible password box makes the page "password" unless the email box is also there and still needs filling
   // (the combined first page): detect.ts reclassifies that case as "email".

@@ -23,7 +23,8 @@ export type MfaMode =
   | "unexpected"
   | "guided"
   | "guided_frame"
-  | "passkey";
+  | "passkey"
+  | "passwordless";
 
 export interface MoodleProfile {
   id: number;
@@ -38,7 +39,23 @@ export interface FakeUser {
   totp?: string;
   number?: string;
   moodle: MoodleProfile;
+  /** passkey: what the passkey page offers instead (S16). "proofs" = #signInAnotherWay to the method list; "text" = a
+   * button without id, found by its text; "loop" = a link back to another passkey page; "none" (default) = nothing. */
+  otherWay?: "proofs" | "text" | "loop" | "none";
+  /** The method list's options as Microsoft data-values (default: Authenticator notification + verification code). */
+  proofs?: readonly string[];
 }
+
+const PHONE = "+372 5555 1234";
+/** Synthetic option texts, phone numbers included, as Microsoft shows them. */
+const PROOF_LABELS: Record<string, string> = {
+  PhoneAppNotification: "Approve a request on my Microsoft Authenticator app",
+  PhoneAppOTP: "Use a verification code",
+  OneWaySMS: `Text ${PHONE}`,
+  TwoWayVoiceMobile: `Call ${PHONE}`,
+  FidoKey: "Use a security key",
+  Passkey: "Use a passkey",
+};
 
 export type LaunchMode = "redirect" | "html" | "bad_siteid" | "no_token";
 
@@ -278,7 +295,8 @@ export class FakeSso {
     const flow = this.flows.get(state);
     if (url.pathname === "/GetCredentialType") {
       const username = (JSON.parse(form || "{}") as { username?: string }).username ?? "";
-      return json(res, { exists: username.toLowerCase() in this.options.users });
+      const known = this.options.users[username.toLowerCase()];
+      return json(res, { exists: Boolean(known), ...(known?.mfa === "passwordless" ? { passwordless: true } : {}) });
     }
     if (url.pathname === "/_control/settle" && req.method === "POST") {
       const status = url.searchParams.get("status");
@@ -320,6 +338,17 @@ export class FakeSso {
         this.passwordsAccepted += 1;
         return this.afterPassword(res, state, candidate, flow);
       }
+      case "GET /passwordless": {
+        // Passwordless Authenticator: Microsoft asks for the approval right after the email (S16).
+        const email = (url.searchParams.get("email") ?? "").trim().toLowerCase();
+        if (this.options.users[email]?.mfa !== "passwordless") return html(res, page("ms-aadsts"), 400);
+        flow.email = email;
+        return redirect(res, `/mfa?state=${state}&method=number`);
+      }
+      case "GET /passkey":
+        return html(res, this.passkeyPage(state, flow, user));
+      case "GET /call":
+        return html(res, page("ms-call", { state }));
       case "GET /guided":
         return html(res, page("ms-guided", { state }));
       case "GET /guided/skip":
@@ -338,10 +367,10 @@ export class FakeSso {
       case "GET /proofs":
         return html(res, page("ms-proofs", {}, { options: this.proofOptions(state, user) }));
       case "GET /otc":
-        return html(res, page("ms-totp", { state, errorDisplay: "none" }));
+        return html(res, page("ms-totp", { state, errorDisplay: "none", description: this.otcText(url.searchParams.get("via")) }));
       case "POST /otc":
         if (user?.totp && params.get("otc") === user.totp) return redirect(res, `/kmsi?state=${state}`, 302);
-        return html(res, page("ms-totp", { state, errorDisplay: "block" }));
+        return html(res, page("ms-totp", { state, errorDisplay: "block", description: this.otcText(null) }));
       case "GET /kmsi":
         return html(res, page("ms-kmsi", { state }));
       case "POST /kmsi":
@@ -385,8 +414,27 @@ export class FakeSso {
       case "guided_frame":
         return html(res, page("ms-guided-frame"));
       case "passkey":
-        return html(res, page("ms-passkey", { email: flow.email ?? "" }));
+        return html(res, this.passkeyPage(state, flow, user));
+      case "passwordless":
+        return html(res, page("ms-aadsts"), 400);
     }
+  }
+
+  private passkeyPage(state: string, flow: Flow, user: FakeUser | undefined): string {
+    const s = encodeURIComponent(state);
+    const otherWay = {
+      proofs: `<a href="/proofs?state=${s}" id="signInAnotherWay">Other ways to sign in</a>`,
+      text: `<button type="button" onclick="location.href='/proofs?state=${s}'">Other ways to sign in</button>`,
+      loop: `<a href="/passkey?state=${s}" id="signInAnotherWay">Sign in another way</a>`,
+      none: "",
+    }[user?.otherWay ?? "none"];
+    return page("ms-passkey", { email: flow.email ?? "" }, { otherWay });
+  }
+
+  private otcText(via: string | null): string {
+    return via === "sms"
+      ? `We texted your phone ${PHONE}. Please enter the code to sign in.`
+      : "Enter the code displayed in the Microsoft Authenticator app on your mobile device";
   }
 
   private mfaPage(res: ServerResponse, flow: Flow, state: string, user: FakeUser | undefined, method: string | null): void {
@@ -396,19 +444,26 @@ export class FakeSso {
         if (flow.mfaStatus === "pending") flow.mfaStatus = "approved";
       }, this.options.autoApproveMs);
     }
-    const asNumber = user.mfa === "number" || (user.mfa === "choice" && method !== "push");
+    const asNumber = method === "number" || user.mfa === "number" || (user.mfa === "choice" && method !== "push");
     if (asNumber) return html(res, page("ms-number", { state, number: user.number ?? "47" }));
     return html(res, page("ms-push", { state }));
   }
 
   private proofOptions(state: string, user: FakeUser | undefined): string {
-    if (user?.mfa === "fido") {
-      return `<div class="table" data-value="FidoKey" role="button">Use a security key</div>`;
-    }
     const s = encodeURIComponent(state);
-    return [
-      `<div class="table" data-value="PhoneAppNotification" role="button" onclick="location.href='/mfa?state=${s}&method=push'">Approve a request on my Microsoft Authenticator app</div>`,
-      `<div class="table" data-value="PhoneAppOTP" role="button" onclick="location.href='/otc?state=${s}'">Use a verification code</div>`,
-    ].join("\n");
+    const values = user?.proofs ?? (user?.mfa === "fido" ? ["FidoKey"] : ["PhoneAppNotification", "PhoneAppOTP"]);
+    const push = user?.mfa === "choice" ? "push" : "number";
+    const target: Record<string, string> = {
+      PhoneAppNotification: `/mfa?state=${s}&method=${push}`,
+      PhoneAppOTP: `/otc?state=${s}`,
+      OneWaySMS: `/otc?state=${s}&via=sms`,
+      TwoWayVoiceMobile: `/call?state=${s}`,
+    };
+    return values
+      .map((value) => {
+        const onclick = target[value] ? ` onclick="location.href='${target[value]}'"` : "";
+        return `<div class="table" data-value="${value}" role="button"${onclick}>${escape(PROOF_LABELS[value] ?? value)}</div>`;
+      })
+      .join("\n");
   }
 }

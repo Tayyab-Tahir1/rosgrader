@@ -13,6 +13,8 @@ export interface Detection {
   number?: string;
   /** The code-entry page shows "that code didn't work". */
   totpError?: boolean;
+  /** The code-entry page says the code was texted. */
+  viaSms?: boolean;
   /** Ids of the visible `<input>`s on an identity-provider page (ids only, never values). */
   inputs?: string[];
   /** Types of those inputs, in the same order. */
@@ -25,6 +27,7 @@ interface InPageArg {
   rules: readonly PageRule[];
   numberDisplay: readonly string[];
   totpError: readonly string[];
+  smsHint: readonly string[];
   emailInput: readonly string[];
   identity: readonly string[];
   fatal: readonly string[];
@@ -38,6 +41,7 @@ interface InPageResult {
   kind: MsPageKind | "moodle_error" | "unknown";
   number?: string;
   totpError?: boolean;
+  viaSms?: boolean;
   page?: RawPageText;
 }
 
@@ -76,7 +80,10 @@ const DETECT_SOURCE = `(arg, collect) => {
       const digits = el ? (el.textContent || "").replace(/\\D/g, "") : "";
       if (digits) result.number = digits.slice(0, 4);
     }
-    if (rule.kind === "totp") result.totpError = anyVisible(arg.totpError) !== null;
+    if (rule.kind === "totp") {
+      result.totpError = anyVisible(arg.totpError) !== null;
+      result.viaSms = arg.smsHint.some((source) => new RegExp(source, "i").test(text));
+    }
     if (rule.kind === "password") {
       // Both boxes on screen: the combined first page, unless the identity banner shows the email was already given.
       const email = anyVisible(arg.emailInput);
@@ -110,7 +117,7 @@ export async function detectPage(page: Page, moodleOrigin: string): Promise<Dete
   const origin = url.origin;
   try {
     if (origin === moodleOrigin) {
-      const found = await page.evaluate<InPageResult>(inPage({ rules: [], numberDisplay: [], totpError: [], emailInput: [], identity: [], fatal: MOODLE.fatalError, describe: false, headings: [], actions: [] }));
+      const found = await page.evaluate<InPageResult>(inPage({ rules: [], numberDisplay: [], totpError: [], smsHint: [], emailInput: [], identity: [], fatal: MOODLE.fatalError, describe: false, headings: [], actions: [] }));
       if (found.kind === "moodle_error") return { kind: "moodle_error", origin };
       if (url.pathname.startsWith(MOODLE.loginPathPrefix)) return { kind: "moodle_login", origin };
       if (url.pathname.startsWith(MOODLE.oidcPathPrefix)) return { kind: "moodle_oidc", origin };
@@ -121,6 +128,7 @@ export async function detectPage(page: Page, moodleOrigin: string): Promise<Dete
         rules: PAGE_RULES,
         numberDisplay: MS.numberDisplay,
         totpError: MS.totpError,
+        smsHint: MS.smsHint,
         emailInput: MS.emailInput,
         identity: MS.identityBanner,
         fatal: [],
