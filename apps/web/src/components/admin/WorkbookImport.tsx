@@ -1,6 +1,6 @@
 "use client";
 
-import { FileSpreadsheet, ShieldCheck, Upload } from "lucide-react";
+import { FileSpreadsheet, ShieldCheck, Upload, UserRoundPlus } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ImportSummary } from "@/app/(app)/admin/import-export/xlsx/route";
 import { Table, Td, Th } from "@/components/data/DataTable";
@@ -37,6 +37,15 @@ function List<T>({ title, rows, head, cells }: { title: string; rows: T[]; head:
       </div>
     </details>
   );
+}
+
+const yesNo = (v: boolean | null) => (v === null ? null : v ? "yes" : "no");
+
+function graderCell(g: ImportSummary["graders"][number]): string {
+  if (g.status === "matched") return g.userName;
+  if (g.status === "ambiguous") return `ambiguous: ${g.candidates.map((c) => c.userName).join(", ")}`;
+  if (g.status === "pending") return "no account yet — kept until they join";
+  return "no active user";
 }
 
 /** Upload the grading workbook: dry run shows the diff; apply writes it (one transaction, audited). */
@@ -111,7 +120,8 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
           <p className="text-[0.8125rem]">
             {summary.mode === "apply" && summary.applied ? (
               <strong className="text-pass">
-                Applied: {summary.applied.codes} codes, {summary.applied.allocations} allocations, {summary.applied.marks} done marks.
+                Applied: {summary.applied.codes} codes, {summary.applied.allocations} allocations, {summary.applied.marks} done marks,{" "}
+                {summary.applied.pending} rows kept for graders without an account.
               </strong>
             ) : (
               <strong>Dry run — nothing was written.</strong>
@@ -121,15 +131,34 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
           </p>
           {summary.warnings.length > 0 && <p className="text-xs text-warn">{summary.warnings.join(" · ")}</p>}
           {summary.unknownTaskSheets.length > 0 && <p className="text-xs text-warn">Sheets with no matching task: {summary.unknownTaskSheets.join(", ")}</p>}
+          {summary.pending.length > 0 && (
+            <ul className="grid gap-1 rounded-[var(--panel-radius)] border border-rule bg-sunken px-3 py-2" aria-label="Graders without an account">
+              {summary.pending.map((p) => (
+                <li key={p.nameKey} className="flex items-center gap-2 text-[0.8125rem]">
+                  <UserRoundPlus className="size-4 shrink-0 text-ink-3" aria-hidden />
+                  <span>
+                    {p.label}
+                    {!p.isNew && <span className="text-ink-3"> · already kept from an earlier import</span>}
+                  </span>
+                </li>
+              ))}
+              <li className="text-xs text-ink-3">Invite them from Admin → Users and pick their name; their rows move to them on first sign-in.</li>
+            </ul>
+          )}
           <List
             title="Graders"
             rows={summary.graders}
             head={["In workbook", "Matches"]}
-            cells={(g) => [g.excelName, g.status === "matched" ? g.userName : g.status === "ambiguous" ? `ambiguous: ${g.candidates.map((c) => c.userName).join(", ")}` : "no active user"]}
+            cells={(g) => [g.excelName, graderCell(g)]}
           />
           <List title="Student codes" rows={summary.codes} head={["Student", "From", "To", "Conflict"]} cells={(c) => [c.student, c.from, c.to, c.conflict]} />
           <List title="Allocations" rows={summary.allocations} head={["Task", "Student", "Change", "From", "To"]} cells={(a) => [a.task, a.student, a.action, a.from, a.to]} />
-          <List title="Done / comments" rows={summary.marks} head={["Task", "Student", "Change", "Done", "Comments"]} cells={(m) => [m.task, m.student, m.action, m.done ? "yes" : "no", m.comments]} />
+          <List
+            title="Done / comments / HW submitted"
+            rows={summary.marks}
+            head={["Task", "Student", "Change", "Done", "HW submitted", "Overview", "Comments"]}
+            cells={(m) => [m.task, m.student, m.action, m.done ? "yes" : "no", yesNo(m.hwSubmitted), yesNo(m.overviewDone), m.comments]}
+          />
           <List title="Unmatched rows" rows={summary.unmatched} head={["Sheet", "Row", "Name", "Why"]} cells={(u) => [u.sheet, u.row, u.name, u.reason]} />
           <List
             title="Overview sheet disagrees with task sheets"

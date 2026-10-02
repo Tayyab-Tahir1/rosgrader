@@ -11,14 +11,16 @@ const noStore = { "cache-control": "no-store" };
 
 export interface ImportSummary {
   mode: "dry-run" | "apply";
-  applied?: { codes: number; allocations: number; marks: number };
+  applied?: { codes: number; allocations: number; marks: number; pending: number };
   matchedStudents: number;
   unmatched: ImportPlan["unmatchedStudents"];
   unknownTaskSheets: string[];
   graders: ImportPlan["graderMatches"];
   codes: { student: string; from: string | null; to: string | null; conflict: string | null }[];
   allocations: { task: string; student: string; action: string; from: string | null; to: string }[];
-  marks: { task: string; student: string; action: string; done: boolean; comments: string | null }[];
+  marks: { task: string; student: string; action: string; done: boolean; comments: string | null; hwSubmitted: boolean | null; overviewDone: boolean | null }[];
+  /** Graders without an account whose rows are kept for them ("Kept for Dimitris until they join (…)"). */
+  pending: ImportPlan["pendingGraders"];
   overviewMismatches: ImportPlan["overviewMismatches"];
   warnings: string[];
 }
@@ -32,7 +34,10 @@ function summarise(plan: ImportPlan, mode: ImportSummary["mode"]): ImportSummary
     graders: plan.graderMatches,
     codes: plan.codeChanges.map((c) => ({ student: c.student.name, from: c.from, to: c.to, conflict: c.conflict })),
     allocations: plan.allocationChanges.filter((a) => a.action !== "unchanged").map((a) => ({ task: a.task, student: a.student.name, action: a.action, from: a.from, to: a.to })),
-    marks: plan.markChanges.filter((m) => m.action !== "unchanged").map((m) => ({ task: m.task, student: m.student.name, action: m.action, done: m.done, comments: m.comments })),
+    marks: plan.markChanges
+      .filter((m) => m.action !== "unchanged")
+      .map((m) => ({ task: m.task, student: m.student.name, action: m.action, done: m.done, comments: m.comments, hwSubmitted: m.hwSubmitted, overviewDone: m.overviewDone })),
+    pending: plan.pendingGraders,
     overviewMismatches: plan.overviewMismatches,
     warnings: plan.warnings,
   };

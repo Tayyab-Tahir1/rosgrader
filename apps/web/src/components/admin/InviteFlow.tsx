@@ -33,7 +33,20 @@ const ROLE_CHOICES = [
 ] as const;
 
 /** Admin invite flow: choose the role first, optionally bind an email, pick expiry, then copy the one-time link. */
-export function InviteFlow({ action, defaultOpen = false, initialState = {} }: { action: InviteAction; defaultOpen?: boolean; initialState?: InviteFormState }) {
+/** A workbook grader without an account the invite can be "for" (their history moves to the new user). */
+export interface PendingGraderChoice {
+  id: number;
+  excelName: string;
+}
+
+interface InviteFlowProps {
+  action: InviteAction;
+  defaultOpen?: boolean;
+  initialState?: InviteFormState;
+  pendingGraders?: PendingGraderChoice[];
+}
+
+export function InviteFlow({ action, defaultOpen = false, initialState = {}, pendingGraders = [] }: InviteFlowProps) {
   const [open, setOpen] = useState(defaultOpen);
   const [formKey, setFormKey] = useState(0);
   const onOpenChange = (next: boolean) => {
@@ -48,13 +61,13 @@ export function InviteFlow({ action, defaultOpen = false, initialState = {} }: {
         </Button>
       </DialogTrigger>
       <DialogContent>
-        <InviteForm key={formKey} action={action} initialState={initialState} />
+        <InviteForm key={formKey} action={action} initialState={initialState} pendingGraders={pendingGraders} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function InviteForm({ action, initialState }: { action: InviteAction; initialState: InviteFormState }) {
+function InviteForm({ action, initialState, pendingGraders }: { action: InviteAction; initialState: InviteFormState; pendingGraders: PendingGraderChoice[] }) {
   const [state, formAction, pending] = useActionState(action, initialState);
   const [role, setRole] = useState<"grader" | "admin">(initialState.role ?? "grader");
   const [mode, setMode] = useState<"email" | "link">("email");
@@ -118,6 +131,22 @@ function InviteForm({ action, initialState }: { action: InviteAction; initialSta
           <option value="14">14 days</option>
         </NativeSelect>
       </div>
+      {pendingGraders.length > 0 && (
+        <div className="grid gap-1.5">
+          <Label htmlFor="pendingGraderId">5. This person is… (Excel grader name, optional)</Label>
+          <NativeSelect id="pendingGraderId" name="pendingGraderId" defaultValue="" className="w-64" aria-describedby="pendingGraderId-help">
+            <option value="">Nobody from the workbook</option>
+            {pendingGraders.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.excelName}
+              </option>
+            ))}
+          </NativeSelect>
+          <p id="pendingGraderId-help" className="text-xs text-ink-3">
+            Their rows from the imported workbook move to them when they first sign in; rows someone else holds now stay as history.
+          </p>
+        </div>
+      )}
       {state.error && (
         <p role="alert" className="text-[0.8125rem] text-danger">
           {state.error}

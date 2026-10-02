@@ -63,7 +63,7 @@ describe("sheet append when the student has no code (S19)", () => {
     const studentKey = unitsOf(getVersionForGrading(db, A, versionId)).find((u) => u.role === "student_code")!.key;
     const answers = { ...(r.grade.answers as Answers) };
     delete answers[studentKey];
-    db.update(grades).set({ answers }).where(eq(grades.id, gradeId)).run();
+    db.update(grades).set({ answers: answers as typeof grades.$inferInsert.answers }).where(eq(grades.id, gradeId)).run();
     db.update(students).set({ code: null, codeSource: null }).where(eq(students.id, s.id)).run();
   });
 

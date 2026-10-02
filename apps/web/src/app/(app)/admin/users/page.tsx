@@ -9,11 +9,12 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { seniorAdminId } from "@/lib/auth/admin-rules";
 import { listProposals } from "@/lib/auth/governance";
-import { listInvites } from "@/lib/auth/invites";
+import { availablePendingGraders, claimedExcelNames, listInvites } from "@/lib/auth/invites";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { listUsers, type UserView } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
+import { currentCourse } from "../../_lib/context";
 import { formatDateTime } from "@/lib/format";
 import {
   cancelProposalAction,
@@ -232,6 +233,9 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
     microsoft: new Map(users.map((u) => [u.id, { username: u.username, bound: u.msBound }])),
   };
   const manualLogin = manualLoginEnabled(db);
+  const course = await currentCourse();
+  const pendingGraders = course ? availablePendingGraders(db, actorOf(admin), course.id).map((p) => ({ id: p.id, excelName: p.excelName })) : [];
+  const excelNames = claimedExcelNames(db);
   const rows: UserRow[] = users.map((u) => ({
     key: u.id,
     name: u.fullName,
@@ -240,13 +244,14 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
     active: u.active,
     lastLogin: formatDateTime(u.lastLoginAt),
     code: u.graderCode,
+    excelNames: excelNames.get(u.id),
   }));
   return (
     <>
       <PageHeader
         title="Users & invites"
         description="Only invited people can use ROSGrader. Pick the role first, then send the one-time link."
-        actions={<InviteFlow action={createInviteAction} />}
+        actions={<InviteFlow action={createInviteAction} pendingGraders={pendingGraders} />}
       />
       {resent === "1" && (
         <p role="status" data-testid="invite-resent" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-pass/40 bg-pass-bg px-3 py-2 text-[0.8125rem] text-pass">
