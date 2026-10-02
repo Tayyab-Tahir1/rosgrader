@@ -135,3 +135,23 @@ test("--dry-run on a dirty non-main branch still previews, with warnings", () =>
   assert.match(res.stderr, /warning: .*main/);
   assert.match(res.stdout, /### Features/);
 });
+
+test("refuses to release a main that differs from origin/main (unpushed or unreviewed commits)", () => {
+  const dir = makeRepo();
+  const remote = mkdtempSync(path.join(tmpdir(), "release-remote-"));
+  git(remote, "init", "-q", "--bare", "-b", "main");
+  git(dir, "remote", "add", "origin", remote);
+  git(dir, "push", "-q", "origin", "main");
+  commit(dir, "feat: local only");
+  const res = run(dir, "minor");
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /origin\/main/);
+  git(dir, "push", "-q", "origin", "main");
+  assert.equal(run(dir, "minor").status, 0);
+});
+
+test("a malformed RELEASE_DATE is rejected", () => {
+  const res = spawnSync("node", [SCRIPT, "--dry-run", "minor"], { cwd: makeRepo(), encoding: "utf8", env: { ...process.env, RELEASE_DATE: "x\n## injected" } });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /RELEASE_DATE/);
+});

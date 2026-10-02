@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { makeSandbox } from "./sandbox.mjs";
@@ -212,6 +212,43 @@ describe("--update", () => {
   });
 });
 
+describe("failures after the point of no return", () => {
+  test("a failing systemctl restart still rolls back to the previous release and restores the DB", async () => {
+    sb.tag("v0.9.0", { migrations: 3 });
+    sb.deploy("v0.9.0");
+    sb.tag("v0.10.0", { migrations: 4 });
+    writeFileSync(path.join(sb.base, "FAIL_RESTART_ONCE"), "");
+    const res = await sb.run(["--update", "v0.10.0"]);
+    assert.notEqual(res.code, 0);
+    assert.equal(sb.current(), "v0.9.0");
+    assert.equal(sb.db(), "level=3");
+    assert.match(res.out, /rolled back/i);
+    assert.ok(!existsSync(path.join(sb.root, "shared/update.lock")));
+  });
+
+  test("an interrupt (SIGTERM) while switching rolls back instead of leaving the site down", async () => {
+    sb.tag("v0.9.0", { migrations: 3 });
+    sb.deploy("v0.9.0");
+    sb.tag("v0.10.0", { migrations: 4 });
+    // The fake systemctl hangs on `restart`, so the update is mid-switch when it is terminated.
+    writeFileSync(
+      path.join(sb.base, "bin/systemctl"),
+      `#!/usr/bin/env bash\necho "$*" >> "${sb.base}/systemctl.log"\nif [[ "$*" == *"restart"* && ! -e "${sb.base}/SEEN" ]]; then touch "${sb.base}/SEEN"; sleep 3; fi\ncase "$*" in *is-active*) echo active;; esac\n`,
+    );
+    const { spawn } = await import("node:child_process");
+    const child = spawn(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "bin", "rosgrader"), ["--update", "v0.10.0"], { env: sb.env });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    for (let i = 0; i < 100 && !existsSync(path.join(sb.base, "SEEN")); i++) await new Promise((r) => setTimeout(r, 100));
+    child.kill("SIGTERM");
+    await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(sb.current(), "v0.9.0", out);
+    assert.equal(sb.db(), "level=3", out);
+    assert.match(out, /interrupted/i);
+  });
+});
+
 describe("--rollback", () => {
   async function twoReleases({ oldLevel, newLevel }) {
     sb.tag("v0.9.0", { migrations: oldLevel });
@@ -247,6 +284,15 @@ describe("--rollback", () => {
     assert.equal(sb.current(), "v0.9.0");
     assert.equal(sb.db(), "level=3");
     assert.ok(backups().some((f) => f.startsWith("pre-rollback-")), "the DB being replaced is kept first");
+  });
+
+  test("a failed pre-rollback backup changes nothing and leaves no lock", async () => {
+    await twoReleases({ oldLevel: 3, newLevel: 3 });
+    writeFileSync(path.join(sb.base, "FAIL_BACKUP"), "");
+    const res = await sb.run(["--rollback"]);
+    assert.notEqual(res.code, 0);
+    assert.equal(sb.current(), "v0.10.0");
+    assert.ok(!existsSync(path.join(sb.root, "shared/update.lock")));
   });
 
   test("refuses when there is no previous release", async () => {
@@ -341,6 +387,49 @@ describe("status, logs, help", () => {
     const bad = await sb.run(["frobnicate"]);
     assert.notEqual(bad.code, 0);
     assert.match(bad.out, /usage/i);
+  });
+});
+
+describe("hardening", () => {
+  test("a tag that was moved on origin is refused instead of silently re-deployed", async () => {
+    sb.tag("v0.9.0");
+    sb.deploy("v0.9.0");
+    sb.tag("v0.9.1");
+    assert.equal((await sb.run(["--check"])).code, 0);
+    execFileSync("git", ["tag", "-d", "v0.9.1"], { cwd: sb.src });
+    writeFileSync(path.join(sb.src, "moved.txt"), "retagged");
+    execFileSync("git", ["add", "-A"], { cwd: sb.src });
+    execFileSync("git", ["-c", "user.email=t@e.test", "-c", "user.name=T", "commit", "-q", "-m", "evil"], { cwd: sb.src });
+    execFileSync("git", ["tag", "-a", "v0.9.1", "-m", "moved"], { cwd: sb.src });
+    const res = await sb.run(["--check"]);
+    assert.notEqual(res.code, 0);
+    assert.match(res.out, /cannot fetch tags/i);
+  });
+
+  test("the data directories and backups are private (umask 077)", async () => {
+    sb.tag("v0.9.0");
+    const res = await sb.run(["--update", "v0.9.0"], {});
+    assert.equal(res.code, 0, res.out);
+    const mode = (p) => (statSync(p).mode & 0o777).toString(8);
+    assert.equal(mode(path.join(sb.root, "shared")), "700");
+    assert.equal(mode(path.join(sb.root, "shared/update.log")), "600");
+  });
+
+  test("credentials embedded in the repo URL never reach the terminal or update.log", async () => {
+    const res = await sb.run(["--check"], { env: { RG_REPO: "https://user:s3cr3tpw@127.0.0.1:1/x.git" } });
+    assert.notEqual(res.code, 0);
+    assert.doesNotMatch(res.out, /s3cr3tpw/);
+    assert.doesNotMatch(readFileSync(path.join(sb.root, "shared/update.log"), "utf8"), /s3cr3tpw/);
+  });
+
+  test("control characters in a changelog are not printed raw by --check", async () => {
+    sb.tag("v0.9.0");
+    sb.deploy("v0.9.0");
+    sb.tag("v0.9.1", { changelog: "- ok \u001b[2J\u001b]0;pwned\u0007 done" });
+    const res = await sb.run(["--check"]);
+    assert.equal(res.code, 0, res.out);
+    assert.ok(!/[\u0000-\u0008\u000b-\u001f\u007f]/.test(res.stdout.replace(/\n/g, "")), "no control characters");
+    assert.match(res.stdout, /ok .* done/);
   });
 });
 

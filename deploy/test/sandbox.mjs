@@ -36,6 +36,7 @@ export async function makeSandbox({ spaces = true } = {}) {
 
   // --- fake tools -----------------------------------------------------------------------------------------------
   script(path.join(bin, "systemctl"), `echo "$*" >> "${base}/systemctl.log"
+if [ -e "${base}/FAIL_RESTART_ONCE" ] && [[ "$*" == *"restart rosgrader.target"* ]]; then rm "${base}/FAIL_RESTART_ONCE"; echo "bus error" >&2; exit 1; fi
 case "$*" in *is-active*) echo active;; esac`);
   script(path.join(bin, "journalctl"), `echo "$*" >> "${base}/journalctl.log"`);
   script(path.join(bin, "build"), `# $1 = release dir
@@ -46,7 +47,7 @@ touch "$1/BUILT"`);
 level() { sed -n 's/^level=//p' "$1" 2>/dev/null || echo 0; }
 case "$op" in
   level) if [ -f "$1" ]; then level "$1"; else echo 0; fi ;;
-  backup) cp "$1" "$2" ;;
+  backup) if [ -e "${base}/FAIL_BACKUP" ]; then echo "disk full" >&2; exit 1; fi; cp "$1" "$2" ;;
   migrate) n=$(grep -c '"tag"' "$WEBDIR/drizzle/meta/_journal.json")
     if [ "$(level "$1" || echo 0)" -lt "$n" ]; then
       if [ -f "$1" ]; then sed -i.bak "s/^level=.*/level=$n/" "$1" && rm -f "$1.bak"; else echo "level=$n" > "$1"; fi

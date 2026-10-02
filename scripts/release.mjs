@@ -51,6 +51,17 @@ function require(ok, message) {
 require(!git("status", "--porcelain"), "the working tree must be clean (commit or stash first)");
 require(git("rev-parse", "--abbrev-ref", "HEAD") === "main", "releases are made from the main branch");
 
+function remoteMain() {
+  try {
+    return git("rev-parse", "--verify", "-q", "origin/main");
+  } catch {
+    return "";
+  }
+}
+
+const upstream = remoteMain();
+require(!upstream || upstream === git("rev-parse", "HEAD"), "local main differs from origin/main (push or pull first, so only reviewed commits are tagged)");
+
 const current = readJson("package.json").version;
 let next;
 try {
@@ -65,6 +76,7 @@ const previous = lastTag();
 const range = previous ? `${previous}..HEAD` : "HEAD";
 const subjects = git("log", range, "--no-merges", "--format=%s").split("\n").filter(Boolean);
 const date = process.env.RELEASE_DATE || new Date().toISOString().slice(0, 10);
+if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail("RELEASE_DATE must look like 2026-10-02");
 const section = renderSection(next, date, groupCommits(subjects));
 
 process.stdout.write(`${dryRun ? "[dry run] " : ""}v${current} → ${tag} (commits since ${previous || "the beginning"})\n\n${section}\n`);

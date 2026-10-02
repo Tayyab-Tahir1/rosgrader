@@ -14,6 +14,9 @@ git show --stat HEAD && git tag -n    # check the chore(release) commit and the 
 git push origin main vX.Y.Z           # the script only prints this line; it never pushes
 ```
 
+The script refuses to run (apart from `--dry-run`, which only warns) unless the tree is clean, you are on `main`, and
+local `main` equals `origin/main` — so only pushed commits are tagged.
+
 The script bumps `version` in the root and `apps/web` `package.json` (and the lockfile entry), writes the new
 `CHANGELOG.md` section from the conventional commits since the last tag (`feat`, `fix`, `perf`, `refactor` grouped;
 `docs`, `test`, `chore` left out; `!` marks breaking changes), commits `chore(release): vX.Y.Z` and creates the
@@ -40,7 +43,7 @@ rosgrader --update               # latest tag; or: rosgrader --update v0.10.0
 5. stops web, runs the migrations, switches `current`, installs the release's unit files and CLI, restarts
    `rosgrader.target`;
 6. waits (up to 90 s) for web `/healthz`, relay `/healthz` and checker `/health`;
-7. **if anything fails after step 5 starts**: switches `current` back, restores the pre-update backup *only if
+7. **if anything fails after step 5 starts** (including a failed `systemctl` call, or Ctrl-C / a dropped ssh session): switches `current` back, restores the pre-update backup *only if
    migrations ran*, restarts, and prints what happened. A build or backup failure changes nothing at all.
 
 Then it prunes to the last 3 releases (always keeping `current` and `previous`).
@@ -61,6 +64,7 @@ restored and no data is lost. Rolling back twice rolls forward again.
 | Symptom | Fix |
 |---|---|
 | "a previous update did not finish" | The machine or the session died mid-update. Read `shared/update.log`, run `rosgrader status`, decide which release should be live (`--rollback` or `--update`), then `rosgrader unlock` (it refuses while the process is alive). |
+| "cannot fetch tags … would clobber existing tag" | A release tag was moved on GitHub after newpc saw it. Do not deploy it. Find out who moved it; tags are immutable, so publish a new patch release instead. |
 | "build failed" | Nothing changed. The log's last lines are printed; the full output is in `shared/update.log`. Fix, tag a new patch release, update again. |
 | Rolled back, but health also fails | The lock stays. `rosgrader logs web`, `rosgrader status`; the env file or a unit may be wrong. |
 | Update succeeded, app misbehaves | `rosgrader --rollback` (read the data-loss warning). |

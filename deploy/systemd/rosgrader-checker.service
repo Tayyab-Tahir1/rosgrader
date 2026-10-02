@@ -2,6 +2,8 @@
 Description=ROSGrader checker (FastAPI on 127.0.0.1:7791)
 After=network-online.target
 PartOf=rosgrader.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -11,8 +13,12 @@ Environment=CHECKER_PORT=7791
 Environment=CHECKER_DATA_ROOT=%h/Projects/rosgrader/shared/data
 EnvironmentFile=%h/.config/rosgrader/env
 ExecStart=%h/Projects/rosgrader/current/services/checker/.venv/bin/python -m checker
+# Only the web app needs these; the env file is shared. (Defence in depth: same-uid code can still read the file.)
+UnsetEnvironment=ROSGRADER_SECRET_KEY ROSGRADER_BOOTSTRAP_ADMIN_EMAIL SMTP_USER SMTP_APP_PASSWORD GOOGLE_SA_JSON
 Restart=on-failure
 RestartSec=5
+UMask=0077
+LimitCORE=0
 # The sandbox (bubblewrap + systemd-run --user --scope) needs unprivileged user namespaces, so no
 # NoNewPrivileges here; student code only ever runs inside bwrap with --clearenv.
 MemoryMax=2G

@@ -9,6 +9,8 @@
 #   shared/update.log   every run is logged here; shared/update.lock exists while an update is in flight
 # Secrets live in ~/.config/rosgrader/env, which this tool never reads, prints or logs.
 set -euo pipefail
+# Everything this tool creates (backups hold student data, update.log, release dirs) is private to the user.
+umask 077
 
 ROOT=${ROSGRADER_ROOT:-$HOME/Projects/rosgrader}
 RELEASES=$ROOT/releases
@@ -41,6 +43,11 @@ PREV=""
 OLD_PREVIOUS=""
 BACKUP_FILE=""
 MIGRATED=0
+PONR=0   # point of no return reached (web stopped); a non-zero exit from here on triggers the rollback
+DONE=0
+
+# Strip user:password@ from URLs in anything we print or log.
+redact() { sed -E 's#(://)[^/@[:space:]]*@#\1#g'; }
 
 stamp() { date '+%Y-%m-%dT%H:%M:%S%z'; }
 file_stamp() { date '+%Y%m%d-%H%M%S'; }
@@ -74,6 +81,13 @@ USAGE
 
 cleanup() {
   local code=$?
+  set +e
+  trap '' INT TERM   # a second Ctrl-C must not interrupt the rollback
+  if [ "$PONR" = 1 ] && [ "$DONE" = 0 ]; then
+    [ "$code" -ge 128 ] && warn "interrupted"
+    [ "$code" -eq 0 ] && code=1
+    recover "update to $TARGET did not complete (exit $code)"
+  fi
   if [ -n "$PARTIAL_DIR" ] && [ -d "$PARTIAL_DIR" ]; then rm -rf -- "$PARTIAL_DIR"; fi
   if [ "$LOCK_HELD" = 1 ] && [ "$KEEP_LOCK" = 0 ]; then rm -rf -- "$LOCK"; fi
   return "$code"
@@ -98,14 +112,17 @@ git_sha() { git -C "$1" rev-parse --short HEAD 2>/dev/null || echo unknown; }
 # ---- mirror of the origin repo ----------------------------------------------------------------------------------
 
 fetch_mirror() {
+  local out
   mkdir -p "$ROOT"
   if [ ! -d "$MIRROR" ]; then
-    info "cloning $REPO"
-    git clone --quiet --bare "$REPO" "$MIRROR" || die "cannot clone $REPO (is the deploy key installed?)"
+    info "cloning $(printf '%s' "$REPO" | redact)"
+    out=$(git clone --quiet --bare "$REPO" "$MIRROR" 2>&1) \
+      || die "cannot clone $(printf '%s' "$REPO" | redact) (is the deploy key installed?): $(printf '%s' "$out" | redact)"
   fi
   git --git-dir="$MIRROR" remote set-url origin "$REPO"
-  git --git-dir="$MIRROR" fetch --quiet --prune --force origin '+refs/tags/*:refs/tags/*' \
-    || die "cannot fetch tags from $REPO"
+  # No --force: a tag that moved on origin is refused instead of silently redeploying different code.
+  out=$(git --git-dir="$MIRROR" fetch --quiet --prune origin 'refs/tags/*:refs/tags/*' 2>&1) \
+    || die "cannot fetch tags from $(printf '%s' "$REPO" | redact): $(printf '%s' "$out" | redact)"
 }
 
 # Release tags, highest version first.
@@ -128,7 +145,7 @@ acquire_lock() {
     local pid
     pid=$(lock_field pid)
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then die "another rosgrader update is running (pid $pid)"; fi
-    die "a previous update did not finish (target $(lock_field target), phase $(lock_field phase)). It is half-done: check $LOG, make sure the site and the database are in the state you want, then run: rosgrader unlock"
+    die "a previous update did not finish (target $(lock_field target), phase $(lock_field phase)). It is half-done: check $LOG, the services may be stopped and the database may already be migrated, so make sure the site and the database are in the state you want (rosgrader status; rosgrader --rollback), then run: rosgrader unlock"
   fi
   LOCK_HELD=1
   set_phase started
@@ -253,6 +270,9 @@ prune_daily() {
   done
 }
 
+# After the point of no return a failure ends the run; the EXIT trap (cleanup) performs the rollback.
+fail_update() { warn "$1"; exit 1; }
+
 # Back to the previous release after a failed update. Always returns non-zero (the update failed).
 recover() {
   warn "$1"
@@ -301,7 +321,8 @@ cmd_update() {
 
   set_phase fetching
   mkdir -p "$RELEASES" "$DATA" "$BACKUPS"
-  if [ ! -e "$rel/.rg-complete" ]; then
+  # The marker records the commit that was built: a tag that now points elsewhere forces a rebuild.
+  if [ "$(cat "$rel/.rg-complete" 2>/dev/null || true)" != "$(git --git-dir="$MIRROR" rev-parse "refs/tags/$target^{commit}")" ]; then
     rm -rf -- "$rel"
     PARTIAL_DIR=$rel
     git clone --quiet --branch "$target" "$MIRROR" "$rel" || die "cannot check out $target"
@@ -312,7 +333,7 @@ cmd_update() {
       tail -n 25 "$LOG" >&2
       die "build of $target failed; nothing was changed"
     fi
-    touch "$rel/.rg-complete"
+    git -C "$rel" rev-parse HEAD >"$rel/.rg-complete"
     PARTIAL_DIR=""
   fi
 
@@ -326,15 +347,13 @@ cmd_update() {
 
   # Point of no return: from here a failure triggers the automatic rollback.
   KEEP_LOCK=1
+  PONR=1
   set_phase stopping
   sctl stop rosgrader-web || true
   before=$(dbtool "$rel" level "$DB" || echo 0)
   set_phase migrating
   MIGRATED=1
-  if ! dbtool "$rel" migrate "$DB" >>"$LOG" 2>&1; then
-    recover "migrations failed"
-    return 1
-  fi
+  dbtool "$rel" migrate "$DB" >>"$LOG" 2>&1 || fail_update "migrations failed"
   after=$(dbtool "$rel" level "$DB" || echo 0)
   if [ "$after" = "$before" ]; then MIGRATED=0; fi
   info "migrations: database level $before -> $after"
@@ -345,11 +364,9 @@ cmd_update() {
   sync_units "$rel"
   sctl restart rosgrader.target
   set_phase health-check
-  if ! wait_healthy; then
-    recover "health check of $target failed"
-    return 1
-  fi
+  wait_healthy || fail_update "health check of $target failed"
 
+  DONE=1
   sync_cli "$rel"
   prune_releases
   KEEP_LOCK=0
@@ -384,10 +401,10 @@ cmd_rollback() {
     fi
   fi
 
-  KEEP_LOCK=1
   if [ -f "$DB" ]; then
-    dbtool "$RELEASES/$cur" backup "$DB" "$BACKUPS/pre-rollback-$cur-$(file_stamp).sqlite" || die "could not back up the current database"
+    dbtool "$RELEASES/$cur" backup "$DB" "$BACKUPS/pre-rollback-$cur-$(file_stamp).sqlite" || die "could not back up the current database; nothing was changed"
   fi
+  KEEP_LOCK=1
   set_phase rolling-back
   sctl stop rosgrader.target || true
   if [ -n "$backup" ]; then restore_db "$BACKUPS/$backup"; info "database restored from $backup"; fi
@@ -428,7 +445,8 @@ cmd_check() {
   if [ -z "$newer" ]; then info "up to date (${cur:-nothing deployed})"; return 0; fi
   latest=$(printf '%s\n' $newer | head -n 1)
   echo "Installed: ${cur:-none}. Newer releases:$newer"
-  changelog=$(git --git-dir="$MIRROR" show "$latest:CHANGELOG.md" 2>/dev/null || true)
+  # Changelog text comes from commit subjects: never print control characters raw.
+  changelog=$(git --git-dir="$MIRROR" show "$latest:CHANGELOG.md" 2>/dev/null | tr -d '\000-\010\013-\037\177' || true)
   for tag in $newer; do
     printf '\n'
     printf '%s\n' "$changelog" | awk -v h="## $tag " 'index($0, h) == 1 { on = 1; print; next } /^## / { on = 0 } on'

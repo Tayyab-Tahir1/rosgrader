@@ -122,3 +122,14 @@ test("rejects an admin email that is not a plain address (it is written into a s
   }
   assert.ok(!existsSync(sb.envFile));
 });
+
+test("pins GitHub's published ed25519 host key and refuses unknown hosts", () => {
+  const sb = sandbox();
+  install(sb);
+  const hosts = path.join(sb.home, ".ssh/known_hosts");
+  const fingerprint = execFileSync("ssh-keygen", ["-lf", hosts], { encoding: "utf8" });
+  assert.match(fingerprint, /SHA256:\+DiY3wvvV6TuJJhbpZisF\/zLDA0zPMSvHdkr4UvCOqU github\.com \(ED25519\)/);
+  assert.match(readFileSync(path.join(sb.home, ".ssh/config"), "utf8"), /StrictHostKeyChecking yes/);
+  install(sb);
+  assert.equal(readFileSync(hosts, "utf8").match(/^github\.com ssh-ed25519 /gm).length, 1, "pinned once");
+});
