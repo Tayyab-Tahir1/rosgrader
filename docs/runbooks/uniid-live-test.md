@@ -82,6 +82,24 @@ whose Security info lists a passkey and Microsoft Authenticator (the user's own)
 5. Afterwards: restart the relay without `RELAY_TRACE_PROOFS`, and in a follow-up commit turn the confirmed `// ?`
    marks in `selectors.ts` into `// ✔`.
 
+**Seen in the first live check (2026-10-02, v0.11.0, the user's account; structure only).**
+- Email page: the combined page (`#i0116`, `#i0118`, `#idSIButton9`). ✔
+- Attempt 1:
+  - After the credentials, `login.microsoft.com` showed a passkey page (heading "Face, fingerprint, PIN or security key").
+  - Its controls were `button#idBtn_Back` and the footer's `a#ftrTerms`, `a#ftrPrivacy` and `a#moreOptions[role=button]` ("…").
+  - There was **no other-way link**, so the attempt ended with `needs_browser`.
+  - Since then: the relay clicks **Back** once in that case (`#idBtn_Back`, or a button reading "Back"). This shares the once-per-attempt other-way budget. The log gets `driver.other_way {via: "back"}` and then `driver.after_other_way {via, kind}` with the page kind Back led to. A passkey page again still ends with `needs_browser` / `passkey_loop`.
+- Attempts 2 and 3:
+  - `login.microsoftonline.com` showed the **new-UI "Approve sign in"** page, with the action "Sign in another way" and the same footer.
+  - The relay did not know that page and showed it as a guided step. The user approved on the phone, then came `kmsi` (`#KmsiCheckboxField`, `#idBtn_Back`, `#idSIButton9` ✔), then `moodle_home` ✔.
+  - Since then:
+    - A heading of exactly "Approve sign in" is recognised as `push`. It becomes `number_match` when a 1–3 digit number is visible: `#idRichContext_DisplaySign` / `.displaySign` first, otherwise any visible element whose own text is only 1–3 digits, outside the footer, links and buttons.
+    - "Sign in another way" is found by its text (no known id), also for **Use a verification code instead**.
+    - With `RELAY_TRACE_PROOFS=1` the page adds one `driver.approve_shape` line. It holds the tag, id, classes and role of the digit element(s) and of the "Sign in another way" control, never the digits or texts.
+
+For the next live check: confirm `driver.after_other_way` after Back, and the `driver.approve_shape` line. Then set the
+number's real selector in `MS.numberDisplay` and turn the `// ? (live 2026-10-02: seen)` marks into `// ✔`.
+
 If it fails: note `code`/`detail`, rerun with `RELAY_HEADLESS=0`, open DevTools on the stuck page, and compare the
 ids/texts with `services/relay/src/selectors.ts` (entries marked `?` are unverified). Patch the table there.
 
