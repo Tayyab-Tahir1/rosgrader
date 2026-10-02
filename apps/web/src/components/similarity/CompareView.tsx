@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, ChevronUp, Copy } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -45,6 +45,7 @@ function Column({
   scrollRef,
   onScroll,
   studentId,
+  fileSwitch,
 }: {
   title: string;
   path: string;
@@ -54,6 +55,8 @@ function Column({
   scrollRef: (el: HTMLDivElement | null) => void;
   onScroll: () => void;
   studentId: number | "mine";
+  /** Replaces the path in the header: a switcher between the peer's files that match. */
+  fileSwitch?: ReactNode;
 }) {
   const lines = useHighlightedLines(path, text);
   return (
@@ -61,9 +64,11 @@ function Column({
       <header className="flex items-center gap-2 border-b border-rule bg-sunken px-3 py-1.5">
         {swatch && <span aria-hidden className={cn("size-2.5 shrink-0 rounded-full", swatch.bar)} />}
         <span className="truncate text-[0.8125rem] font-medium">{title}</span>
-        <span className="ml-auto truncate font-mono text-xs text-ink-3" title={path}>
-          {path}
-        </span>
+        {fileSwitch ?? (
+          <span className="ml-auto truncate font-mono text-xs text-ink-3" title={path}>
+            {path}
+          </span>
+        )}
       </header>
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-surface font-mono text-[0.78rem] leading-5" tabIndex={0} aria-label={`Source of ${path}`}>
         <div className="min-w-max" style={{ paddingTop: PAD_TOP, paddingBottom: PAD_TOP }}>
@@ -112,21 +117,28 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
   const [file, setFile] = useState(initial.file);
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const [section, setSection] = useState<number | null>(null);
+  // Which peer file to open: the one covering `line` of this student's file (until another file is chosen), or the viewer's pick
+  const [hintLine, setHintLine] = useState<number | null>(initial.line ?? null);
+  const [peerFiles, setPeerFiles] = useState<Record<number, string>>({});
   const wantedLine = useRef<number | null>(initial.line ?? null);
 
-  const latest = useRef(0);
   const key = peerIds.join(",");
+  const picks = Object.entries(peerFiles).map(([id, path]) => `${id}:${path}`).join("\n");
   useEffect(() => {
     if (!key) return;
-    const seq = ++latest.current;
-    fetch(`${base}/peer?peers=${key}&file=${encodeURIComponent(file)}`)
+    const controller = new AbortController();
+    const query = [`peers=${key}`, `file=${encodeURIComponent(file)}`, ...(hintLine !== null ? [`line=${hintLine}`] : []), ...(picks ? picks.split("\n").map((p) => `pf=${encodeURIComponent(p)}`) : [])];
+    fetch(`${base}/peer?${query.join("&")}`, { signal: controller.signal })
       .then(async (res) => {
         const body = (await res.json().catch(() => ({}))) as PeerCopies & { error?: string };
-        if (seq !== latest.current) return;
+        if (controller.signal.aborted) return;
         setLoaded(res.ok ? { state: "ready", data: body } : { state: "error", message: body.error ?? "Could not open the files" });
       })
-      .catch(() => seq === latest.current && setLoaded({ state: "error", message: "Could not open the files" }));
-  }, [base, file, key]);
+      .catch(() => {
+        if (!controller.signal.aborted) setLoaded({ state: "error", message: "Could not open the files" });
+      });
+    return () => controller.abort();
+  }, [base, file, key, hintLine, picks]);
 
   const toggle = (id: number) => {
     const next = peerIds.includes(id) ? peerIds.filter((x) => x !== id) : [...peerIds, id];
@@ -239,6 +251,8 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
             onChange={(e) => {
               setLoaded({ state: "loading" });
               setSection(null);
+              setHintLine(null);
+              setPeerFiles({});
               setFile(e.target.value);
             }}
           >
@@ -321,6 +335,27 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
                 marks={model.theirs[i]}
                 swatch={peerColor(peerIds.indexOf(p.studentId))}
                 studentId={p.studentId}
+                fileSwitch={
+                  p.options.length > 1 ? (
+                    <NativeSelect
+                      className="ml-auto max-w-[55%]"
+                      aria-label={`${p.name}'s file`}
+                      data-testid="compare-peer-file"
+                      value={p.entryPath}
+                      onChange={(e) => {
+                        setLoaded({ state: "loading" });
+                        setSection(null);
+                        setPeerFiles((prev) => ({ ...prev, [p.studentId]: e.target.value }));
+                      }}
+                    >
+                      {p.options.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  ) : undefined
+                }
                 scrollRef={(el) => {
                   boxes.current[i + 1] = el;
                 }}

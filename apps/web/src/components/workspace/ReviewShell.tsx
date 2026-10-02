@@ -54,7 +54,8 @@ export function ReviewShell(props: ReviewShellProps) {
   const [tab, setTab] = useState("code");
   const [jump, setJump] = useState<{ path: string; line: number; seq: number } | null>(null);
   const images = entries.filter((e) => e.kind === "image");
-  const similar = useMemo(() => analysis.similarity.filter((s) => s.level !== "none"), [analysis.similarity]);
+  const similar = useMemo(() => analysis.similarity.filter((s) => s.level !== "none" && !s.stale), [analysis.similarity]);
+  const resubmitted = useMemo(() => analysis.similarity.filter((s) => s.level !== "none" && s.stale), [analysis.similarity]);
   const flagged = similar.length;
 
   // ── copy review: which files and lines match other students
@@ -161,6 +162,11 @@ export function ReviewShell(props: ReviewShellProps) {
           </Button>
         </div>
       </div>
+      {resubmitted.length > 0 && (
+        <p role="note" data-testid="copy-stale" className="border-b border-warn/30 bg-warn-bg px-4 py-1.5 text-xs text-warn">
+          Peer resubmitted — re-analyse to compare: {resubmitted.map((s) => s.name).join(", ")}. Their earlier match is not shown until the analysis is run again.
+        </p>
+      )}
       {props.fullSheet ? (
         <div className="relative min-h-0 flex-1 overflow-auto bg-bg">
           {props.fullSheet}

@@ -46,7 +46,7 @@ export function ReviewClient({ shell, sheet, panelExtra }: { shell: Omit<ReviewS
     setCompareOpen(true);
   }, []);
 
-  const similar = useMemo(() => shell.analysis.similarity.filter((s) => s.level !== "none"), [shell.analysis.similarity]);
+  const similar = useMemo(() => shell.analysis.similarity.filter((s) => s.level !== "none" && !s.stale), [shell.analysis.similarity]);
   const copyChip =
     similar.length > 0 ? (
       <CopyButtonChip

@@ -1,3 +1,4 @@
+import { peerVersionsOf } from "./peers";
 import { type CheckerReport, parseReport } from "./report";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -58,7 +59,7 @@ export class CheckerClient {
     }
     const report = parseReport(body);
     if (!report) throw new CheckerError("The checker's report does not match the expected contract (schema_version 1)");
-    return report;
+    return { ...report, peer_versions: peerVersionsOf(req.peerPaths) };
   }
 }
 

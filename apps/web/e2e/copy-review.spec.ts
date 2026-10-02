@@ -1,9 +1,9 @@
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
-import { allocations, users } from "@/lib/db/schema";
+import { allocations, submissions, users } from "@/lib/db/schema";
 import { closeContexts, newContext } from "./support/contexts";
-import { e2eDb, prepareReview, seedCourse } from "./support/seed";
+import { e2eDb, gradeForScreens, prepareReview, seedCourse } from "./support/seed";
 
 /**
  * Copy review on a synthetic course where Students 01, 09 and 17 hold the same archive (a group of three; the fake
@@ -227,4 +227,36 @@ test("with the keyboard alone: ] to a section, Enter into its popover, Enter on 
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("compare-dialog").getByTestId("compare-column")).toHaveCount(3);
   await expect(page.getByTestId("compare-section-state")).toContainText("Section 2 of 2");
+});
+
+test("the reviewer's list shows 'Copy group of 3' on a submitted grade of a student in the group", async ({ browser }) => {
+  gradeForScreens(demo, 0); // Student 01's grader submits: the grade waits in the review list
+  const page = await signIn(browser, ADMIN);
+  await page.goto(`/admin/review?tab=to_review&task=${t2()}`);
+  const row = page.getByTestId("review-row").filter({ hasText: s01().fullName });
+  const chip = row.getByTestId("copy-group-chip");
+  await expect(chip).toHaveText("Copy group of 3");
+  await expect(chip).toHaveAttribute("title", new RegExp(demo.students[8].fullName));
+  // every chip on the list belongs to the one group; rows of students outside it have none
+  for (const text of await page.getByTestId("copy-group-chip").allTextContents()) expect(text).toBe("Copy group of 3");
+  const rows = await page.getByTestId("review-row").count();
+  expect(await page.getByTestId("copy-group-chip").count()).toBeLessThanOrEqual(rows);
+});
+
+test("a peer who resubmits drops out of the notice, the compare view and the group until re-analysis", async ({ browser }) => {
+  const db = e2eDb();
+  const peer = demo.students[8];
+  const sub = db.select().from(submissions).where(and(eq(submissions.taskId, t2()), eq(submissions.studentId, peer.id))).get()!;
+  db.update(submissions).set({ versionHash: `${sub.versionHash}-resubmitted` }).where(eq(submissions.id, sub.id)).run();
+  const page = await signIn(browser, ALPHA);
+  await page.goto(`/review/${t2()}/${s01().id}?view=1`);
+  await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByTestId("copy-stale")).toContainText(`Peer resubmitted — re-analyse to compare: ${peer.fullName}`);
+  const api = await page.request.get(`/review/${t2()}/${s01().id}/peer?peers=${peer.id}&file=random_walker.py`);
+  expect(api.status()).toBe(400);
+  expect(((await api.json()) as { error: string }).error).toContain("Peer resubmitted — re-analyse to compare");
+  const still = await page.request.get(`/review/${t2()}/${s01().id}/peer?peers=${demo.students[16].id}&file=random_walker.py`);
+  expect(still.status()).toBe(200);
+  await page.goto(`/queue/${t2()}`);
+  await expect(page.locator(`[data-testid=queue-row][data-student="${s01().fullName}"]`).getByTestId("copy-group-chip")).toHaveText("Copy group of 2");
 });

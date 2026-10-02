@@ -1,7 +1,22 @@
 import { copyFile, link, mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { isInside, safeSegment } from "@/lib/files/paths";
-import { peerDirName } from "./report";
+import { peerDirName, peerStudentId } from "./report";
+
+/** The version part of a peer's file name (dots would end it early, so they become underscores). */
+export function peerVersionTag(version: string): string {
+  return safeSegment(version, "v0").replace(/\./g, "_");
+}
+
+/** `student-<id>` → version tag, for the peer archives an analysis was given (see `preparePeers`). Others are skipped. */
+export function peerVersionsOf(peerPaths: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of peerPaths) {
+    const m = /^(student-\d+)\.([^.]+)\./.exec(path.basename(p));
+    if (m && peerStudentId(m[1]) !== null) out[m[1]] = m[2];
+  }
+  return out;
+}
 
 /**
  * The checker names a peer after its file name up to the first dot, so each peer archive is exposed as
@@ -15,7 +30,7 @@ export async function preparePeers(dataDir: string, taskId: number, peers: { stu
   const out: string[] = [];
   for (const p of peers) {
     const ext = path.extname(p.file).toLowerCase().replace(/[^.a-z0-9]/g, "") || ".zip";
-    const name = `${peerDirName(p.studentId)}.${safeSegment(p.version, "v0").replace(/\./g, "_")}${ext}`;
+    const name = `${peerDirName(p.studentId)}.${peerVersionTag(p.version)}${ext}`;
     const target = path.join(dir, name);
     if (!isInside(dir, target)) continue;
     for (const old of existing) {

@@ -1,12 +1,14 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { activeUser, assertStudentAccess } from "@/lib/allocation/access";
 import { assertRotationConfirmedToView } from "@/lib/allocation/drops";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
-import { type LineRange, sameFile } from "@/lib/checker-client/regions";
-import { parseReport, similarityHits, similarityLevel, type SimilarityLevel } from "@/lib/checker-client/report";
+import { peerVersionTag } from "@/lib/checker-client/peers";
+import { type LineRange, type MatchedRegion, sameFile } from "@/lib/checker-client/regions";
+import { parseReport, type SimilarityHit, similarityHits, similarityLevel, type SimilarityLevel } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
 import { allocations, analysisRuns, grades, students, submissions, users } from "@/lib/db/schema";
+import { versionHashOf } from "@/lib/moodle/sync";
 import { cachedSubmission, currentAnalysis } from "./analysis";
 import { taskSettingsOf } from "./settings";
 import { cleanEntryPath, listSubmission, readSubmissionEntry, type TreeEntry } from "./submission-view";
@@ -103,25 +105,55 @@ function anchorOf(group: CopyGroup, results: StudentMatches[], flag: number): Si
   return { studentId: best.id, peers: best.hits.slice(0, MAX_COMPARE_PEERS).map((h) => h.studentId), file: best.hits[0]?.sharedFiles[0] ?? group.sharedFiles[0] ?? null };
 }
 
+/** `student-<id>` tags of the current version of every submission of the task, as `peerVersionTag` writes them. */
+function currentPeerTags(db: Reader, taskId: number): Map<number, string> {
+  const rows = db.select().from(submissions).where(eq(submissions.taskId, taskId)).all();
+  return new Map(rows.map((s) => [s.studentId, peerVersionTag(s.versionHash ?? versionHashOf(s.files ?? [], s.timemodified))]));
+}
+
+/**
+ * Hits whose peer has not resubmitted since the analysis. A hit with no recorded peer version (a run from before
+ * versions were kept) counts as current. A resubmitted peer's regions and score describe code that is gone.
+ */
+function freshHits(hits: SimilarityHit[], tags: Map<number, string>): SimilarityHit[] {
+  return hits.filter((h) => h.peerVersion === null || tags.get(h.studentId) === h.peerVersion);
+}
+
+/** Students of a report whose submission changed after it ran (they need a re-analysis before they can be compared). */
+export function stalePeerIds(db: Reader, taskId: number, hits: SimilarityHit[]): Set<number> {
+  const fresh = new Set(freshHits(hits, currentPeerTags(db, taskId)).map((h) => h.studentId));
+  return new Set(hits.filter((h) => !fresh.has(h.studentId)).map((h) => h.studentId));
+}
+
 /** Every submission of the task with the checker result of its current version (nothing for the ones not analysed). */
 function taskMatches(db: Reader, taskId: number) {
   const subs = db.select().from(submissions).where(eq(submissions.taskId, taskId)).all();
-  const ids = subs.map((s) => s.id);
-  const runs = ids.length
-    ? db.select().from(analysisRuns).where(and(inArray(analysisRuns.submissionId, ids), eq(analysisRuns.status, "done"))).orderBy(desc(analysisRuns.id)).all()
-    : [];
-  const latest = new Map<string, (typeof runs)[number]>(); // runs are newest first: the first per version wins
-  for (const run of runs) if (!latest.has(`${run.submissionId}:${run.versionHash}`)) latest.set(`${run.submissionId}:${run.versionHash}`, run);
-  const reports = new Map<number, NonNullable<ReturnType<typeof parseReport>>>();
+  // only the newest done run of each submission's current version leaves the database (and is parsed)
+  const runs = db
+    .select({ run: analysisRuns })
+    .from(analysisRuns)
+    .innerJoin(submissions, and(eq(analysisRuns.submissionId, submissions.id), eq(analysisRuns.versionHash, submissions.versionHash)))
+    .where(
+      and(
+        eq(submissions.taskId, taskId),
+        eq(analysisRuns.status, "done"),
+        sql`${analysisRuns.id} = (select max(r2.id) from analysis_runs r2 where r2.submission_id = ${analysisRuns.submissionId} and r2.version_hash = ${analysisRuns.versionHash} and r2.status = 'done')`,
+      ),
+    )
+    .all()
+    .map((r) => r.run);
+  const runBy = new Map(runs.map((r) => [r.submissionId, r]));
+  const tags = currentPeerTags(db, taskId);
   const results: StudentMatches[] = [];
+  let analysed = 0;
   for (const sub of subs) {
-    const run = latest.get(`${sub.id}:${sub.versionHash}`);
+    const run = runBy.get(sub.id);
     const report = run ? parseReport(run.report) : null;
     if (!report) continue;
-    reports.set(sub.id, report);
-    results.push({ studentId: sub.studentId, hits: similarityHits(report) });
+    analysed += 1;
+    results.push({ studentId: sub.studentId, hits: freshHits(similarityHits(report), tags) });
   }
-  return { subs, results, analysed: reports.size, reports };
+  return { results, analysed };
 }
 
 /**
@@ -135,7 +167,7 @@ export function similarityPairs(
 ): { pairs: SimilarityPair[]; groups: SimilarityGroup[]; analysed: number; thresholds: { flag: number; strong: number } } {
   assertAdmin(db, actor);
   const thresholds = taskSettingsOf(db, taskId).similarity;
-  const { subs, results, analysed, reports } = taskMatches(db, taskId);
+  const { results, analysed } = taskMatches(db, taskId);
   const people = new Map(db.select({ id: students.id, name: students.fullName, code: students.code }).from(students).all().map((s) => [s.id, s]));
   const names = new Map(db.select({ id: users.id, name: users.fullName }).from(users).all().map((u) => [u.id, u.name]));
   const allocBy = new Map(db.select().from(allocations).where(eq(allocations.taskId, taskId)).all().map((a) => [a.studentId, a.graderId]));
@@ -158,13 +190,11 @@ export function similarityPairs(
     };
   };
   const best = new Map<string, SimilarityPair>();
-  for (const sub of subs) {
-    const report = reports.get(sub.id);
-    if (!report) continue;
-    for (const hit of similarityHits(report)) {
+  for (const result of results) {
+    for (const hit of result.hits) {
       const level = similarityLevel(hit.score, thresholds);
-      if (level === "none" || hit.studentId === sub.studentId) continue;
-      const [x, y] = sub.studentId < hit.studentId ? [sub.studentId, hit.studentId] : [hit.studentId, sub.studentId];
+      if (level === "none" || hit.studentId === result.studentId) continue;
+      const [x, y] = result.studentId < hit.studentId ? [result.studentId, hit.studentId] : [hit.studentId, result.studentId];
       const key = `${x}:${y}`;
       const prev = best.get(key);
       if (!prev || hit.score > prev.score) {
@@ -259,6 +289,20 @@ export async function peerSharedFile(
   return { entryPath: entry.path, text: new TextDecoder().decode(bytes), peer: { name: person?.name ?? `Student #${peerStudentId}`, code: person?.code ?? null } };
 }
 
+const inFlight = new Map<number, Promise<unknown>>();
+
+/**
+ * Runs `job` after the user's previous job has finished (success or not): reading several archives in memory is
+ * expensive, so one user never has more than one comparison being built at a time.
+ */
+export function serialPerUser<T>(userId: number, job: () => Promise<T>): Promise<T> {
+  const run = (inFlight.get(userId) ?? Promise.resolve()).catch(() => undefined).then(job);
+  const tail = run.catch(() => undefined);
+  inFlight.set(userId, tail);
+  void tail.then(() => inFlight.get(userId) === tail && inFlight.delete(userId));
+  return run;
+}
+
 /** The compare view has this student plus at most this many peers (2–4 columns). */
 export const MAX_COMPARE_PEERS = 3;
 
@@ -272,6 +316,8 @@ export interface PeerCopy {
   text: string;
   /** Matched ranges of this pair: `lines` in this student's file, `peerLines` in the peer's. */
   regions: { lines: LineRange; peerLines: LineRange; tokens: number }[];
+  /** The peer's files that match this file (entry paths): the ones the viewer may switch between. */
+  options: string[];
 }
 
 export interface PeerCopies {
@@ -279,8 +325,15 @@ export interface PeerCopies {
   peers: PeerCopy[];
   /** This student's files that match at least one of the chosen peers (the compare view's file switcher). */
   files: string[];
-  /** Chosen peers left out because their match does not cover this file. */
+  /** Chosen peers left out because their match does not cover this file (or their listed file is gone). */
   skipped: number[];
+}
+
+export interface PeerCopiesOptions {
+  /** A line of this student's file: each peer opens the file whose matched region covers it. */
+  line?: number;
+  /** Peer id → the peer file to open, one of the offered `options`. */
+  peerFiles?: Record<number, string>;
 }
 
 const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
@@ -291,11 +344,20 @@ function findText(tree: TreeEntry[], wanted: string): TreeEntry | undefined {
   return texts.find((e) => e.path === wanted) ?? texts.find((e) => sameFile(e.path, wanted));
 }
 
+/** Total matched tokens per peer file (checker path) among `regions`. */
+function tokensByPeerFile(regions: MatchedRegion[]): Map<string, number> {
+  const tokens = new Map<string, number>();
+  for (const r of regions) tokens.set(r.peerFile, (tokens.get(r.peerFile) ?? 0) + r.tokens);
+  return tokens;
+}
+
 /**
  * Several flagged peers' copies of one file next to this student's, for the compare view. Same rules as
  * `peerSharedFile`, for each peer: the viewer may open `studentId`, the student's current analysis lists the peer at
- * or above the flag threshold, and the file is one of that match's shared files or matched regions. Nothing else of a
- * peer's submission is reachable and `file` is never used as a path — it only selects among the archive's own entries.
+ * or above the flag threshold (and the peer has not resubmitted since), and the file is one of that match's shared
+ * files or matched regions. A peer file is served only if the hit names it — as a shared file, or as the `peer_file`
+ * of a region — never because it merely has the same base name. `file` is never used as a path: it selects among the
+ * archives' own entries.
  */
 export async function peerCopies(
   db: Reader,
@@ -305,6 +367,7 @@ export async function peerCopies(
   studentId: number,
   peerIds: number[],
   file: string,
+  options: PeerCopiesOptions = {},
 ): Promise<PeerCopies> {
   assertRotationConfirmedToView(db, assertStudentAccess(db, actor, taskId, studentId), taskId, studentId);
   const ids = [...new Set(peerIds)];
@@ -316,35 +379,57 @@ export async function peerCopies(
   const refused = new AccessDeniedError("That file is not part of a flagged similarity");
   if (wanted === null) throw refused;
   const thresholds = taskSettingsOf(db, taskId).similarity;
-  const hits = similarityHits(current.report).filter((h) => h.score >= thresholds.flag);
+  const all = similarityHits(current.report).filter((h) => h.score >= thresholds.flag);
   const chosen = ids.map((id) => {
-    const hit = hits.find((h) => h.studentId === id);
+    const hit = all.find((h) => h.studentId === id);
     if (!hit) throw new AccessDeniedError("That student is not among this student's similar submissions");
     return hit;
   });
+  const stale = stalePeerIds(db, taskId, chosen);
+  if (stale.size > 0) throw new DomainError("peer_stale", "Peer resubmitted — re-analyse to compare");
   // a peer that matches only other files is left out (and reported), not a reason to refuse the others
-  const covers = (h: (typeof chosen)[number]) => h.sharedFiles.includes(baseName(wanted)) || h.regions.some((r) => sameFile(r.file, wanted));
+  const covers = (h: SimilarityHit) => h.sharedFiles.includes(baseName(wanted)) || h.regions.some((r) => sameFile(r.file, wanted));
   const matching = chosen.filter(covers);
   if (matching.length === 0) throw refused;
 
   const myFiles = await cachedSubmission(db, dataDir, taskId, studentId);
   if (!myFiles) throw new DomainError("submission_not_cached", "This submission is not cached yet — open the student first");
   const myTree = await listSubmission(myFiles);
-  const mineEntry = findText(myTree, wanted);
+  // the entry some region names (exactly), else the first entry called `wanted`
+  const regionFiles = matching.flatMap((h) => h.regions.map((r) => r.file)).filter((f) => sameFile(f, wanted));
+  const mineEntry =
+    myTree.find((e) => e.kind === "text" && regionFiles.includes(e.path)) ?? findText(myTree, wanted);
   if (!mineEntry) throw new DomainError("entry_not_found", "The file was not found in this submission");
   const mine = { path: mineEntry.path, text: new TextDecoder().decode((await readSubmissionEntry(myFiles, mineEntry.path)).bytes) };
 
   const peers: PeerCopy[] = [];
+  const left: number[] = chosen.filter((h) => !covers(h)).map((h) => h.studentId);
   for (const hit of matching) {
-    const pairRegions = hit.regions.filter((r) => sameFile(r.file, mine.path));
-    const tokensBy = new Map<string, number>();
-    for (const r of pairRegions) tokensBy.set(r.peerFile, (tokensBy.get(r.peerFile) ?? 0) + r.tokens);
-    const peerFile = [...tokensBy.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0]?.[0] ?? baseName(wanted);
+    const pairRegions = hit.regions.filter((r) => r.file === mine.path || sameFile(r.file, mine.path));
     const peerFiles = await cachedSubmission(db, dataDir, taskId, hit.studentId);
     if (!peerFiles) throw new DomainError("peer_not_cached", "The other submission is no longer cached");
-    const entry = findText(await listSubmission(peerFiles), peerFile);
-    if (!entry) throw new DomainError("entry_not_found", "The shared file was not found in the other submission");
-    const { bytes } = await readSubmissionEntry(peerFiles, entry.path);
+    const peerTree = await listSubmission(peerFiles);
+    // the peer files this hit names for this file: its regions' peer files, else (older reports) the shared plain name
+    const named = [...tokensByPeerFile(pairRegions).entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([f]) => f);
+    const candidates = named.length > 0 ? named : hit.sharedFiles.includes(baseName(mine.path)) ? [baseName(mine.path)] : [];
+    const entries = candidates.map((c) => ({ checkerPath: c, entry: findText(peerTree, c) })).filter((x): x is { checkerPath: string; entry: TreeEntry } => Boolean(x.entry));
+    let pick = entries[0];
+    const asked = options.peerFiles?.[hit.studentId];
+    if (asked !== undefined) {
+      const wantedPeer = cleanEntryPath(asked);
+      pick = entries.find((x) => x.entry.path === wantedPeer) as (typeof entries)[number];
+      if (!pick) throw refused;
+    } else if (options.line !== undefined) {
+      const line = options.line;
+      const covering = pairRegions.filter((r) => line >= r.lines[0] && line <= r.lines[1]);
+      const byLine = [...tokensByPeerFile(covering).entries()].sort((x, y) => y[1] - x[1])[0]?.[0];
+      pick = entries.find((x) => x.checkerPath === byLine) ?? pick;
+    }
+    if (!pick) {
+      left.push(hit.studentId);
+      continue;
+    }
+    const { bytes } = await readSubmissionEntry(peerFiles, pick.entry.path);
     const person = db.select({ name: students.fullName, code: students.code }).from(students).where(eq(students.id, hit.studentId)).get();
     peers.push({
       studentId: hit.studentId,
@@ -352,14 +437,15 @@ export async function peerCopies(
       code: person?.code ?? null,
       score: hit.score,
       level: similarityLevel(hit.score, thresholds) as Exclude<SimilarityLevel, "none">,
-      entryPath: entry.path,
+      entryPath: pick.entry.path,
       text: new TextDecoder().decode(bytes),
-      regions: pairRegions.filter((r) => r.peerFile === peerFile).map((r) => ({ lines: r.lines, peerLines: r.peerLines, tokens: r.tokens })),
+      regions: pairRegions.filter((r) => r.peerFile === pick.checkerPath).map((r) => ({ lines: r.lines, peerLines: r.peerLines, tokens: r.tokens })),
+      options: [...new Set(entries.map((x) => x.entry.path))].sort(),
     });
   }
   const files = myTree
     .filter((e) => e.kind === "text" && chosen.some((h) => h.sharedFiles.includes(baseName(e.path)) || h.regions.some((r) => sameFile(r.file, e.path))))
     .map((e) => e.path)
     .sort();
-  return { mine, peers, files, skipped: chosen.filter((h) => !covers(h)).map((h) => h.studentId) };
+  return { mine, peers, files, skipped: left };
 }

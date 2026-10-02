@@ -13,7 +13,7 @@ import type { TreeEntry } from "@/lib/grades/submission-view";
  * Report → serializable workspace model: names for the flagged similarity peers only (the student never matches
  * themself; peers below the task's flag threshold are counted, not sent).
  */
-export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, studentId: number, thresholds: { flag: number; strong: number }, finishedAt: Date | null): WsAnalysis {
+export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, studentId: number, thresholds: { flag: number; strong: number }, finishedAt: Date | null, stale: Set<number> = new Set()): WsAnalysis {
   if (state.state !== "done") {
     return {
       state: state.state === "failed" && state.runId === null ? "not_run" : state.state,
@@ -67,6 +67,7 @@ export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, 
       level: similarityLevel(h.score, thresholds),
       sharedFiles: h.sharedFiles,
       regions: h.regions,
+      stale: stale.has(h.studentId),
     })),
     similarityBelow: others.length - hits.length,
     flags: r.submission?.flags ?? [],

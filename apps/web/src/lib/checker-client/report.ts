@@ -76,6 +76,8 @@ export const reportSchema = z
       .loose()
       .nullish(),
     similarity: z.array(similarity).default([]),
+    /** `student-<id>` → version of that peer's submission the analysis compared against (added by the web app). */
+    peer_versions: z.record(z.string(), z.string()).default({}),
     summary_markdown: z.string().default(""),
     durations: z.record(z.string(), z.number()).nullish(),
   })
@@ -130,6 +132,8 @@ export interface SimilarityHit {
   score: number;
   sharedFiles: string[];
   regions: MatchedRegion[];
+  /** Version tag of the peer's submission at analysis time (null for runs recorded before this was kept). */
+  peerVersion: string | null;
 }
 
 /** Similarity entries that point at a known student, strongest first. */
@@ -141,6 +145,7 @@ export function similarityHits(report: CheckerReport): SimilarityHit[] {
         studentId,
         score: s.score,
         sharedFiles: s.shared_files,
+        peerVersion: report.peer_versions[s.peer_id] ?? null,
         regions: s.regions.map((r): MatchedRegion => ({ file: r.file, lines: r.lines, peerFile: r.peer_file, peerLines: r.peer_lines, tokens: r.tokens })),
       });
   }

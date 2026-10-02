@@ -12,9 +12,11 @@ import { assertRotationConfirmedToView } from "@/lib/allocation/drops";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { bestFile } from "@/lib/checker-client/regions";
+import { similarityHits } from "@/lib/checker-client/report";
 import { getDb } from "@/lib/db/db";
 import { students } from "@/lib/db/schema";
 import { currentAnalysis } from "@/lib/grades/analysis";
+import { stalePeerIds } from "@/lib/grades/similarity";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { workspaceAnalysis } from "../../../../_lib/review-view";
@@ -69,8 +71,9 @@ export default async function ComparePage({ params, searchParams }: PageProps<"/
   if (!student) notFound();
 
   const state = currentAnalysis(db, taskId, studentId);
-  const analysis = workspaceAnalysis(db, state, studentId, taskSettingsOf(db, taskId).similarity, null);
-  const candidates = analysis.similarity.filter((s) => s.level !== "none");
+  const stale = state.state === "done" ? stalePeerIds(db, taskId, similarityHits(state.report)) : undefined;
+  const analysis = workspaceAnalysis(db, state, studentId, taskSettingsOf(db, taskId).similarity, null, stale);
+  const candidates = analysis.similarity.filter((s) => s.level !== "none" && !s.stale);
   const requested = (first(sp.peers) ?? "")
     .split(",")
     .map((part) => Number(part))
@@ -95,6 +98,10 @@ export default async function ComparePage({ params, searchParams }: PageProps<"/
       {analysis.state !== "done" ? (
         <EmptyState icon={Copy} title="No analysis yet">
           Open the student in the review workspace first; the comparison uses the checker&apos;s result.
+        </EmptyState>
+      ) : analysis.similarity.some((c) => c.stale) && candidates.length === 0 ? (
+        <EmptyState icon={Copy} title="Peer resubmitted — re-analyse to compare" level={2}>
+          A student this one matched has uploaded a new version since the analysis. Open the student in the review workspace and use Re-analyse.
         </EmptyState>
       ) : candidates.length === 0 || !file ? (
         <EmptyState icon={Copy} title="No similar submissions">

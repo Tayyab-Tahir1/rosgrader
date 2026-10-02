@@ -55,8 +55,8 @@ describe("checker report", () => {
 
   it("maps similarity peers back to students, strongest first, skipping the template", () => {
     expect(similarityHits(parseReport(REPORT)!)).toEqual([
-      { studentId: 3, score: 0.91, sharedFiles: ["a.py", "b.py"], regions: [] },
-      { studentId: 12, score: 0.62, sharedFiles: ["random_walker.py"], regions: [] },
+      { studentId: 3, score: 0.91, sharedFiles: ["a.py", "b.py"], regions: [], peerVersion: null },
+      { studentId: 12, score: 0.62, sharedFiles: ["random_walker.py"], regions: [], peerVersion: null },
     ]);
     expect(peerStudentId(peerDirName(42))).toBe(42);
     expect(peerStudentId("student-x")).toBeNull();
