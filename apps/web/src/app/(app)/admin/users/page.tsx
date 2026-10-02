@@ -11,6 +11,7 @@ import { seniorAdminId } from "@/lib/auth/admin-rules";
 import { listProposals } from "@/lib/auth/governance";
 import { availablePendingGraders, claimedExcelNames, listInvites } from "@/lib/auth/invites";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
+import { microsoftEnabled } from "@/lib/auth/microsoft/config";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { listUsers, type UserView } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
@@ -40,6 +41,8 @@ interface GovernanceContext {
   openTargets: Set<number>;
   /** Each user's stored username and whether a Microsoft account is linked yet (S14). */
   microsoft: Map<number, { username: string; bound: boolean }>;
+  /** Sign in with Microsoft is configured; until then there is no UPN to set. */
+  microsoftOn: boolean;
 }
 
 /**
@@ -47,6 +50,7 @@ interface GovernanceContext {
  * yourself only: another admin sets their own (otherwise one admin could sign in as another).
  */
 function UpnForm({ row, g }: { row: UserRow; g: GovernanceContext }) {
+  if (!g.microsoftOn) return null;
   const ms = g.microsoft.get(Number(row.key));
   if (!ms) return null;
   if (row.role === "admin" && row.key !== g.selfId && !ms.bound) return null;
@@ -231,6 +235,7 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
     seniorId: seniorAdminId(db),
     openTargets: new Set(proposals.filter((p) => p.status === "open").map((p) => p.targetId)),
     microsoft: new Map(users.map((u) => [u.id, { username: u.username, bound: u.msBound }])),
+    microsoftOn: microsoftEnabled(),
   };
   const manualLogin = manualLoginEnabled(db);
   const course = await currentCourse();

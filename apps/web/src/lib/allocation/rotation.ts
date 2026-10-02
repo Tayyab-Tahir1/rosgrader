@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
 import { allocations, grades, gradingMarks, pendingAllocations, pendingGraders, type Task, tasks, users } from "@/lib/db/schema";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
@@ -144,6 +144,21 @@ function addWorkbookHistory(
     }
     add(p.studentId, { ...base, by: "user", graderId: g.claimedBy, graderName: names.get(g.claimedBy) ?? g.excelName });
   }
+}
+
+/**
+ * Among `studentIds`, those with imported workbook rows of a grader who has not joined yet (unclaimed pending grader),
+ * and those graders' names: the allocation board asks to invite them first so the rotation history is kept.
+ */
+export function unjoinedHistory(db: Reader, courseId: number, studentIds: number[]): { students: number; names: string[] } {
+  if (studentIds.length === 0) return { students: 0, names: [] };
+  const rows = db
+    .select({ studentId: pendingAllocations.studentId, name: pendingGraders.excelName })
+    .from(pendingAllocations)
+    .innerJoin(pendingGraders, eq(pendingGraders.id, pendingAllocations.pendingGraderId))
+    .where(and(eq(pendingGraders.courseId, courseId), isNull(pendingGraders.claimedBy), inArray(pendingAllocations.studentId, studentIds)))
+    .all();
+  return { students: new Set(rows.map((r) => r.studentId)).size, names: [...new Set(rows.map((r) => r.name))].sort((a, b) => a.localeCompare(b)) };
 }
 
 /** "Task 2, 3.1" — the chip text for a list of task titles (the "Task" prefix only once). */

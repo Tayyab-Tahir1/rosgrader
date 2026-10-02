@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { type Course, gradingMarks, pendingAllocations, pendingGraders, type Student, type Task, type User } from "@/lib/db/schema";
 import { memoryDb } from "@/test/helpers";
-import { gradedBy, pairCounts, priorGradings } from "./rotation";
+import { gradedBy, pairCounts, priorGradings, unjoinedHistory } from "./rotation";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeTask, makeUser, TEST_EPOCH } from "./testing/synthetic";
 
 describe("priorGradings with workbook history (pending graders)", () => {
@@ -97,5 +97,17 @@ describe("priorGradings with workbook history (pending graders)", () => {
     makeAllocation(db, t1.id, roster[0].id, laura.id); // the live holder of that cell
     const list = priorGradings(db, t2.id).get(roster[0].id)!;
     expect(list.map((p) => (p.by === "user" ? p.graderId : null))).toEqual([laura.id]);
+  });
+
+  it("names the graders not yet joined whose workbook history these students have (allocation board notice)", () => {
+    const dimitris = pending("Dimitris");
+    const juhan = pending("Juhan");
+    const claimed = pending("Mari", laura.id);
+    history(t1.id, roster[0].id, dimitris.id, null);
+    history(t2.id, roster[1].id, juhan.id, true);
+    history(t2.id, roster[2].id, claimed.id, true);
+    expect(unjoinedHistory(db, course.id, roster.map((s) => s.id))).toEqual({ students: 2, names: ["Dimitris", "Juhan"] });
+    expect(unjoinedHistory(db, course.id, [roster[2].id])).toEqual({ students: 0, names: [] });
+    expect(unjoinedHistory(db, course.id, [])).toEqual({ students: 0, names: [] });
   });
 });

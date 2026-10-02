@@ -65,6 +65,8 @@ test("1. upload, dry run shows pending “Dimitris”, apply keeps their rows", 
   await capture(admin, "import-dry-run");
   await admin.getByRole("button", { name: "Apply" }).click();
   await expect(summary).toContainText("3 rows kept for graders without an account");
+  await admin.goto(`/admin/tasks/${demo.tasks.t31.id}/allocation`);
+  await expect(admin.getByTestId("unjoined-history")).toContainText("imported history with Dimitris, not yet joined");
 });
 
 test("2. Students shows the codes with their source, filters and the inline edit", async ({ browser }) => {
@@ -96,6 +98,8 @@ let link = "";
 test("3. invite as “Dimitris” and redeem through dev login", async ({ browser }) => {
   const admin = await signIn(browser, "admin.bootstrap@example.test");
   await admin.goto("/admin/users");
+  // Sign in with Microsoft is not configured in this run: no UPN to set
+  await expect(admin.getByRole("button", { name: "Set UPN" })).toHaveCount(0);
   await admin.getByRole("button", { name: "Invite" }).click();
   await admin.getByRole("radio", { name: /send the link myself/ }).check();
   await admin.getByLabel(/This person is/).selectOption({ label: "Dimitris" });
