@@ -340,3 +340,32 @@ describe("combined email + password first page (live fix 2)", () => {
     expect(h.logs.some((l) => l.includes('"kind":"password"') && l.includes('"inputs":["i0118","idSIButton9"]'))).toBe(true);
   });
 });
+
+describe("page diagnostics (live finding: unknown Microsoft page)", () => {
+  it("logs title, headings, control labels and input ids/types of an unrecognised page, masked, never values", async () => {
+    h = await harness();
+    const id = start(h.manager, "guided@example.test");
+    await waitFor(h.manager, id, settled);
+    const line = h.logs.find((l) => l.includes("driver.page") && l.includes('"kind":"unknown"') && l.includes("Confirm it"));
+    expect(line).toBeDefined();
+    const entry = JSON.parse(line as string) as Record<string, unknown>;
+    expect(entry.title).toBe("Help us keep your account secure •••");
+    expect(entry.headings).toEqual(["Confirm it's you, •••", "We sent a code to ••• (ref •••)"]);
+    expect(entry.actions).toEqual(["Text •••", "Use a different method", "Verify"]);
+    expect(entry.inputs).toEqual(["idTxtBx_Custom_Code", "idPwdProbe", "idSubmit_Custom"]);
+    expect(entry.inputTypes).toEqual(["tel", "password", "submit"]);
+    const all = h.logs.join("\n");
+    for (const secret of ["SECRET-VALUE-1", "SECRET-PASSWORD-2", "synthetic.person", "5555 1234", "482913", PASSWORD]) {
+      expect(all).not.toContain(secret);
+    }
+  });
+
+  it("logs a recognised page's text once per change, not once per poll", async () => {
+    h = await harness();
+    const id = start(h.manager, "push@example.test");
+    await waitFor(h.manager, id, isState("push_wait"));
+    await new Promise((r) => setTimeout(r, 400));
+    const pushLines = h.logs.filter((l) => l.includes("driver.page") && l.includes('"kind":"push"'));
+    expect(pushLines).toHaveLength(1);
+  });
+});

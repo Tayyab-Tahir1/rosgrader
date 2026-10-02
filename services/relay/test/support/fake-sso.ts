@@ -20,7 +20,8 @@ export type MfaMode =
   | "proofup"
   | "blocked"
   | "aadsts"
-  | "unexpected";
+  | "unexpected"
+  | "guided";
 
 export interface MoodleProfile {
   id: number;
@@ -284,6 +285,8 @@ export class FakeSso {
         this.passwordsAccepted += 1;
         return this.afterPassword(res, state, candidate);
       }
+      case "GET /guided":
+        return html(res, page("ms-guided", { state }));
       case "GET /mfa":
         return this.mfaPage(res, flow, state, user, url.searchParams.get("method"));
       case "GET /mfa/status":
@@ -337,6 +340,8 @@ export class FakeSso {
         return html(res, page("ms-aadsts"));
       case "unexpected":
         return html(res, page("unexpected"));
+      case "guided":
+        return redirect(res, `/guided?state=${state}`);
     }
   }
 

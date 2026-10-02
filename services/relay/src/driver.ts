@@ -2,6 +2,7 @@ import type { APIRequestContext, Page } from "playwright-core";
 import type { Command, CommandQueue } from "./commands";
 import { detectPage, type Detection, type PageKind } from "./detect";
 import { RelayError } from "./errors";
+import { pageSignature } from "./pagetext";
 import { MOODLE, MS } from "./selectors";
 import { decodeLaunchLink, launchUrl, type LaunchToken, newPassport, normalizeWwwroot, TokenError, tokenLinkFromHtml } from "./token";
 
@@ -108,7 +109,7 @@ export function navigationFailure(error: unknown): string {
 export class LoginDriver {
   private readonly acted = new Map<PageKind, number>();
   private current: { kind: PageKind; since: number } = { kind: "unknown", since: Date.now() };
-  private lastLogged = { kind: "unknown" as PageKind, inputs: "" };
+  private lastLogged = "";
   private lastEmitted = "";
   private preferCode = false;
   private totpPending = false;
@@ -147,12 +148,17 @@ export class LoginDriver {
   }
 
   private observe(detection: Detection): void {
-    const inputs = detection.inputs?.join(",") ?? "";
     if (detection.kind !== this.current.kind) this.current = { kind: detection.kind, since: Date.now() };
-    if (detection.kind !== this.lastLogged.kind || inputs !== this.lastLogged.inputs) {
-      this.lastLogged = { kind: detection.kind, inputs };
-      this.deps.trace("page", { kind: detection.kind, origin: detection.origin, ...(detection.inputs ? { inputs: detection.inputs } : {}) });
-    }
+    const signature = `${detection.kind}|${detection.text ? pageSignature(detection.text) : ""}`;
+    if (signature === this.lastLogged) return;
+    this.lastLogged = signature;
+    const { text } = detection;
+    this.deps.trace("page", {
+      kind: detection.kind,
+      origin: detection.origin,
+      ...(detection.inputs ? { inputs: detection.inputs, inputTypes: detection.inputTypes } : {}),
+      ...(text ? { title: text.title, headings: text.headings, actions: text.actions } : {}),
+    });
   }
 
   private stuckFor(): number {
