@@ -105,6 +105,11 @@ hard links or devices, password protection), then extracts it into a fresh `DATA
 as `.rosgrader/<file>.view.zip` in the submission's version dir (students cannot name a file there: cached names never
 start with a dot). A refusal that depends only on the file is remembered as `.rosgrader/<file>.view-refused`.
 
+What the checker gets: a single `.rar` / `.7z` submission is analysed through its view zip. A submission of several
+files goes to the checker as a fresh `DATA_DIR/tmp/checker-*` dir holding only the student's own files (an archive among
+them as `<file>.zip`, its view), removed after the run. The checker analyses that dir in place and does **not** open
+archives inside it, so an archive among several files is shown in the viewer but its contents are not checked.
+
 A failure that may pass later — the sandbox did not start, a timeout under load, a read error — is **not** remembered:
 the page shows "Couldn't open this archive right now — download the original instead", the web log gets one line
 `archive view: bsdtar failed { archive, stage, reason, stderr }` (`journalctl --user -u rosgrader-web`), and the archive

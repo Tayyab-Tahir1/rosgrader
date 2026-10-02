@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
@@ -256,6 +256,30 @@ describe(`.rar / .7z → .view.zip${needsBsdtar}`, () => {
     expect((await viewSource([f], tools)).pending).toEqual([f]);
     expect(await prepareArchiveView(f, { dataDir, tools })).toEqual({ state: "ready", viewPath: viewOf(f.path) });
     expect(readFileSync(`${f.path}.view.zip`, "utf8")).toBe("the student's own file");
+  });
+});
+
+describe("when the app's own .rosgrader dir is in the way", () => {
+  // a bsdtar that does not exist: had it been run, the answer would be "unavailable"
+  const neverRun = { bsdtar: "/nonexistent/bsdtar", bwrap: null, prlimit: null };
+
+  it("a .rosgrader that is not a directory is refused without running bsdtar", async () => {
+    const f = cache("ok.rar");
+    writeFileSync(path.join(dir, ".rosgrader"), "not ours");
+    expect(await prepareArchiveView(f, { dataDir, tools: neverRun })).toMatchObject({ state: "refused", code: "unreadable" });
+    expect(readFileSync(path.join(dir, ".rosgrader"), "utf8")).toBe("not ours");
+  });
+
+  it.skipIf(!tools)("a refusal that cannot be saved (no rights, full disk) backs off in memory instead of re-running", async () => {
+    const f = cache("slip.rar");
+    mkdirSync(path.join(dir, ".rosgrader"), { mode: 0o500 });
+    try {
+      const at = Date.now();
+      expect(await prepareArchiveView(f, { dataDir, tools, now: at })).toMatchObject({ state: "refused", code: "unsafe_path" });
+      expect(await prepareArchiveView(f, { dataDir, tools: neverRun, now: at + 60_000 })).toMatchObject({ state: "refused", code: "unsafe_path" });
+    } finally {
+      chmodSync(path.join(dir, ".rosgrader"), 0o700);
+    }
   });
 });
 

@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import { copyFile, link, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { and, desc, eq, ne } from "drizzle-orm";
@@ -47,6 +48,8 @@ export type AnalysisState =
   /** The files were downloaded, but the task has no check spec: nothing to analyse. */
   | { state: "no_spec" }
   | { state: "no_submission" };
+
+export const ARCHIVE_PENDING_MESSAGE = "An archive in this submission could not be opened right now — the analysis runs again on the next open.";
 
 export const NO_SPEC_MESSAGE = "No automatic checks for this task yet — review the files and fill the sheet manually.";
 
@@ -163,6 +166,11 @@ export async function ensureAnalysis(
     return { state: "no_spec" };
   }
   const view = await viewSource(fetched.files, tools);
+  if (view.transient) {
+    // an archive that could not be opened right now: no report on its unopened bytes — the next open runs it again
+    deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
+    return { state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE };
+  }
   // a .rar / .7z goes to the checker as its repacked view zip; several files go as a clean dir of the student's own
   // files (the version dir also holds `.rosgrader/` and download leftovers)
   let input: string | null = null;
@@ -191,16 +199,34 @@ export async function ensureAnalysis(
 }
 
 /**
- * A fresh `DATA_DIR/tmp/checker-*` dir holding only the submission's files (hard links, else copies); a .rar / .7z
- * appears as its view zip, named `<file>.zip` so the checker unpacks it.
+ * A fresh `DATA_DIR/tmp/checker-*` dir holding only the submission's files (hard links; copies only across devices),
+ * so the checker never sees `.rosgrader/` or download leftovers. A .rar / .7z is included as its view zip under
+ * `<file>.zip`. The checker analyses a dir in place and does not open archives inside it: a multi-file submission is
+ * checked on its loose files, as before. Names are made unique first (case-insensitive) — a student's own
+ * `solution.rar.zip` next to `solution.rar` gets its own name, and nothing is ever written over an existing file.
+ * The dir is removed again if building it fails.
  */
-async function checkerInput(dataDir: string, files: { name: string; path: string; zip?: boolean }[]): Promise<string> {
+export async function checkerInput(dataDir: string, files: { name: string; path: string; zip?: boolean }[]): Promise<string> {
   const root = path.join(dataDir, "tmp");
   await mkdir(root, { recursive: true, mode: 0o700 });
   const dir = await mkdtemp(path.join(root, "checker-"));
-  for (const f of files) {
-    const target = path.join(dir, f.zip && !/\.zip$/i.test(f.name) ? `${f.name}.zip` : f.name);
-    await link(f.path, target).catch(() => copyFile(f.path, target));
+  // the student's own names first: a view never takes the name of a file they handed in
+  const isView = (f: (typeof files)[number]) => Boolean(f.zip) && !/\.zip$/i.test(f.name);
+  const order = [...files.keys()].sort((a, b) => Number(isView(files[a])) - Number(isView(files[b])));
+  const unique = uniqueSafeNames(order.map((i) => (isView(files[i]) ? `${files[i].name}.zip` : files[i].name)));
+  const names: string[] = [];
+  order.forEach((i, k) => (names[i] = unique[k]));
+  try {
+    for (const [i, f] of files.entries()) {
+      const target = path.join(dir, names[i]);
+      await link(f.path, target).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EXDEV" && error.code !== "EPERM") throw error;
+        return copyFile(f.path, target, fsConstants.COPYFILE_EXCL);
+      });
+    }
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
   }
   return dir;
 }

@@ -497,10 +497,18 @@ async function extractAndRepack(file: { name: string; path: string }, dataDir: s
   const maxBytes = opts?.maxBytes ?? MAX_ARCHIVE_BYTES;
   const limits: Required<ArchiveLimits> = { maxEntries: MAX_ENTRIES, maxBytes, timeoutMs: TIMEOUT_MS, maxDiskBytes: maxBytes, pollMs: DISK_POLL_MS, ...opts };
   const remember = async (code: RefusalCode) => {
-    if (PERSISTENT.has(code)) {
+    if (!PERSISTENT.has(code)) {
+      backoff.set(file.path, { code, until: now + BACKOFF_MS });
+      return refusal(code);
+    }
+    try {
       await mkdir(path.dirname(refusedPathOf(file.path)), { recursive: true, mode: 0o700 });
       await writeFile(refusedPathOf(file.path), code, { mode: 0o600 });
-    } else backoff.set(file.path, { code, until: now + BACKOFF_MS });
+    } catch (error) {
+      // full disk, no rights: not remembered on disk, so back off in memory instead of re-extracting on every open
+      console.error("archive view: refusal not saved", { archive: file.name, code, error: (error as NodeJS.ErrnoException).code ?? "unknown" });
+      backoff.set(file.path, { code, until: now + BACKOFF_MS });
+    }
     return refusal(code);
   };
   const run = async (stage: string, r: { out?: string; args: string[]; diskCap?: number }) => {
@@ -512,6 +520,12 @@ async function extractAndRepack(file: { name: string; path: string }, dataDir: s
 
   let tmp: string | null = null;
   try {
+    // `.rosgrader` is ours; anything else there (it cannot come from a student's file name) is never worked around
+    const own = await lstat(path.join(path.dirname(file.path), VIEW_DIR)).catch(() => null);
+    if (own && !own.isDirectory()) {
+      console.error("archive view: .rosgrader is not a directory", { archive: file.name });
+      return remember("unreadable");
+    }
     const st = await stat(file.path);
     if (st.size > limits.maxBytes) throw new Refused("too_large");
     const format = await withFd(file.path, async (_fd, head) => formatOf(head));
@@ -522,7 +536,10 @@ async function extractAndRepack(file: { name: string; path: string }, dataDir: s
     const verbose = await run("list", { args: ["-tv", "--numeric-owner", "-f", "@SRC"] });
     if (stderrSaysEncrypted(names.stderr) || stderrSaysEncrypted(verbose.stderr)) throw new Refused("encrypted");
     const listed = parseListing(names.stdout, verbose.stdout);
-    if (!listed) throw new Refused("unreadable");
+    if (!listed) {
+      console.error("archive view: listing not understood", { archive: file.name });
+      throw new Refused("unreadable");
+    }
     checkListing(listed, limits);
 
     const tmpRoot = path.join(dataDir, "tmp");
@@ -566,11 +583,13 @@ export interface ViewSource {
   pending: { name: string; path: string }[];
   /** An archive cannot be opened because bsdtar is missing (admins are told what to install). */
   unavailable: boolean;
+  /** An archive failed in a way that may pass later and is backing off (nothing to analyse on it yet). */
+  transient: boolean;
 }
 
 /** The cached submission as the viewer should read it (nothing is extracted here). */
 export async function viewSource(files: { name: string; path: string }[], tools: ArchiveTools | null, now = Date.now()): Promise<ViewSource> {
-  const out: ViewSource = { source: { files: [] }, notes: [], pending: [], unavailable: false };
+  const out: ViewSource = { source: { files: [] }, notes: [], pending: [], unavailable: false, transient: false };
   for (const f of files) {
     if (!OTHER_ARCHIVE.test(f.name)) {
       out.source.files.push(f);
@@ -583,7 +602,10 @@ export async function viewSource(files: { name: string; path: string }[], tools:
     }
     out.source.files.push({ name: f.name, path: f.path, zip: false });
     if (known?.state === "refused") out.notes.push(`${f.name}: ${known.message}`);
-    else if (tools && backingOff(f.path, now)) out.notes.push(`${f.name}: ${TRANSIENT_MESSAGE}`);
+    else if (tools && backingOff(f.path, now)) {
+      out.notes.push(`${f.name}: ${TRANSIENT_MESSAGE}`);
+      out.transient = true;
+    }
     else if (tools) out.pending.push(f);
     else out.unavailable = true;
   }

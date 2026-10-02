@@ -13,7 +13,7 @@ import { findArchiveTools } from "@/lib/files/archive-extract";
 import { submissionDir } from "@/lib/files/paths";
 import { MoodleClient } from "@/lib/moodle/client";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { type Analyser, cachedSubmission, ensureAnalysis, ensureSubmissionFiles, MOODLE_AUTH_MESSAGE, NO_MOODLE_ACCESS_MESSAGE, viewableSubmission } from "./analysis";
+import { type Analyser, ARCHIVE_PENDING_MESSAGE, cachedSubmission, checkerInput, ensureAnalysis, ensureSubmissionFiles, MOODLE_AUTH_MESSAGE, NO_MOODLE_ACCESS_MESSAGE, viewableSubmission } from "./analysis";
 
 const REPORT = { schema_version: "1", status: "ok", task_id: "task-2", checks: [], rubric: [], similarity: [], summary_markdown: "" };
 const BASE = "https://moodle.example.test";
@@ -197,6 +197,62 @@ describe("solution files on open (S18)", () => {
     expect(existsSync(checks[0].submissionPath)).toBe(false);
     // the student's own solution.rar.view.zip is not the view: the checker's solution.rar.zip is our repack
     expect(readFileSync(path.join(path.dirname(cachedFile(w, 0)), "solution.rar.view.zip"), "utf8")).toBe("student's own file\n");
+  });
+
+  it.skipIf(!tools)("a student's own solution.rar.zip next to solution.rar: both stay byte-identical, the checker gets 3 inputs", async () => {
+    const w = await world();
+    const rar = readFileSync(path.join(FIXTURES, "ok.rar"));
+    const ownZip = await zipWithRoot("students_own_zip");
+    const files = [
+      { name: "solution.rar", body: rar },
+      { name: "solution.rar.zip", body: ownZip },
+      { name: "notes.txt", body: Buffer.from("synthetic notes\n") },
+    ];
+    for (const f of files) served.set(f.name, f.body);
+    db.update(submissions)
+      .set({ files: files.map((f) => ({ name: f.name, size: f.body.length, mime: "application/octet-stream", url: `${BASE}/webservice/pluginfile.php/1/x/${f.name}` })) })
+      .where(eq(submissions.id, w.subs[0].id))
+      .run();
+    db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
+    let seen: { name: string; bytes: Buffer }[] = [];
+    checker = {
+      analyse: async (req) => {
+        checks.push(req);
+        seen = readdirSync(req.submissionPath).sort().map((name) => ({ name, bytes: readFileSync(path.join(req.submissionPath, name)) }));
+        return REPORT as never;
+      },
+    };
+    expect(await ensureAnalysis(deps(), w.g, w.t.id, w.s[0].id, "synthetic-token")).toMatchObject({ state: "done" });
+    const versionDir = path.dirname(cachedFile(w, 0));
+    // the cached originals are untouched
+    expect(readFileSync(path.join(versionDir, "solution.rar")).equals(rar)).toBe(true);
+    expect(readFileSync(path.join(versionDir, "solution.rar.zip")).equals(ownZip)).toBe(true);
+    // our view is our repack, not the student's zip
+    const view = readFileSync(path.join(versionDir, ".rosgrader", "solution.rar.view.zip"));
+    expect(Object.keys((await JSZip.loadAsync(view)).files)).toContain("ias0220_900001/package.xml");
+    // three distinct inputs: the student's zip under its own name, the view under a de-duplicated one
+    expect(seen.map((f) => f.name)).toEqual(["notes.txt", "solution.rar-2.zip", "solution.rar.zip"]);
+    expect(seen.find((f) => f.name === "solution.rar.zip")!.bytes.equals(ownZip)).toBe(true);
+    expect(seen.find((f) => f.name === "solution.rar-2.zip")!.bytes.equals(view)).toBe(true);
+  });
+
+  it("a checker input that cannot be built is removed again", async () => {
+    const good = path.join(dataDir, "good.txt");
+    writeFileSync(good, "x");
+    await expect(checkerInput(dataDir, [{ name: "good.txt", path: good }, { name: "gone.txt", path: path.join(dataDir, "gone.txt") }])).rejects.toThrow(/ENOENT/);
+    expect(readdirSync(path.join(dataDir, "tmp"))).toEqual([]);
+  });
+
+  it("while an archive backs off after a transient failure, no analysis is stored — the next open runs it", async () => {
+    const rar = readFileSync(path.join(FIXTURES, "ok.rar"));
+    const w = await world({ files: (id) => ({ name: `solution_${id}.rar`, body: rar }) });
+    db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
+    // a bsdtar that always fails, like a sandbox that does not start
+    const broken = { bsdtar: "/usr/bin/false", bwrap: null, prlimit: null };
+    const r = await ensureAnalysis({ ...deps(), archiveTools: broken }, w.g, w.t.id, w.s[0].id, "synthetic-token");
+    expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE });
+    expect(checks).toEqual([]);
+    expect(db.select().from(analysisRuns).all()).toEqual([]);
   });
 
   it("a grader who graded this student before must confirm before anything is downloaded", async () => {
