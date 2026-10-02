@@ -16,6 +16,8 @@ export interface UserView {
   email: string;
   fullName: string;
   username: string;
+  /** Linked to a Microsoft account (the object id itself is never shown). */
+  msBound: boolean;
   graderCode: string | null;
   adminSince: Date | null;
   moodleCapabilities: MoodleCapabilities | null;
@@ -94,6 +96,7 @@ export function listUsers(db: Db, actor: Actor): UserView[] {
       email: users.email,
       fullName: users.fullName,
       username: users.username,
+      msBound: sql<boolean>`${users.msOid} is not null`.mapWith(Boolean),
       graderCode: users.graderCode,
       adminSince: users.adminSince,
       moodleCapabilities: users.moodleCapabilities,
@@ -151,6 +154,36 @@ export function setUserGraderCode(db: Db, actor: Actor, userId: number, code: st
     (tx) => {
       assertAdmin(tx, actor);
       applyGraderCode(tx, actor.id, userId, value, now);
+    },
+    { behavior: "immediate" },
+  );
+}
+
+const UPN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Admin-only: set a user's TalTech username (UPN) so their next Sign in with Microsoft links by it (the gate matches
+ * the UPN against the stored email or username). Only while the user is not yet linked to a Microsoft account;
+ * normalised (trimmed, lower-case) and unique against every other user's username and email. Audited.
+ */
+export function setUserUpn(db: Db, actor: Actor, userId: number, upn: string, now: Date = new Date()): void {
+  const value = upn.trim().toLowerCase();
+  if (value.length > 254 || !UPN.test(value)) throw new DomainError("invalid_upn", "A TalTech username looks like name@taltech.ee");
+  db.transaction(
+    (tx) => {
+      assertAdmin(tx, actor);
+      const target = tx.select().from(users).where(eq(users.id, userId)).get();
+      if (!target) throw new DomainError("not_found", "That user no longer exists.");
+      if (target.msOid !== null) throw new DomainError("ms_bound", "This user is already linked to a Microsoft account.");
+      if (target.username.toLowerCase() === value) return;
+      const taken = tx
+        .select({ id: users.id })
+        .from(users)
+        .where(and(ne(users.id, userId), sql`(lower(${users.username}) = ${value} or lower(${users.email}) = ${value})`))
+        .get();
+      if (taken) throw new DomainError("upn_taken", "That TalTech username belongs to another user.");
+      tx.update(users).set({ username: value }).where(eq(users.id, userId)).run();
+      audit(tx, { actorId: actor.id, action: "user.username_set", target: `user:${userId}`, meta: { from: target.username, to: value } }, now);
     },
     { behavior: "immediate" },
   );

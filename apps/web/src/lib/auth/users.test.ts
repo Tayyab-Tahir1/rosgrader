@@ -7,7 +7,8 @@ import { admitIdentity } from "./gate";
 import { createInvite } from "./invites";
 import { createSession } from "./session";
 import { AccessDeniedError, type Actor, DomainError } from "./types";
-import { changeRole, listUsers, setActive, setGraderCode, setUserGraderCode } from "./users";
+import { admitMicrosoftIdentity } from "./microsoft/gate";
+import { changeRole, listUsers, setActive, setGraderCode, setUserGraderCode, setUserUpn } from "./users";
 
 describe("user administration", () => {
   let db: Db;
@@ -208,5 +209,47 @@ describe("grader code ownership", () => {
     const g = insertUser(db, "grader");
     const other = insertUser(db, "grader");
     expect(() => setUserGraderCode(db, { id: g.id, role: "grader" }, other.id, "GQ")).toThrow(AccessDeniedError);
+  });
+});
+
+describe("setUserUpn (Admin → Users: TalTech username for Microsoft linking)", () => {
+  let db: Db;
+  let admin: Actor;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    admin = { id: insertUser(db, "admin").id, role: "admin" };
+  });
+  const usernameOf = (id: number) => db.select().from(users).where(eq(users.id, id)).get()?.username;
+
+  it("normalises, stores and audits the UPN; the next Microsoft sign-in links by it", () => {
+    const user = insertUser(db, "grader", { email: "profile.mail@example.test", username: "legacy" });
+    setUserUpn(db, admin, user.id, "  John.Doe@Example.test ");
+    expect(usernameOf(user.id)).toBe("john.doe@example.test");
+    expect(db.select().from(auditLog).all().find((a) => a.action === "user.username_set")).toMatchObject({ actorId: admin.id, target: `user:${user.id}`, meta: { from: "legacy", to: "john.doe@example.test" } });
+    const signIn = { oid: "00000009-aaaa-4bbb-8ccc-dddddddddddd", tid: "11111111-2222-4333-8444-555555555555", upn: "john.doe@example.test", email: null, name: "John Doe" };
+    expect(admitMicrosoftIdentity(db, signIn, null)).toEqual({ ok: true, userId: user.id, via: "existing" });
+  });
+
+  it("refuses users already linked to Microsoft, invalid values, and a UPN another user has as username or email", () => {
+    const bound = insertUser(db, "grader", { msOid: "00000008-aaaa-4bbb-8ccc-dddddddddddd" });
+    expect(() => setUserUpn(db, admin, bound.id, "x@example.test")).toThrow(expect.objectContaining({ code: "ms_bound" }));
+    const user = insertUser(db, "grader");
+    for (const bad of ["", "no-at-sign", "a b@example.test", `${"x".repeat(250)}@example.test`]) {
+      expect(() => setUserUpn(db, admin, user.id, bad)).toThrow(expect.objectContaining({ code: "invalid_upn" }));
+    }
+    insertUser(db, "grader", { email: "taken.mail@example.test", username: "taken.upn@example.test" });
+    expect(() => setUserUpn(db, admin, user.id, "TAKEN.UPN@example.test")).toThrow(expect.objectContaining({ code: "upn_taken" }));
+    expect(() => setUserUpn(db, admin, user.id, "taken.mail@example.test")).toThrow(expect.objectContaining({ code: "upn_taken" }));
+    expect(db.select().from(auditLog).all().filter((a) => a.action === "user.username_set")).toHaveLength(0);
+  });
+
+  it("is admin-only, and listUsers says who is linked without showing the object id", () => {
+    const grader = insertUser(db, "grader");
+    expect(() => setUserUpn(db, { id: grader.id, role: "grader" }, grader.id, "g@example.test")).toThrow(AccessDeniedError);
+    insertUser(db, "grader", { msOid: "00000007-aaaa-4bbb-8ccc-dddddddddddd" });
+    const list = listUsers(db, admin);
+    expect(list.filter((u) => u.msBound)).toHaveLength(1);
+    expect(JSON.stringify(list)).not.toContain("00000007-aaaa");
   });
 });

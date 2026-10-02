@@ -8,7 +8,7 @@ import { createEmailedInvite, createInvite, resendInvite, revokeInvite } from "@
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
 import { setManualLogin } from "@/lib/auth/uniid/settings";
-import { changeRole, setActive, setUserGraderCode } from "@/lib/auth/users";
+import { changeRole, setActive, setUserGraderCode, setUserUpn } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
 import { ROLES, type Role } from "@/lib/db/schema";
 import { notifyGovernance } from "@/lib/mail/notify";
@@ -92,6 +92,11 @@ export async function setActiveAction(formData: FormData): Promise<void> {
 
 export async function setGraderCodeAction(formData: FormData): Promise<void> {
   await adminMutation((actor) => setUserGraderCode(getDb(), actor, parseId(formData.get("userId")), String(formData.get("graderCode") ?? "")));
+}
+
+/** The TalTech username (UPN) a not-yet-linked user's next Sign in with Microsoft links by. */
+export async function setUpnAction(formData: FormData): Promise<void> {
+  await adminMutation((actor) => setUserUpn(getDb(), actor, parseId(formData.get("userId")), String(formData.get("upn") ?? "")));
 }
 
 export async function proposeRemovalAction(formData: FormData): Promise<void> {
