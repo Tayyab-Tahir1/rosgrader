@@ -197,6 +197,25 @@ test("password sign-in that ends on a passkey page hands over to Microsoft with 
   expect(e2eDb().select().from(auditLog).where(eq(auditLog.action, "login.handoff")).all().at(-1)?.meta).toEqual({ trigger: "needs_browser" });
 });
 
+test("with the guided step off (the default with Microsoft configured), an unknown Microsoft page hands over to Microsoft", async ({ page, browser, request }) => {
+  const admin = await devAdmin(browser);
+  await admin.goto("/admin/users");
+  await admin.getByRole("button", { name: "Invite" }).click();
+  await admin.getByRole("radio", { name: /send the link myself/ }).check();
+  await admin.getByRole("button", { name: "Create grader invite link" }).click();
+  const invite = (await admin.getByTestId("invite-link").inputValue()).split("/invite/")[1];
+  await request.post(`${OIDC}/_control/reset`);
+
+  await page.goto(`/login?invite=${invite}`);
+  await page.getByLabel("Uni-ID email").fill("relay.guided@example.test");
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByTestId("handoff")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("guided-screenshot")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Synthetic Microsoft sign-in" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByLabel("Email", { exact: true })).toHaveValue("relay.guided@example.test");
+});
+
 test("with password sign-in turned off, only the Microsoft button shows", async ({ page, browser }) => {
   const admin = await devAdmin(browser);
   await admin.goto("/admin/settings");
