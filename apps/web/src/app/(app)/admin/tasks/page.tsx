@@ -8,6 +8,8 @@ import { PageHeader } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { Button } from "@/components/ui/button";
 import { requireAdmin } from "@/lib/auth/server";
+import { checkerClientFromEnv } from "@/lib/checker-client/client";
+import { linkSpecsBySlug } from "@/lib/grades/spec-link";
 import { getDb } from "@/lib/db/db";
 import { submissions, taskSettings, tasks } from "@/lib/db/schema";
 import { courseLabel, courseTasks, currentCourse, listCourses } from "../../_lib/context";
@@ -30,6 +32,8 @@ function Mapped({ value, label }: { value: string | null; label: string }) {
 
 export default async function TasksPage() {
   const admin = await requireAdmin();
+  // S18: tasks whose slug names a checker spec get it linked (only empty ids; quiet when the checker is down)
+  await linkSpecsBySlug(getDb(), checkerClientFromEnv());
   const hasOwnAccess = ownAccess(getDb(), admin.id) !== null;
   const all = listCourses();
   const course = await currentCourse();
