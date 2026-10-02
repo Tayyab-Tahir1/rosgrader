@@ -27,6 +27,12 @@ export const TEMPLATES = {
     outcome: z.enum(["passed", "rejected", "expired", "cancelled"]),
     link: z.string().url(),
   }),
+  admin_upn_set: z.object({
+    actorName: z.string(),
+    targetName: z.string(),
+    upn: z.string(),
+    link: z.string().url(),
+  }),
   grading_reminder: z.object({
     taskTitle: z.string(),
     courseName: z.string(),
@@ -154,6 +160,15 @@ const RENDERERS: { [T in TemplateName]: (data: TemplateData<T>) => RenderedMail 
     layout({
       subject: `Admin proposal ${d.outcome}: ${ACTION_TEXT[d.action]} of ${d.targetName}`,
       paragraphs: [`The proposal for the ${ACTION_TEXT[d.action]} of ${d.targetName} ${OUTCOME_TEXT[d.outcome]}.`],
+      button: { label: "Open users & invites", href: d.link },
+    }),
+  admin_upn_set: (d) =>
+    layout({
+      subject: `TalTech username set for ${d.targetName}`,
+      paragraphs: [
+        `${d.actorName} set the TalTech username of ${d.targetName} to ${d.upn}.`,
+        "The next Sign in with Microsoft by that TalTech account opens this ROSGrader account. If you didn't expect this, check Users & invites and the audit log.",
+      ],
       button: { label: "Open users & invites", href: d.link },
     }),
   grading_reminder: (d) =>

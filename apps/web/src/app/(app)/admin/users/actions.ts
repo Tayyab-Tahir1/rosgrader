@@ -96,7 +96,8 @@ export async function setGraderCodeAction(formData: FormData): Promise<void> {
 
 /** The TalTech username (UPN) a not-yet-linked user's next Sign in with Microsoft links by. */
 export async function setUpnAction(formData: FormData): Promise<void> {
-  await adminMutation((actor) => setUserUpn(getDb(), actor, parseId(formData.get("userId")), String(formData.get("upn") ?? "")));
+  await adminMutation((actor) => setUserUpn(getDb(), actor, parseId(formData.get("userId")), String(formData.get("upn") ?? ""), String(formData.get("upnConfirm") ?? "")));
+  kickMailWorker();
 }
 
 export async function proposeRemovalAction(formData: FormData): Promise<void> {

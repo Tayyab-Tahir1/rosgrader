@@ -3,7 +3,10 @@ import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { type MoodleCapabilities, type Role, ROLES, users } from "@/lib/db/schema";
 import { applyAdminRemoval, assertMayRemoveAdmin, revokeInvitesOf, type Tx } from "./admin-rules";
+import { activeAdmins } from "./admin-rules";
 import { assertAdmin } from "./authorize";
+import { baseUrl } from "./invites";
+import { enqueueMail } from "@/lib/mail/outbox";
 import { resolveOpenProposals } from "./governance";
 import { dropConnection } from "@/lib/moodle/access/connections";
 import { destroyUserSessions } from "./session";
@@ -163,17 +166,21 @@ const UPN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Admin-only: set a user's TalTech username (UPN) so their next Sign in with Microsoft links by it (the gate matches
- * the UPN against the stored email or username). Only while the user is not yet linked to a Microsoft account;
- * normalised (trimmed, lower-case) and unique against every other user's username and email. Audited.
+ * the UPN against the stored email or username). Only while the user is not yet linked to a Microsoft account, and
+ * only for graders or the admin's own account: setting another admin's UPN would let one admin sign in as another
+ * and get around admin governance. Typed twice; normalised (trimmed, lower-case) and unique against every other user's
+ * username and email. Audited, and every other active admin is told (outbox, Safe-mode gated like all mail).
  */
-export function setUserUpn(db: Db, actor: Actor, userId: number, upn: string, now: Date = new Date()): void {
+export function setUserUpn(db: Db, actor: Actor, userId: number, upn: string, confirm: string, now: Date = new Date()): void {
   const value = upn.trim().toLowerCase();
   if (value.length > 254 || !UPN.test(value)) throw new DomainError("invalid_upn", "A TalTech username looks like name@taltech.ee");
+  if (confirm.trim().toLowerCase() !== value) throw new DomainError("upn_mismatch", "The two TalTech usernames don't match.");
   db.transaction(
     (tx) => {
       assertAdmin(tx, actor);
       const target = tx.select().from(users).where(eq(users.id, userId)).get();
       if (!target) throw new DomainError("not_found", "That user no longer exists.");
+      if (target.role === "admin" && target.id !== actor.id) throw new DomainError("admin_upn_self_only", "An admin sets their own TalTech username.");
       if (target.msOid !== null) throw new DomainError("ms_bound", "This user is already linked to a Microsoft account.");
       if (target.username.toLowerCase() === value) return;
       const taken = tx
@@ -184,7 +191,19 @@ export function setUserUpn(db: Db, actor: Actor, userId: number, upn: string, no
       if (taken) throw new DomainError("upn_taken", "That TalTech username belongs to another user.");
       tx.update(users).set({ username: value }).where(eq(users.id, userId)).run();
       audit(tx, { actorId: actor.id, action: "user.username_set", target: `user:${userId}`, meta: { from: target.username, to: value } }, now);
+      notifyUpnSet(tx, actor.id, target, value, now);
     },
     { behavior: "immediate" },
   );
+}
+
+function notifyUpnSet(tx: Tx, actorId: number, target: { id: number; fullName: string }, upn: string, now: Date): void {
+  const actorName = tx.select({ name: users.fullName }).from(users).where(eq(users.id, actorId)).get()?.name ?? "An admin";
+  const link = `${baseUrl()}/admin/users`;
+  for (const admin of activeAdmins(tx)) {
+    if (admin.id === actorId) continue;
+    const to = tx.select({ email: users.email }).from(users).where(eq(users.id, admin.id)).get()?.email;
+    if (!to) continue;
+    enqueueMail(tx, to, "admin_upn_set", { actorName, targetName: target.fullName, upn, link }, { dedupeKey: `upn.set:${target.id}:${upn}:${now.getTime()}:${admin.id}` }, now);
+  }
 }

@@ -41,10 +41,14 @@ interface GovernanceContext {
   microsoft: Map<number, { username: string; bound: boolean }>;
 }
 
-/** Until the first Sign in with Microsoft: the TalTech username (UPN) that sign-in will link by. */
+/**
+ * Until the first Sign in with Microsoft: the TalTech username (UPN) that sign-in will link by. For graders and for
+ * yourself only: another admin sets their own (otherwise one admin could sign in as another).
+ */
 function UpnForm({ row, g }: { row: UserRow; g: GovernanceContext }) {
   const ms = g.microsoft.get(Number(row.key));
   if (!ms) return null;
+  if (row.role === "admin" && row.key !== g.selfId && !ms.bound) return null;
   if (ms.bound) {
     return (
       <span className="self-center px-1 text-xs text-ink-3" data-testid="ms-linked">
@@ -63,6 +67,16 @@ function UpnForm({ row, g }: { row: UserRow; g: GovernanceContext }) {
         aria-label={`TalTech username (UPN) for ${row.name}`}
         required
         maxLength={254}
+        className="h-6 w-44 px-1.5 font-mono text-xs"
+      />
+      <Input
+        name="upnConfirm"
+        type="email"
+        placeholder="again, to confirm"
+        aria-label={`Confirm TalTech username (UPN) for ${row.name}`}
+        required
+        maxLength={254}
+        autoComplete="off"
         className="h-6 w-44 px-1.5 font-mono text-xs"
       />
       <Button size="xs" variant="ghost">
@@ -174,6 +188,8 @@ const ERRORS: Record<string, string> = {
   use_step_down: "Use “Step down” to give up your own admin role.",
   invalid_upn: "A TalTech username (UPN) looks like name@taltech.ee.",
   upn_taken: "That TalTech username already belongs to another user (as username or email).",
+  upn_mismatch: "The two TalTech usernames don't match. Type it twice, the same way.",
+  admin_upn_self_only: "An admin sets their own TalTech username.",
   ms_bound: "That user is already linked to a Microsoft account; their UPN can't be changed here.",
 };
 

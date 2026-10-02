@@ -1,7 +1,7 @@
-import { eq, or, sql, TransactionRollbackError } from "drizzle-orm";
+import { and, desc, eq, or, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
-import { type Role, type User, users } from "@/lib/db/schema";
+import { auditLog, type Role, type User, users } from "@/lib/db/schema";
 import { normalizeEmail } from "../authorize";
 import { checkInvite, claimInvite, isBootstrapCandidate, type Tx } from "../gate";
 import type { AdmitResult, RefusalReason } from "../types";
@@ -31,16 +31,12 @@ function refuse(tx: Pick<Db, "insert">, ctx: Context, reason: RefusalReason, inv
 }
 
 /**
- * The email or username a new user would get already belongs to someone else (the UPN did not link them, so it is not
- * the same account): refuse instead of failing on the unique index. Audited as `email_taken`; nothing is claimed.
+ * The email a new user would get already belongs to someone else (the UPN did not link them, so it is not the same
+ * account): refuse instead of failing on the unique index. Audited as `email_taken`; nothing is claimed.
  */
 function takenBy(tx: Tx, ctx: Context): User | undefined {
-  const upn = normalizeEmail(ctx.identity.upn);
-  return tx
-    .select()
-    .from(users)
-    .where(or(sql`lower(${users.email}) = ${ctx.email}`, sql`lower(${users.username}) = ${upn}`))
-    .get();
+  // The UPN half is already covered: findUser looked for username = UPN and found no one.
+  return tx.select().from(users).where(sql`lower(${users.email}) = ${ctx.email}`).get();
 }
 
 function refuseTaken(tx: Pick<Db, "insert">, ctx: Context, inviteId?: number): AdmitResult {
@@ -64,6 +60,17 @@ function findUser(tx: Tx, ctx: Context): User | undefined {
   return tx.select().from(users).where(or(sql`lower(${users.email}) = ${upn}`, sql`lower(${users.username}) = ${upn}`)).get();
 }
 
+/** Was the username this sign-in linked by set by an admin (Admin → Users), not by the user's own sign-ins? */
+function adminSetUpn(tx: Tx, user: User): boolean {
+  const last = tx
+    .select({ meta: auditLog.meta })
+    .from(auditLog)
+    .where(and(eq(auditLog.action, "user.username_set"), eq(auditLog.target, `user:${user.id}`)))
+    .orderBy(desc(auditLog.id))
+    .get();
+  return (last?.meta as { to?: string } | null)?.to === user.username.toLowerCase();
+}
+
 /**
  * Refresh the profile and bind the object id on the first Microsoft sign-in (audited); it is never overwritten. A user
  * without a Moodle account also keeps the UPN as username: a later Moodle binding must match it (moodle-binding.ts).
@@ -71,7 +78,10 @@ function findUser(tx: Tx, ctx: Context): User | undefined {
 function touch(tx: Tx, ctx: Context, user: User, extra: Partial<typeof users.$inferInsert> = {}): void {
   const bind = user.msOid === null ? { msOid: ctx.identity.oid, ...(user.moodleUserId === null ? { username: ctx.identity.upn } : {}) } : {};
   tx.update(users).set({ fullName: ctx.identity.name, lastLoginAt: ctx.now, ...bind, ...extra }).where(eq(users.id, user.id)).run();
-  if (user.msOid === null) audit(tx, { actorId: user.id, action: "auth.ms_bound", target: `user:${user.id}`, meta: { via: "microsoft" } }, ctx.now);
+  if (user.msOid === null) {
+    const meta = { via: "microsoft", ...(adminSetUpn(tx, user) ? { viaAdminSetUpn: true } : {}) };
+    audit(tx, { actorId: user.id, action: "auth.ms_bound", target: `user:${user.id}`, meta }, ctx.now);
+  }
 }
 
 function insertUser(tx: Tx, ctx: Context, role: Role, invitedBy?: number): User {
