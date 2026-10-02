@@ -98,15 +98,30 @@ ensure_env() {
   fi
 }
 
+# GitHub's published ed25519 host key (https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+# Pinned instead of trust-on-first-use, because the first clone builds code that runs with our secrets in reach.
+GITHUB_HOST_KEY='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+GITHUB_FINGERPRINT='SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU'
+
+pin_github_host_key() {
+  local known=$HOME/.ssh/known_hosts
+  printf '%s\n' "$GITHUB_HOST_KEY" | ssh-keygen -lf - | grep -qF "$GITHUB_FINGERPRINT" \
+    || { echo "install.sh: the pinned GitHub host key does not match its published fingerprint" >&2; exit 1; }
+  touch "$known"
+  chmod 600 "$known"
+  grep -qF "$GITHUB_HOST_KEY" "$known" || printf '%s\n' "$GITHUB_HOST_KEY" >>"$known"
+}
+
 ensure_deploy_key() {
   mkdir -p "$HOME/.ssh"
   chmod 700 "$HOME/.ssh"
+  pin_github_host_key
   if [ ! -f "$KEY" ]; then ssh-keygen -q -t ed25519 -N "" -C "rosgrader-deploy@$(hostname)" -f "$KEY"; fi
   chmod 600 "$KEY"
   touch "$HOME/.ssh/config"
   chmod 600 "$HOME/.ssh/config"
   if ! grep -q "^Host $SSH_ALIAS\$" "$HOME/.ssh/config"; then
-    printf '\nHost %s\n  HostName github.com\n  User git\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking accept-new\n' \
+    printf '\nHost %s\n  HostName github.com\n  User git\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' \
       "$SSH_ALIAS" "$KEY" >>"$HOME/.ssh/config"
   fi
   say "deploy key (public half; add it read-only to the repo):"

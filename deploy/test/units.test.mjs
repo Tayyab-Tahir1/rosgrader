@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "systemd");
 const unit = (name) => readFileSync(path.join(DIR, name), "utf8");
+/** Directives only: comments and the UnsetEnvironment denylist (which names secrets in order to remove them) dropped. */
+const directives = (name) =>
+  unit(name)
+    .split("\n")
+    .filter((l) => l.trim() && !l.startsWith("#") && !l.startsWith("UnsetEnvironment="))
+    .join("\n");
 const SERVICES = ["rosgrader-web.service", "rosgrader-relay.service", "rosgrader-checker.service"];
 
 test("the web unit serves next on 127.0.0.1:7810 from the current release", () => {
@@ -43,8 +49,7 @@ test("the checker listens on 7791, not the relay's 7790, and keeps its data root
 
 test("units carry no secrets and never turn safe mode off", () => {
   for (const f of readdirSync(DIR)) {
-    const u = unit(f);
-    assert.doesNotMatch(u, /SECRET|PASSWORD|TOKEN|SAFE_MODE/i, f);
+    assert.doesNotMatch(directives(f), /SECRET|PASSWORD|TOKEN|SAFE_MODE/i, f);
   }
 });
 
@@ -53,4 +58,30 @@ test("the backup runs rosgrader backup daily at 03:00 and catches up after downt
   const t = unit("rosgrader-backup.timer");
   assert.match(t, /^OnCalendar=\*-\*-\* 03:00:00$/m);
   assert.match(t, /^Persistent=true$/m);
+});
+
+test("relay and checker do not receive the web app's secrets", () => {
+  for (const f of ["rosgrader-relay.service", "rosgrader-checker.service"]) {
+    const line = unit(f).match(/^UnsetEnvironment=(.*)$/m)?.[1] ?? "";
+    for (const key of ["ROSGRADER_SECRET_KEY", "SMTP_APP_PASSWORD", "SMTP_USER", "GOOGLE_SA_JSON", "ROSGRADER_BOOTSTRAP_ADMIN_EMAIL"]) {
+      assert.ok(line.split(/\s+/).includes(key), `${f} must unset ${key}`);
+    }
+  }
+  assert.ok(!/UnsetEnvironment/.test(unit("rosgrader-web.service")));
+  assert.ok(!/UnsetEnvironment=.*RELAY_SHARED_SECRET/.test(unit("rosgrader-relay.service")), "the relay needs its shared secret");
+});
+
+test("services are private by default, dump no cores and rate-limit restarts", () => {
+  for (const f of SERVICES) {
+    const u = unit(f);
+    assert.match(u, /^UMask=0077$/m, f);
+    assert.match(u, /^LimitCORE=0$/m, f);
+    assert.match(u, /^StartLimitBurst=\d+$/m, f);
+  }
+});
+
+test("relay and checker keep user namespaces available (no NoNewPrivileges / syscall filters)", () => {
+  for (const f of ["rosgrader-relay.service", "rosgrader-checker.service"]) {
+    assert.doesNotMatch(directives(f), /NoNewPrivileges|SystemCallFilter|RestrictAddressFamilies|RestrictNamespaces/, f);
+  }
 });

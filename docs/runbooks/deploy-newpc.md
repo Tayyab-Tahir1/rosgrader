@@ -94,6 +94,20 @@ build as `skipped` with a reason. Verify after installing the profile: `GET http
 `build_available: true`, and an analysis with `build: true` on a fixture returns `build.status: "ok"`. Remove the
 profile with `sudo apparmor_parser -R /etc/apparmor.d/rosgrader-bwrap && sudo rm /etc/apparmor.d/rosgrader-bwrap`.
 
+### Trust and hardening notes
+
+- The AppArmor profile grants `userns` to **every** caller of `/usr/bin/bwrap` on newpc (the documented Ubuntu
+  pattern), which lifts the host-wide user-namespace restriction for that one binary. Acceptable on this
+  single-user box; check `aa-status | grep -i bwrap` first, because a profile that ships with a later Ubuntu release
+  attaches to the same path and the two would conflict.
+- The relay and checker load the same env file as the web app, but their units `UnsetEnvironment=` the web-only
+  secrets (`ROSGRADER_SECRET_KEY`, SMTP, Google key path, bootstrap email). Code running as the same user can still
+  read the file itself; a stricter split (separate `relay.env` / `checker.env`) is a possible follow-up.
+- GitHub's ssh host key is **pinned** by `install.sh` (`StrictHostKeyChecking yes`); there is no trust-on-first-use.
+- Tags are fetched without `--force`: if a release tag is moved on GitHub, `rosgrader --check/--update` refuses it
+  ("cannot fetch tags"). Releases are not GPG-signed.
+- `rosgrader` runs with `umask 077`: releases, backups and the log are private to the user.
+
 ## Backups and restore
 
 - `rosgrader-backup.timer` runs `rosgrader backup` at 03:00 (`systemctl --user list-timers | grep rosgrader`).
