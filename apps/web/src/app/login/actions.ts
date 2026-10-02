@@ -31,7 +31,7 @@ export async function devLogin(_prev: DevLoginState, formData: FormData): Promis
   if (!result.ok) {
     redirect(`/not-invited?reason=${result.reason}`);
   }
-  await startSession(result.userId);
+  await startSession(result.userId, "dev");
   const user = db.select({ role: users.role }).from(users).where(eq(users.id, result.userId)).get();
   redirect(safeNext(formData.get("next")) ?? homeFor(user ?? { role: "grader" }));
 }

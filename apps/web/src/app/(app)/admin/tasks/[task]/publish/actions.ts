@@ -7,7 +7,10 @@ import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
 import { applyPublish } from "@/lib/publish/apply";
 import { WORKFLOW_STATES, type WorkflowState } from "@/lib/publish/types";
-import { moodleErrorMessage, ownMoodleToken } from "../../../../_lib/sync";
+import { markAccessExpired } from "@/lib/moodle/access/connections";
+import { publishAccess } from "@/lib/moodle/access/service";
+import { MoodleAuthError } from "@/lib/moodle/errors";
+import { moodleErrorMessage } from "../../../../_lib/sync";
 import { publishPort } from "../../../../_lib/publish-moodle";
 import { taskAssignment } from "./load";
 
@@ -22,9 +25,9 @@ export async function applyPublishAction(_prev: PublishState, formData: FormData
   const admin = await requireAdmin();
   try {
     const taskId = id(formData.get("taskId"));
-    const token = ownMoodleToken(admin);
-    if (!token) return { error: "You have no Moodle sign-in on file — sign in with Uni-ID again, then retry." };
-    const port = publishPort(token);
+    // The reviewer publishes with their own Moodle access (S9); without it, publishing is refused with a pointer to connect.
+    const access = publishAccess(getDb(), actorOf(admin));
+    const port = publishPort(access.token);
     const db = getDb();
     // the assignment is read fresh (grade maximum, marking workflow); the dry run itself then makes no request
     const assignment = await taskAssignment(db, taskId, port);
@@ -52,6 +55,7 @@ export async function applyPublishAction(_prev: PublishState, formData: FormData
     };
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
+    if (error instanceof MoodleAuthError) markAccessExpired(getDb(), admin.id);
     return { error: moodleErrorMessage(error) };
   }
 }

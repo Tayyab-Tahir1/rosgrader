@@ -6,6 +6,7 @@ export type LoginErrorCode =
   | "mfa_timeout"
   | "unsupported_mfa"
   | "interaction_required"
+  | "needs_browser"
   | "moodle_error"
   | "timeout"
   | "cancelled"
@@ -18,7 +19,8 @@ export type LoginErrorCode =
   | "relay_unavailable"
   | "not_invited"
   | "typed_email_mismatch"
-  | "body_too_large";
+  | "body_too_large"
+  | "password_disabled";
 
 export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
   bad_credentials: "That Uni-ID email or password wasn't accepted. Check them and try again.",
@@ -28,6 +30,8 @@ export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
     "Your account asks for a verification method this page can't relay (for example a security key). Use the manual sign-in or ask an admin.",
   interaction_required:
     "Microsoft asked for an extra step (for example updating your security info). Finish it at moodle.taltech.ee in your own browser, then try again.",
+  needs_browser:
+    "Microsoft asked for a step this page can't do for you (for example a passkey or security key). Use the manual sign-in or ask an admin.",
   moodle_error: "Moodle didn't complete the sign-in. Try again in a minute; if it keeps failing, ask an admin.",
   timeout: "The sign-in took too long and was stopped. Please try again.",
   cancelled: "Sign-in cancelled.",
@@ -42,6 +46,7 @@ export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
   typed_email_mismatch:
     "You signed in, but your Moodle profile email is not the email you typed. Sign in with the Uni-ID email your ROSGrader invitation is for, or ask an admin.",
   body_too_large: "That request was too large.",
+  password_disabled: "Password sign-in is turned off on this server. Use Sign in with Microsoft.",
 };
 
 export function loginErrorMessage(code: string, retryAfterSec?: number): string {

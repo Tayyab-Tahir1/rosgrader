@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -167,6 +167,49 @@ describe("migrations", () => {
         { s: "approved", r: 5000, f: null },
         { s: "submitted", r: null, f: null },
       ]);
+    });
+  });
+
+  describe("0017 (S14 Microsoft sign-in, Moodle connections)", () => {
+    function at16() {
+      const sqlite = new Database(":memory:");
+      migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(16) });
+      const ins = sqlite.prepare(
+        "insert into users (role, active, moodle_user_id, username, email, full_name, enc_moodle_token, moodle_capabilities, created_at, last_login_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      const caps = JSON.stringify({ checkedAt: "2026-10-01T00:00:00.000Z", available: ["core_webservice_get_site_info"], missing: [] });
+      ins.run("admin", 1, 7001, "admin.one", "admin.one@example.test", "Admin One", "enc-admin-one", caps, 1000, 5000);
+      ins.run("grader", 1, 7002, "grader.one", "grader.one@example.test", "Grader One", "enc-grader-one", null, 1000, 6000);
+      ins.run("admin", 0, 7003, "admin.gone", "admin.gone@example.test", "Admin Gone", "enc-admin-gone", null, 1000, 7000);
+      ins.run("admin", 1, 7004, "admin.never", "admin.never@example.test", "Admin Never", null, null, 1000, null);
+      return sqlite;
+    }
+
+    it("moves active admins' Moodle tokens into moodle_connections and keeps no token on users", () => {
+      const sqlite = at16();
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      expect(sqlite.prepare("select user_id, enc_token, moodle_user_id, username, connected_at, last_ok_at, status, capabilities from moodle_connections").all()).toEqual([
+        {
+          user_id: 1,
+          enc_token: "enc-admin-one",
+          moodle_user_id: 7001,
+          username: "admin.one",
+          connected_at: 5000,
+          last_ok_at: 5000,
+          status: "ok",
+          capabilities: JSON.stringify({ checkedAt: "2026-10-01T00:00:00.000Z", available: ["core_webservice_get_site_info"], missing: [] }),
+        },
+      ]);
+      expect(sqlite.prepare("select count(*) n from users where enc_moodle_token is not null").get()).toEqual({ n: 0 });
+    });
+
+    it("adds the Microsoft object id (unique) and the session's sign-in method", () => {
+      const sqlite = at16();
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      sqlite.prepare("update users set ms_oid = 'oid-1' where id = 1").run();
+      expect(() => sqlite.prepare("update users set ms_oid = 'oid-1' where id = 2").run()).toThrow(/UNIQUE/);
+      const columns = (sqlite.prepare("pragma table_info(sessions)").all() as { name: string }[]).map((c) => c.name);
+      expect(columns).toContain("auth_method");
     });
   });
 });

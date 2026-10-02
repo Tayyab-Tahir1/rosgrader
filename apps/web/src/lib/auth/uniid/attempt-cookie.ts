@@ -8,6 +8,10 @@ export interface PendingAttempt {
   email: string;
   invite?: string;
   next?: string;
+  /** "connect": a signed-in admin connecting their Moodle access (Admin → Moodle connection), not a sign-in. */
+  purpose?: "connect";
+  /** The signed-in admin, for `purpose: "connect"`. */
+  userId?: number;
 }
 
 export const ATTEMPT_COOKIE = "rg_uniid";
@@ -21,6 +25,12 @@ export function attemptCookieOptions() {
   return { httpOnly: true, secure: secureCookies(), sameSite: "strict" as const, path: "/", maxAge: ATTEMPT_COOKIE_MAX_AGE_S };
 }
 
+/** For deleting it: the same attributes (a `__Host-` cookie is only replaced by one that is also Secure, Path=/). */
+export function attemptCookieDeletion() {
+  const { httpOnly, secure, sameSite, path } = attemptCookieOptions();
+  return { name: attemptCookieName(), httpOnly, secure, sameSite, path };
+}
+
 export function sealAttempt(pending: PendingAttempt, now = Date.now()): string {
   return encrypt(JSON.stringify({ ...pending, exp: now + ATTEMPT_COOKIE_MAX_AGE_S * 1000 }));
 }
@@ -30,7 +40,8 @@ export function openAttempt(value: string | undefined, now = Date.now()): Pendin
   try {
     const data = JSON.parse(decrypt(value)) as PendingAttempt & { exp?: number };
     if (typeof data.attemptId !== "string" || typeof data.email !== "string" || typeof data.exp !== "number" || data.exp < now) return null;
-    return { attemptId: data.attemptId, email: data.email, invite: data.invite || undefined, next: data.next || undefined };
+    const connect = data.purpose === "connect" && typeof data.userId === "number" ? { purpose: "connect" as const, userId: data.userId } : {};
+    return { attemptId: data.attemptId, email: data.email, invite: data.invite || undefined, next: data.next || undefined, ...connect };
   } catch {
     return null;
   }

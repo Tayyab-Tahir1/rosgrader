@@ -99,8 +99,17 @@ test("TOTP through an invite: a wrong code is re-asked, the right one signs in",
   await expect(page).toHaveURL(/\/queue$/, { timeout: 30_000 });
 });
 
+/** With Sign in with Microsoft configured (as in this suite), guided steps are off by default and hand off instead (S14). */
+async function setGuidedStep(admin: Page, on: boolean) {
+  await admin.goto("/admin/settings");
+  const status = admin.getByTestId("signin-guided-status");
+  if ((await status.textContent()) !== (on ? "on" : "off")) await admin.getByTestId("signin-guided").getByRole("button").click();
+  await expect(status).toHaveText(on ? "on" : "off");
+}
+
 test("a Microsoft page the relay does not know is shown to the user, who picks an option and gets signed in", async ({ page, browser }) => {
   const admin = await devAdmin(browser);
+  await setGuidedStep(admin.page, true);
   await openInvite(page, await graderInvite(admin.page));
   await uniIdSignIn(page, "relay.guided@example.test");
   const shot = page.getByTestId("guided-screenshot");
@@ -115,7 +124,19 @@ test("a Microsoft page the relay does not know is shown to the user, who picks a
 
   await admin.page.goto("/admin/audit");
   await expect(admin.page.getByText("login.guided_step").first()).toBeVisible();
+  await setGuidedStep(admin.page, false);
   await admin.context.close();
+});
+
+test("with the guided step off (the default with Microsoft configured), the same page hands over to Microsoft", async ({ page, browser }) => {
+  const admin = await devAdmin(browser);
+  await openInvite(page, await graderInvite(admin.page));
+  await admin.context.close();
+  await uniIdSignIn(page, "relay.guided@example.test");
+  await expect(page.getByTestId("handoff")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("guided-screenshot")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Synthetic Microsoft sign-in" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByLabel("Email", { exact: true })).toHaveValue("relay.guided@example.test");
 });
 
 test("push approval can be cancelled, returning to the sign-in form", async ({ page }) => {

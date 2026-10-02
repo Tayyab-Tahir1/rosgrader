@@ -1,5 +1,6 @@
 import { ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Section } from "@/components/admin/UserTables";
 import { GoLiveDialog } from "@/components/safety/GoLiveDialog";
 import { PageHeader } from "@/components/shell/AppShell";
@@ -15,8 +16,9 @@ import { PRESETS } from "@/lib/ai/providers";
 import { getAiDefaults } from "@/lib/ai/vault";
 import { activeAdmins, seniorAdminId } from "@/lib/auth/admin-rules";
 import { effectiveReviewer } from "@/lib/review/reviewer";
+import { signInOptions } from "@/lib/auth/signin-options";
 import { courseLabel, listCourses } from "../../_lib/context";
-import { goLiveAction, goSafeAction, setAiDefaultsAction, setReviewerAction } from "./actions";
+import { goLiveAction, goSafeAction, setAiDefaultsAction, setReviewerAction, setSignInOptionAction } from "./actions";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -33,10 +35,31 @@ function Allowlist({ label, env, values, testId }: { label: string; env: string;
   );
 }
 
+function SignInSwitch({ option, on, locked, label, help }: { option: "password" | "guided"; on: boolean; locked: boolean; label: string; help: string }) {
+  return (
+    <form action={setSignInOptionAction} className="flex flex-wrap items-start justify-between gap-3 border-b border-rule pb-3" data-testid={`signin-${option}`}>
+      <input type="hidden" name="option" value={option} />
+      <input type="hidden" name="enabled" value={on ? "0" : "1"} />
+      <span className="grid max-w-[60ch] gap-0.5">
+        <span>
+          <strong className="font-medium">{label}</strong> is <strong data-testid={`signin-${option}-status`}>{on ? "on" : "off"}</strong>
+        </span>
+        <span className="text-xs text-ink-2">{help}</span>
+      </span>
+      {!locked && (
+        <Button type="submit" variant="outline" size="sm">
+          {on ? "Turn off" : "Turn on"}
+        </Button>
+      )}
+    </form>
+  );
+}
+
 export default async function SettingsPage({ searchParams }: PageProps<"/admin/settings">) {
   const me = await requireAdmin();
-  const { switched, ai, aierror, reviewer, reviewerror } = await searchParams;
+  const { switched, ai, aierror, reviewer, reviewerror, signin: signinSaved } = await searchParams;
   const db = getDb();
+  const signin = signInOptions(db);
   const admins = activeAdmins(db);
   const firstAdminId = seniorAdminId(db);
   const courseRows = listCourses().map((c) => ({ course: c, effective: effectiveReviewer(db, c.id) }));
@@ -51,6 +74,41 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
           {switched === "live" ? "The app is live." : "Back in safe mode."}
         </p>
       )}
+      <section id="signin" data-testid="signin-options">
+        <Section
+          title="Sign-in options"
+          description={
+            signin.microsoft
+              ? "Sign in with Microsoft is configured. People can always use it; these switch the Uni-ID password form and the guided step on or off."
+              : "Sign in with Microsoft is not configured on this server (MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET), so the password form and the guided step stay on."
+          }
+        >
+          <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]">
+            {signinSaved === "saved" && <p role="status" className="text-pass">Saved.</p>}
+            <SignInSwitch
+              option="password"
+              on={signin.password}
+              locked={!signin.microsoft}
+              label="Password sign-in"
+              help="Uni-ID email + password on the sign-in page, relayed to Microsoft; when Microsoft needs a step only the user's browser can do, it hands over to Microsoft. Off: only the Microsoft button shows."
+            />
+            <SignInSwitch
+              option="guided"
+              on={signin.guided}
+              locked={!signin.microsoft}
+              label="Guided step"
+              help="Show a Microsoft page the relay doesn't know to the user and let them click through it. Off: hand over to Microsoft instead."
+            />
+            <p className="text-ink-2">
+              Moodle access is connected separately, by admins:{" "}
+              <Link href="/admin/moodle" className="font-medium text-accent hover:underline">
+                Admin → Moodle connection
+              </Link>
+              .
+            </p>
+          </div>
+        </Section>
+      </section>
       <Section title="Safe mode" description="While it is on, ROSGrader reads Moodle but never writes to it, never writes to Google Sheets and emails only the allowlist.">
         <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]">
           <p data-testid="mode-status" className="flex flex-wrap items-center gap-2">

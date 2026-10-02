@@ -1,6 +1,5 @@
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { decrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { auditLog, invites, users } from "@/lib/db/schema";
 import { BOOTSTRAP_EMAIL, identity, insertUser, memoryDb, testEnv } from "@/test/helpers";
@@ -54,7 +53,7 @@ describe("admitIdentity", () => {
     expect(entry.meta).toMatchObject({ reason: "not_invited" });
   });
 
-  it("admits an active user, refreshing profile and encrypting the Moodle token", () => {
+  it("admits an active user, refreshing the profile; the Moodle token is never kept on the user (S14)", () => {
     const existing = insertUser(db, "grader", { email: "grader.alpha@example.test", fullName: "Old" });
     const result = admitIdentity(
       db,
@@ -64,8 +63,7 @@ describe("admitIdentity", () => {
     const user = db.select().from(users).where(eq(users.id, existing.id)).get()!;
     expect(user.fullName).toBe("Grader Alpha");
     expect(user.lastLoginAt).toBeInstanceOf(Date);
-    expect(user.encMoodleToken).not.toContain("tok-123");
-    expect(decrypt(user.encMoodleToken!)).toBe("tok-123");
+    expect(user.encMoodleToken).toBeNull();
   });
 
   it("refuses a deactivated user", () => {

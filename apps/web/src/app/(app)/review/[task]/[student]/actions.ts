@@ -10,7 +10,7 @@ import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { checkerClientFromEnv } from "@/lib/checker-client/client";
 import { eq } from "drizzle-orm";
 import { dataDir, getDb } from "@/lib/db/db";
-import { grades } from "@/lib/db/schema";
+import { grades, tasks } from "@/lib/db/schema";
 import { ensureAnalysis } from "@/lib/grades/analysis";
 import { saveGrade, saveGradeDraft } from "@/lib/grades/save";
 import { getSafetyMode } from "@/lib/safety/mode";
@@ -23,11 +23,16 @@ import { MoodleClient } from "@/lib/moodle/client";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import type { Answers } from "@/lib/rubrics/model";
 import { responsesSheet } from "../../../_lib/sheets";
-import { ownMoodleToken } from "../../../_lib/sync";
+import { serviceAccess } from "@/lib/moodle/access/service";
 
 function refusal(error: unknown): { error: string } {
   if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
   throw error;
+}
+
+function courseAccessToken(taskId: number): string {
+  const courseId = getDb().select({ courseId: tasks.courseId }).from(tasks).where(eq(tasks.id, taskId)).get()?.courseId;
+  return courseId ? (serviceAccess(getDb(), courseId)?.token ?? "") : "";
 }
 
 /** Run (or re-run) the checker for this student; only the holder of the student or an admin. */
@@ -40,7 +45,8 @@ export async function analyseAction(taskId: number, studentId: number, force: bo
       actorOf(user),
       Number(taskId),
       Number(studentId),
-      ownMoodleToken(user) ?? "",
+      // files come with the course's service access (a connected admin's); graders need no Moodle access of their own
+      courseAccessToken(Number(taskId)),
       { force: Boolean(force) },
     );
     revalidatePath(`/review/${taskId}/${studentId}`);

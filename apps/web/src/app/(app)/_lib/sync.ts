@@ -1,52 +1,59 @@
 import "server-only";
-import { decrypt } from "@/lib/crypto";
 import type { User } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/db";
+import { type MoodleAccess, markAccessExpired, markAccessOk } from "@/lib/moodle/access/connections";
+import { serviceAccess, serviceAccessState } from "@/lib/moodle/access/service";
 import { moodleClientFromEnv } from "@/lib/moodle/client";
 import { MoodleAuthError } from "@/lib/moodle/errors";
 import { syncCourseIfStale } from "@/lib/moodle/sync";
 import { refreshLatePenalties } from "@/lib/grades/adjustments";
 
-export type SyncNotice = { kind: "relogin" } | { kind: "error"; message: string } | null;
+/**
+ * What the queue says about Moodle: admins are asked to `connect` (nobody has) or to reconnect their `expired` access;
+ * graders only ever see `waiting` (they never need Moodle access themselves).
+ */
+export type SyncNotice = { kind: "connect" } | { kind: "expired" } | { kind: "waiting" } | { kind: "error"; message: string } | null;
 
 /**
  * PLAN §5 data flow: opening a queue refreshes the course from Moodle when it is older than 5 minutes, with the
- * viewer's own stored token. Never blocks the page: failures come back as a notice.
+ * course's service access (a connected admin's, lib/moodle/access). Never blocks the page: failures come back as a notice.
  */
-export async function syncIfStale(user: User, courseId: number): Promise<SyncNotice> {
-  if (!user.encMoodleToken || !process.env.MOODLE_URL) return null;
-  let token: string;
-  try {
-    token = decrypt(user.encMoodleToken);
-  } catch {
-    return { kind: "relogin" };
+export async function syncIfStale(viewer: User, courseId: number): Promise<SyncNotice> {
+  if (!process.env.MOODLE_URL) return null;
+  const db = getDb();
+  const access = serviceAccess(db, courseId);
+  if (!access) {
+    const state = serviceAccessState(db, courseId, viewer);
+    return state.kind === "ok" ? null : state;
   }
   try {
     const result = await Promise.race([
-      syncCourseIfStale({ db: getDb(), moodle: moodleClientFromEnv() }, courseId, token),
+      syncCourseIfStale({ db, moodle: moodleClientFromEnv() }, courseId, access.token),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Moodle did not answer within 20 s")), 20_000)),
     ]);
-    // submission times and extensions may have moved: keep the automatic late penalties in line
-    if (result) refreshLatePenalties(getDb(), courseId);
+    if (result) {
+      markAccessOk(db, access.userId);
+      // submission times and extensions may have moved: keep the automatic late penalties in line
+      refreshLatePenalties(db, courseId);
+    }
     return null;
   } catch (error) {
-    if (error instanceof MoodleAuthError) return { kind: "relogin" };
+    if (error instanceof MoodleAuthError) {
+      expireAccess(access);
+      const state = serviceAccessState(db, courseId, viewer);
+      return state.kind === "ok" ? null : state;
+    }
     return { kind: "error", message: error instanceof Error ? error.message : "Moodle sync failed" };
   }
 }
 
-/** The acting admin's own Moodle token (S6 stores it encrypted at sign-in); null when they have none. */
-export function ownMoodleToken(user: User): string | null {
-  if (!user.encMoodleToken) return null;
-  try {
-    return decrypt(user.encMoodleToken);
-  } catch {
-    return null;
-  }
+/** Moodle refused this access: stop using it (audited) until its admin reconnects. Admin notifications come with S12. */
+export function expireAccess(access: MoodleAccess): void {
+  markAccessExpired(getDb(), access.userId);
 }
 
-/** Human copy for Moodle failures in admin actions (re-login on invalid tokens). */
+/** Human copy for Moodle failures in admin actions. */
 export function moodleErrorMessage(error: unknown): string {
-  if (error instanceof MoodleAuthError) return "Your Moodle sign-in expired — sign in with Uni-ID again, then retry.";
+  if (error instanceof MoodleAuthError) return "The Moodle access expired. Reconnect it in Admin → Moodle connection, then retry.";
   return error instanceof Error ? error.message : "Moodle request failed";
 }

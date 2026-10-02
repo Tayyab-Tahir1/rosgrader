@@ -1,0 +1,173 @@
+import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
+import { eq } from "drizzle-orm";
+import { createInvite } from "@/lib/auth/invites";
+import { auditLog, courses, moodleConnections, users } from "@/lib/db/schema";
+import { FAKE_OIDC_PORT, RELAY_STACK } from "../playwright.config";
+import { closeContexts, newContext } from "./support/contexts";
+import { E2E_PASSWORD as PASSWORD, moodleTokenLink } from "./support/moodle-link";
+import { e2eDb, seedCourse } from "./support/seed";
+
+/**
+ * Sign in with Microsoft (S14) against the loopback fake Entra (e2e/support/fake-oidc.ts), and the password-first
+ * hand-off through the synthetic relay stack. Synthetic accounts only.
+ */
+test.describe.configure({ mode: "serial" });
+test.afterEach(closeContexts);
+
+const OIDC = `http://127.0.0.1:${FAKE_OIDC_PORT}`;
+const MOODLE = `http://127.0.0.1:${RELAY_STACK.moodle}`;
+const FAKE_COURSE = { moodleId: 777001, name: "Synthetic Robotics (Autumn 2026)" };
+
+async function authorizeRequests(request: APIRequestContext): Promise<Record<string, string>[]> {
+  const response = await request.get(`${OIDC}/_control/authorize-requests`);
+  return ((await response.json()) as { params: Record<string, string> }[]).map((r) => r.params);
+}
+
+/** On the fake Microsoft page: sign in as `email` (the field is pre-filled when the app sent a login_hint). */
+async function microsoftPage(page: Page, email?: string) {
+  await expect(page.getByRole("heading", { name: "Synthetic Microsoft sign-in" })).toBeVisible();
+  if (email !== undefined) await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByRole("button", { name: "Continue to ROSGrader" }).click();
+}
+
+async function devAdmin(browser: Browser) {
+  const page = await (await newContext(browser)).newPage();
+  await page.goto("/login");
+  await page.getByRole("button", { name: /Admin Bootstrap/ }).click();
+  await expect(page).toHaveURL(/\/admin\/overview$/);
+  return page;
+}
+
+function adminId(): number {
+  return e2eDb().select().from(users).where(eq(users.email, "admin.bootstrap@example.test")).get()!.id;
+}
+
+test("an admin signs in with Microsoft, connects Moodle with the paste flow, and sync works", async ({ page, request }) => {
+  await request.post(`${OIDC}/_control/reset`);
+  await page.goto("/login");
+  await page.getByRole("button", { name: /Sign in with Microsoft instead/ }).click();
+  await microsoftPage(page, "admin.bootstrap@example.test");
+  await expect(page).toHaveURL(/\/admin\/overview$/);
+  const [sent] = await authorizeRequests(request);
+  expect(sent).toMatchObject({ scope: "openid profile email", response_mode: "query", prompt: "select_account", code_challenge_method: "S256" });
+  expect(sent.login_hint).toBeUndefined();
+  const db = e2eDb();
+  expect(db.select().from(users).where(eq(users.email, "admin.bootstrap@example.test")).get()?.msOid).toMatch(/^[0-9a-f-]{36}$/);
+
+  await page.goto("/admin/moodle");
+  await expect(page.getByTestId("moodle-status")).toHaveText(/Not connected/);
+  const launch = await page.getByTestId("moodle-launch-link").getAttribute("href");
+  expect(launch).toMatch(new RegExp(`^${MOODLE.replace(/\./g, "\\.")}/admin/tool/mobile/launch\\.php\\?service=moodle_mobile_app&passport=[a-f0-9]{32}&urlscheme=moodlemobile$`));
+  await page.getByLabel("Moodle token link").fill(await moodleTokenLink(launch!, "admin.bootstrap@example.test"));
+  await page.getByRole("button", { name: "Connect Moodle" }).click();
+  await expect(page).toHaveURL(/\/admin\/moodle\?connected=paste$/);
+  await expect(page.getByTestId("moodle-status")).toHaveText(/Connected/);
+  await expect(page.getByTestId("moodle-connection")).toContainText("admin.bootstrap · #900001");
+  expect(db.select().from(moodleConnections).all()).toHaveLength(1);
+
+  // A course the synthetic Moodle serves: sync reads it with the connected admin's access.
+  db.insert(courses).values({ moodleCourseId: FAKE_COURSE.moodleId, name: FAKE_COURSE.name, createdAt: new Date() }).onConflictDoNothing().run();
+  const course = db.select().from(courses).where(eq(courses.moodleCourseId, FAKE_COURSE.moodleId)).get()!;
+  try {
+    await page.goto("/admin/tasks");
+    const row = page.getByRole("listitem").filter({ hasText: `Moodle #${FAKE_COURSE.moodleId}` });
+    await row.getByRole("button", { name: "Sync now" }).click();
+    await expect(page.getByText(/Synced: 1 new and 0 changed submissions/)).toBeVisible({ timeout: 30_000 });
+    await page.goto("/admin/moodle");
+    await expect(page.getByTestId("moodle-course-access")).toContainText("Your access");
+  } finally {
+    // Leave the shared e2e database as other specs expect it: no connected Moodle access, this course archived.
+    db.update(courses).set({ status: "archived" }).where(eq(courses.id, course.id)).run();
+  }
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await expect(page.getByTestId("moodle-status")).toHaveText(/Not connected/);
+  expect(db.select().from(moodleConnections).all()).toHaveLength(0);
+});
+
+test("a grader invited by email signs in with Microsoft and sees the queue without any Moodle access", async ({ page }) => {
+  const demo = seedCourse();
+  const db = e2eDb();
+  const { link } = createInvite(db, { id: adminId(), role: "admin" }, { role: "grader", boundEmail: "ms.grader@example.test" });
+  // The link is built with this test process's base URL; open the same invite on the e2e server.
+  await page.goto(`/invite/${link.split("/invite/")[1]}`);
+  await page.getByRole("link", { name: /Continue to sign in/ }).click();
+  await expect(page.getByText(/joining as/)).toBeVisible();
+  await page.getByRole("button", { name: /Sign in with Microsoft instead/ }).click();
+  await microsoftPage(page, "ms.grader@example.test");
+  await expect(page).toHaveURL(/\/queue$/);
+  await expect(page.getByRole("navigation", { name: "Grader navigation" })).toBeVisible();
+  const grader = db.select().from(users).where(eq(users.email, "ms.grader@example.test")).get()!;
+  expect(grader).toMatchObject({ role: "grader", moodleUserId: null, encMoodleToken: null });
+  await page.goto(`/queue/${demo.tasks.t1.id}`);
+  await expect(page.getByTestId("moodle-waiting")).toHaveText(/Waiting for an admin to connect Moodle/);
+  await expect(page.getByText(/sign in again/i)).toHaveCount(0);
+});
+
+test("an account nobody invited is refused with the generic copy, and only an audit entry is kept", async ({ page }) => {
+  const before = e2eDb().select().from(users).all().length;
+  await page.goto("/login");
+  await page.getByRole("button", { name: /Sign in with Microsoft instead/ }).click();
+  await microsoftPage(page, "ms.stranger@example.test");
+  await expect(page).toHaveURL(/\/not-invited\?reason=not_invited$/);
+  await expect(page.getByRole("heading", { name: "You're signed in, but not invited" })).toBeVisible();
+  const db = e2eDb();
+  expect(db.select().from(users).all()).toHaveLength(before);
+  const refused = db.select().from(auditLog).where(eq(auditLog.target, "email:ms.stranger@example.test")).all();
+  expect(refused.map((a) => [a.action, a.meta])).toEqual([["login.microsoft", expect.objectContaining({ result: "refused", reason: "not_invited" })]]);
+});
+
+test("password sign-in that ends on a passkey page hands over to Microsoft with login_hint and returns signed in, on next", async ({ page, browser, request }) => {
+  const admin = await devAdmin(browser);
+  await admin.goto("/admin/users");
+  await admin.getByRole("button", { name: "Invite" }).click();
+  await admin.getByRole("radio", { name: /send the link myself/ }).check();
+  await admin.getByRole("button", { name: "Create grader invite link" }).click();
+  const invite = (await admin.getByTestId("invite-link").inputValue()).split("/invite/")[1];
+  await request.post(`${OIDC}/_control/reset`);
+
+  await page.goto(`/login?invite=${invite}&next=/profile`);
+  await page.getByLabel("Uni-ID email").fill("relay.passkey@example.test");
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in with Uni-ID" }).click();
+  await expect(page.getByText("Microsoft needs you to finish one more step yourself. Taking you to Microsoft…")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("handoff-countdown")).toBeVisible();
+  expect(await page.content()).not.toContain(PASSWORD);
+  // The countdown submits by itself: Microsoft's page opens with the account pre-filled.
+  await expect(page.getByRole("heading", { name: "Synthetic Microsoft sign-in" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByLabel("Email", { exact: true })).toHaveValue("relay.passkey@example.test");
+  const [sent] = await authorizeRequests(request);
+  expect(sent.login_hint).toBe("relay.passkey@example.test");
+  expect(sent.prompt).toBeUndefined();
+  await microsoftPage(page);
+  await expect(page).toHaveURL(/\/profile$/);
+  await expect(page.getByRole("navigation", { name: "Grader navigation" })).toBeVisible();
+  // The relay attempt was cancelled, and the hand-off is in the audit log.
+  expect(await (await page.request.get("/login/relay")).json()).toEqual({ state: "idle" });
+  expect(e2eDb().select().from(auditLog).where(eq(auditLog.action, "login.handoff")).all().at(-1)?.meta).toEqual({ trigger: "needs_browser" });
+});
+
+test("with password sign-in turned off, only the Microsoft button shows", async ({ page, browser }) => {
+  const admin = await devAdmin(browser);
+  await admin.goto("/admin/settings");
+  const password = admin.getByTestId("signin-password");
+  await expect(admin.getByTestId("signin-password-status")).toHaveText("on");
+  await expect(admin.getByTestId("signin-guided-status")).toHaveText("off");
+  try {
+    await password.getByRole("button", { name: "Turn off" }).click();
+    await expect(admin.getByTestId("signin-password-status")).toHaveText("off");
+    await page.goto("/login");
+    await expect(page.getByRole("button", { name: "Sign in with Microsoft", exact: true })).toBeVisible();
+    await expect(page.getByLabel("Uni-ID email")).toHaveCount(0);
+    await expect(page.getByLabel("Password")).toHaveCount(0);
+    // The relay refuses password attempts on the server too.
+    const refused = await page.request.post("/login/relay", { data: { email: "admin.bootstrap@example.test", password: PASSWORD }, headers: { origin: new URL(page.url()).origin } });
+    expect(refused.status()).toBe(403);
+    expect((await refused.json()).code).toBe("password_disabled");
+  } finally {
+    await admin.goto("/admin/settings");
+    if ((await admin.getByTestId("signin-password-status").textContent()) === "off") {
+      await admin.getByTestId("signin-password").getByRole("button", { name: "Turn on" }).click();
+    }
+    await expect(admin.getByTestId("signin-password-status")).toHaveText("on");
+  }
+});

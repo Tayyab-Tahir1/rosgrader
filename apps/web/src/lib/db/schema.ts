@@ -20,6 +20,9 @@ export interface MoodleCapabilities {
 
 const timestamp = (name: string) => integer(name, { mode: "timestamp_ms" });
 
+export const AUTH_METHODS = ["microsoft", "uniid", "manual", "dev"] as const;
+export type AuthMethod = (typeof AUTH_METHODS)[number];
+
 export const users = sqliteTable(
   "users",
   {
@@ -32,7 +35,10 @@ export const users = sqliteTable(
     email: text("email").notNull(),
     fullName: text("full_name").notNull(),
     graderCode: text("grader_code"),
+    /** Legacy (before 0017): Moodle tokens now live in `moodle_connections` (lib/moodle/access); always null. */
     encMoodleToken: text("enc_moodle_token"),
+    /** Microsoft Entra object id, bound at the first Microsoft sign-in and never overwritten. */
+    msOid: text("ms_oid"),
     /** When the user (last) became an admin; seniority for admin governance. Null for graders. */
     adminSince: timestamp("admin_since"),
     /** Opted out of grading-reminder emails (governance mails are mandatory for admins and ignore this). */
@@ -46,6 +52,7 @@ export const users = sqliteTable(
     uniqueIndex("users_email_unique").on(sql`lower(${t.email})`),
     uniqueIndex("users_grader_code_unique").on(sql`lower(${t.graderCode})`),
     uniqueIndex("users_moodle_user_id_unique").on(t.moodleUserId),
+    uniqueIndex("users_ms_oid_unique").on(t.msOid),
   ],
 );
 
@@ -99,6 +106,8 @@ export const sessions = sqliteTable(
     expiresAt: timestamp("expires_at").notNull(),
     createdAt: timestamp("created_at").notNull(),
     userAgent: text("user_agent"),
+    /** How the user signed in: microsoft, uniid (relay password), manual (token link) or dev. */
+    authMethod: text("auth_method", { enum: AUTH_METHODS }),
   },
   (t) => [index("sessions_user_idx").on(t.userId), index("sessions_expires_idx").on(t.expiresAt)],
 );
@@ -781,3 +790,6 @@ export type AdminRemovalProposal = typeof adminRemovalProposals.$inferSelect;
 export type MediaRow = typeof media.$inferSelect;
 export type RubricRow = typeof rubrics.$inferSelect;
 export type RubricVersionRow = typeof rubricVersions.$inferSelect;
+
+// S14: Moodle access is a resource admins connect, separate from sign-in (schema-access.ts).
+export * from "./schema-access";

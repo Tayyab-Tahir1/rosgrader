@@ -22,3 +22,14 @@ export function isSameOrigin(request: Request, baseUrl?: string): boolean {
   }
   return false;
 }
+
+/**
+ * CSRF guard for top-level form POSTs. Pages served with `Referrer-Policy: no-referrer` (/login, /invite) make browsers
+ * send `Origin: null` on their own form submissions; then the browser-set `Sec-Fetch-Site: same-origin` (which page
+ * scripts cannot forge) vouches for it instead.
+ */
+export function isSameOriginForm(request: Request, baseUrl?: string): boolean {
+  if (isSameOrigin(request, baseUrl)) return true;
+  const origin = request.headers.get("origin");
+  return (origin === null || origin === "null") && request.headers.get("sec-fetch-site") === "same-origin";
+}

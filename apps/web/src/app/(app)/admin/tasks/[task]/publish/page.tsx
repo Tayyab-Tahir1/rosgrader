@@ -1,5 +1,7 @@
-import { FlaskConical, ShieldCheck } from "lucide-react";
+import { eq } from "drizzle-orm";
+import { FlaskConical, Link2Off, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Table, Td, Th, Tr } from "@/components/data/DataTable";
 import { PublishApply, PublishRetry } from "@/components/publish/PublishApply";
 import { PageHeader } from "@/components/shell/AppShell";
@@ -8,10 +10,13 @@ import { Button } from "@/components/ui/button";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
+import { tasks } from "@/lib/db/schema";
+import { ownAccess } from "@/lib/moodle/access/connections";
+import { MOODLE_CONNECTION_PATH, serviceAccess } from "@/lib/moodle/access/service";
 import { formatDateTime } from "@/lib/format";
 import { formatPoints } from "@/lib/grades/score";
 import { buildPublishPreview, type PublishRowStatus, SENDABLE, summarize } from "@/lib/publish/preview";
-import { moodleErrorMessage, ownMoodleToken } from "../../../../_lib/sync";
+import { moodleErrorMessage } from "../../../../_lib/sync";
 import { publishPort } from "../../../../_lib/publish-moodle";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { TaskTabs } from "../TaskTabs";
@@ -40,14 +45,17 @@ export default async function PublishPage({ params, searchParams }: PageProps<"/
   const taskId = taskIdParam((await params).task);
   const adjust = (await searchParams).adjust === "1";
   const db = getDb();
-  const token = ownMoodleToken(admin);
+  // Reading the assignment: the admin's own access, else the course's service access (the preview is read-only).
+  const own = ownAccess(db, admin.id);
+  const courseId = db.select({ courseId: tasks.courseId }).from(tasks).where(eq(tasks.id, taskId)).get()?.courseId ?? null;
+  const access = own ?? (courseId !== null ? serviceAccess(db, courseId) : null);
   let preview;
   let problem: string | null = null;
-  if (!token) {
-    problem = "You have no Moodle sign-in on file — sign in with Uni-ID again to read the assignment from Moodle.";
+  if (!access) {
+    problem = "Nobody has connected Moodle access yet, so the assignment can't be read. Connect yours in Admin → Moodle connection.";
   } else {
     try {
-      const assignment = await taskAssignment(db, taskId, publishPort(token));
+      const assignment = await taskAssignment(db, taskId, publishPort(access.token));
       preview = buildPublishPreview(db, actorOf(admin), taskId, assignment, { includeAdjustments: adjust });
     } catch (error) {
       if (error instanceof DomainError && /not_found$/.test(error.code)) notFoundOn(error);
@@ -60,7 +68,12 @@ export default async function PublishPage({ params, searchParams }: PageProps<"/
         <PageHeader title="Publish to Moodle" />
         <TaskTabs taskId={taskId} active="publish" />
         <p role="alert" className="m-5 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
-          {problem}
+          {problem}{" "}
+          {!own && (
+            <Link href={MOODLE_CONNECTION_PATH} className="font-medium underline">
+              Connect Moodle access
+            </Link>
+          )}
         </p>
       </>
     );
@@ -112,6 +125,15 @@ export default async function PublishPage({ params, searchParams }: PageProps<"/
           {counts.test_grade > 0 && ` · ${counts.test_grade} test grades excluded`}
           {counts.no_moodle_id + counts.out_of_range + counts.not_gradable > 0 && ` · ${counts.no_moodle_id + counts.out_of_range + counts.not_gradable} blocked`}
         </p>
+        {preview.canApply && !own && (
+          <p role="note" data-testid="publish-needs-connection" className="flex flex-wrap items-center gap-x-2 text-[0.8125rem] text-warn">
+            <Link2Off className="size-4 shrink-0" aria-hidden />
+            Publishing uses your own Moodle access, and you haven&apos;t connected it.
+            <Link href={MOODLE_CONNECTION_PATH} className="font-medium underline">
+              Connect Moodle access
+            </Link>
+          </p>
+        )}
         {!preview.canApply && !preview.readOnly && (
           <p role="note" data-testid="publish-reviewer-only" className="flex items-center gap-2 text-[0.8125rem] text-ink-2">
             <ShieldCheck className="size-4 shrink-0 text-ink-3" aria-hidden />

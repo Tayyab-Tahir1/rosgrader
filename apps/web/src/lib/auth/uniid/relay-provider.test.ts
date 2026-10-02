@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { decrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
-import { auditLog, users } from "@/lib/db/schema";
+import { auditLog, moodleConnections, users } from "@/lib/db/schema";
 import { BOOTSTRAP_EMAIL, memoryDb, testEnv } from "@/test/helpers";
 import { createInvite } from "../invites";
 import { capabilityReport } from "./capabilities";
@@ -112,14 +112,27 @@ describe("admitResolved", () => {
     db = memoryDb();
   });
 
-  it("admits the bootstrap admin, stores the Moodle token encrypted and the capability report", () => {
-    const result = admitResolved(db, resolved(BOOTSTRAP_EMAIL));
+  it("admits the bootstrap admin and keeps their Moodle access as their Moodle connection (encrypted) with the capability report", () => {
+    const result = admitResolved(db, resolved(BOOTSTRAP_EMAIL), null, "relay");
     expect(result).toMatchObject({ ok: true, via: "bootstrap" });
     const user = db.select().from(users).where(eq(users.email, BOOTSTRAP_EMAIL)).get()!;
-    expect(user.encMoodleToken).not.toContain("moodle-token-abc");
-    expect(decrypt(user.encMoodleToken!)).toBe("moodle-token-abc");
+    expect(user.encMoodleToken).toBeNull();
     expect(user.moodleCapabilities?.missing).toContain("mod_assign_save_grade");
     expect(user.adminSince).toBeInstanceOf(Date);
+    const connection = db.select().from(moodleConnections).where(eq(moodleConnections.userId, user.id)).get()!;
+    expect(connection.encToken).not.toContain("moodle-token-abc");
+    expect(decrypt(connection.encToken)).toBe("moodle-token-abc");
+    expect(db.select().from(auditLog).all().find((a) => a.action === "moodle.connect")?.meta).toMatchObject({ via: "relay" });
+  });
+
+  it("a grader's password sign-in keeps no Moodle token anywhere", () => {
+    admitResolved(db, resolved(BOOTSTRAP_EMAIL, 1));
+    const admin = db.select().from(users).get()!;
+    const { link } = createInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
+    expect(admitResolved(db, resolved("new.grader@example.test", 2), link.split("/invite/")[1], "relay")).toMatchObject({ ok: true, via: "invite" });
+    const grader = db.select().from(users).where(eq(users.email, "new.grader@example.test")).get()!;
+    expect(grader.encMoodleToken).toBeNull();
+    expect(db.select().from(moodleConnections).where(eq(moodleConnections.userId, grader.id)).get()).toBeUndefined();
   });
 
   it("carries the invite token through, and refuses uninvited people without storing anything", () => {

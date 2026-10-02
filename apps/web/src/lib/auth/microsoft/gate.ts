@@ -1,0 +1,118 @@
+import { eq, or, sql, TransactionRollbackError } from "drizzle-orm";
+import { audit } from "@/lib/audit";
+import type { Db } from "@/lib/db/db";
+import { type Role, type User, users } from "@/lib/db/schema";
+import { normalizeEmail } from "../authorize";
+import { checkInvite, claimInvite, isBootstrapCandidate, type Tx } from "../gate";
+import type { AdmitResult, RefusalReason } from "../types";
+import type { MicrosoftIdentity } from "./oidc";
+
+/** The addresses this Microsoft account may have been invited or bootstrapped under: UPN first, then the email claim. */
+export function microsoftLogins(identity: Pick<MicrosoftIdentity, "upn" | "email">): string[] {
+  return [...new Set([identity.upn, identity.email].filter((v): v is string => Boolean(v)).map(normalizeEmail))];
+}
+
+interface Context {
+  identity: MicrosoftIdentity;
+  logins: string[];
+  /** Audit target: the account's email, else its UPN. */
+  email: string;
+  loginHint?: string;
+  now: Date;
+}
+
+function note(ctx: Context): Record<string, unknown> {
+  return ctx.loginHint && !ctx.logins.includes(normalizeEmail(ctx.loginHint)) ? { handoffEmailDiffers: true } : {};
+}
+
+function refuse(tx: Pick<Db, "insert">, ctx: Context, reason: RefusalReason, inviteId?: number): AdmitResult {
+  audit(tx, { actorId: null, action: "login.microsoft", target: `email:${ctx.email}`, meta: { result: "refused", reason, ...(inviteId ? { inviteId } : {}), ...note(ctx) } }, ctx.now);
+  return { ok: false, reason };
+}
+
+function admitted(tx: Tx, ctx: Context, userId: number, via: "bootstrap" | "existing" | "invite"): AdmitResult {
+  audit(tx, { actorId: userId, action: "login.microsoft", target: `user:${userId}`, meta: { result: "success", via, ...note(ctx) } }, ctx.now);
+  return { ok: true, userId, via };
+}
+
+/** The user whose bound object id this is, else one whose stored email or username is one of the logins. */
+function findUser(tx: Tx, ctx: Context): User | undefined {
+  const bound = tx.select().from(users).where(eq(users.msOid, ctx.identity.oid)).get();
+  if (bound) return bound;
+  for (const login of ctx.logins) {
+    const user = tx.select().from(users).where(or(sql`lower(${users.email}) = ${login}`, sql`lower(${users.username}) = ${login}`)).get();
+    if (user) return user;
+  }
+  return undefined;
+}
+
+/** Refresh the profile and bind the object id on the first Microsoft sign-in (audited); it is never overwritten. */
+function touch(tx: Tx, ctx: Context, user: User, extra: Partial<typeof users.$inferInsert> = {}): void {
+  const bind = user.msOid === null ? { msOid: ctx.identity.oid } : {};
+  tx.update(users).set({ fullName: ctx.identity.name, lastLoginAt: ctx.now, ...bind, ...extra }).where(eq(users.id, user.id)).run();
+  if (user.msOid === null) audit(tx, { actorId: user.id, action: "auth.ms_bound", target: `user:${user.id}`, meta: { via: "microsoft" } }, ctx.now);
+}
+
+function insertUser(tx: Tx, ctx: Context, role: Role, invitedBy?: number): User {
+  return tx
+    .insert(users)
+    .values({
+      role,
+      active: true,
+      email: ctx.email,
+      username: ctx.identity.upn,
+      fullName: ctx.identity.name,
+      msOid: ctx.identity.oid,
+      invitedBy: invitedBy ?? null,
+      createdAt: ctx.now,
+      lastLoginAt: ctx.now,
+      adminSince: role === "admin" ? ctx.now : null,
+    })
+    .returning()
+    .get();
+}
+
+function decide(tx: Tx, ctx: Context, inviteToken: string | null): AdmitResult {
+  const existing = findUser(tx, ctx);
+  if (existing?.msOid && existing.msOid !== ctx.identity.oid) return refuse(tx, ctx, "identity_mismatch");
+  if (isBootstrapCandidate(tx, ctx.logins)) {
+    if (!existing) return admitted(tx, ctx, insertUser(tx, ctx, "admin").id, "bootstrap");
+    const adminSince = existing.role === "admin" && existing.adminSince ? existing.adminSince : ctx.now;
+    touch(tx, ctx, existing, { role: "admin", active: true, adminSince });
+    audit(tx, { actorId: existing.id, action: "auth.bootstrap_admin", target: `user:${existing.id}` }, ctx.now);
+    return admitted(tx, ctx, existing.id, "bootstrap");
+  }
+  if (existing) {
+    if (!existing.active) return refuse(tx, ctx, "deactivated");
+    touch(tx, ctx, existing);
+    return admitted(tx, ctx, existing.id, "existing");
+  }
+  if (!inviteToken) return refuse(tx, ctx, "not_invited");
+  const checked = checkInvite(tx, inviteToken, ctx.logins, ctx.now);
+  if (!checked.ok) return refuse(tx, ctx, checked.reason, checked.inviteId);
+  const user = insertUser(tx, ctx, checked.invite.role, checked.invite.createdBy);
+  claimInvite(tx, checked.invite, user.id, ctx.now);
+  return admitted(tx, ctx, user.id, "invite");
+}
+
+/**
+ * Login gate for a verified Microsoft identity (PLAN §3 "Admins & access", "Sign in with Microsoft"): the user bound to
+ * this object id → a user whose email or username is the UPN or email (then the object id is bound) → the bootstrap
+ * admin while no admin exists → a valid invite → refused. One IMMEDIATE transaction, like the Uni-ID gate.
+ */
+export function admitMicrosoftIdentity(
+  db: Db,
+  identity: MicrosoftIdentity,
+  inviteToken: string | null,
+  opts: { loginHint?: string } = {},
+  now: Date = new Date(),
+): AdmitResult {
+  const logins = microsoftLogins(identity);
+  const ctx: Context = { identity, logins, email: normalizeEmail(identity.email ?? identity.upn), loginHint: opts.loginHint, now };
+  try {
+    return db.transaction((tx) => decide(tx, ctx, inviteToken), { behavior: "immediate" });
+  } catch (error) {
+    if (error instanceof TransactionRollbackError) return db.transaction((tx) => refuse(tx, ctx, "invite_used"));
+    throw error;
+  }
+}

@@ -10,6 +10,8 @@ export interface StartInput {
   password: string;
   invite?: string;
   next?: string;
+  /** Connecting Moodle for this signed-in admin: the typed login must be one of theirs (no sign-in gate pre-check). */
+  connect?: { userId: number; logins: readonly string[] };
 }
 
 export type StartOutcome =
@@ -36,7 +38,8 @@ export async function startUniIdAttempt(
 ): Promise<StartOutcome> {
   if (previous) await provider.cancel(previous.attemptId);
   const email = normalizeEmail(input.email);
-  if (!mayStartUniId(db, email, input.invite)) return { kind: "refused" };
+  const allowed = input.connect ? input.connect.logins.includes(email) : mayStartUniId(db, email, input.invite);
+  if (!allowed) return { kind: "refused" };
   const result = await provider.start(email, input.password);
   if (!result.ok) {
     const { code, status } = RELAY_REFUSALS[result.error];
@@ -44,6 +47,8 @@ export async function startUniIdAttempt(
   }
   return {
     kind: "started",
-    pending: { attemptId: result.attemptId, email, ...(input.invite ? { invite: input.invite } : {}), ...(input.next ? { next: input.next } : {}) },
+    pending: input.connect
+      ? { attemptId: result.attemptId, email, purpose: "connect", userId: input.connect.userId }
+      : { attemptId: result.attemptId, email, ...(input.invite ? { invite: input.invite } : {}), ...(input.next ? { next: input.next } : {}) },
   };
 }

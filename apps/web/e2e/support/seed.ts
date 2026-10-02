@@ -4,7 +4,8 @@ import { openDb } from "@/lib/db/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { dropStudent } from "@/lib/allocation/drops";
 import { type DemoCourse, seedDemoCourse } from "@/lib/allocation/testing/demo-course";
-import { allocations, analysisRuns, grades, submissions, tasks, users } from "@/lib/db/schema";
+import { encrypt } from "@/lib/crypto";
+import { allocations, analysisRuns, grades, moodleConnections, submissions, tasks, users } from "@/lib/db/schema";
 import { submissionDir } from "@/lib/files/paths";
 import { saveGrade } from "@/lib/grades/save";
 import { markApproved } from "@/lib/review/testing";
@@ -121,4 +122,21 @@ export function approveTaskGrades(taskId: number, reviewerId: number): number {
   const current = db.select().from(grades).where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true))).all();
   for (const g of current) markApproved(db, g.id, reviewerId);
   return current.length;
+}
+
+/**
+ * An admin's connected Moodle access (S14), as Admin → Moodle connection would store it. The app's Moodle is faked,
+ * so the token is synthetic. Needs ROSGRADER_SECRET_KEY = E2E_SECRET_KEY; undo with disconnectMoodle().
+ */
+export function connectMoodle(userId: number): void {
+  process.env.ROSGRADER_SECRET_KEY = process.env.E2E_SECRET_KEY;
+  const db = e2eDb();
+  const user = db.select().from(users).where(eq(users.id, userId)).get()!;
+  const now = new Date();
+  const values = { encToken: encrypt("synthetic-moodle-token"), moodleUserId: user.moodleUserId ?? 8_000_000 + userId, username: user.username, connectedAt: now, lastOkAt: now, status: "ok" as const };
+  db.insert(moodleConnections).values({ userId, ...values }).onConflictDoUpdate({ target: moodleConnections.userId, set: values }).run();
+}
+
+export function disconnectMoodle(userIds: number[]): void {
+  e2eDb().delete(moodleConnections).where(inArray(moodleConnections.userId, userIds)).run();
 }

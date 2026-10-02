@@ -1,22 +1,17 @@
 import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
-import { encrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
-import { invites, type Role, type User, users } from "@/lib/db/schema";
+import { type Invite, invites, type Role, type User, users } from "@/lib/db/schema";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
 import { identityLogins } from "./uniid/moodle-identity";
 import type { AdmitResult, RefusalReason, VerifiedIdentity } from "./types";
 
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** Refreshed on every login. */
+/** Refreshed on every login. Moodle tokens are not kept here: admins' go to `moodle_connections` (lib/moodle/access). */
 function loginFields(identity: VerifiedIdentity, now: Date) {
-  return {
-    fullName: identity.fullName,
-    lastLoginAt: now,
-    ...(identity.moodleToken ? { encMoodleToken: encrypt(identity.moodleToken) } : {}),
-  };
+  return { fullName: identity.fullName, lastLoginAt: now };
 }
 
 /** The Moodle account binding is written on first login and never overwritten afterwards. */
@@ -40,7 +35,8 @@ function findByLogin(tx: Tx, logins: readonly string[]): User | undefined {
   return undefined;
 }
 
-function isBootstrapCandidate(tx: Tx, logins: readonly string[]): boolean {
+/** The configured bootstrap admin email is one of `logins` and no admin exists yet. */
+export function isBootstrapCandidate(tx: Pick<Db, "select">, logins: readonly string[]): boolean {
   const configured = process.env.ROSGRADER_BOOTSTRAP_ADMIN_EMAIL;
   if (!configured || !logins.includes(normalizeEmail(configured))) return false;
   return !tx.select({ id: users.id }).from(users).where(eq(users.role, "admin")).get();
@@ -93,32 +89,43 @@ function admitExisting(tx: Tx, user: User, identity: VerifiedIdentity, email: st
   return { ok: true, userId: user.id, via: "existing" };
 }
 
-function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {
+export type InviteCheck = { ok: true; invite: Invite } | { ok: false; reason: RefusalReason; inviteId?: number };
+
+/** Is this invite token redeemable by an account with these logins (pending, creator still an active admin, bound email)? */
+export function checkInvite(tx: Pick<Db, "select">, token: string, logins: readonly string[], now: Date): InviteCheck {
   const invite = findInviteByToken(tx, token);
-  if (!invite) return refuse(tx, email, "not_invited", now);
+  if (!invite) return { ok: false, reason: "not_invited" };
   const status = inviteStatus(invite, now);
   if (status !== "pending") {
     const reason = ({ revoked: "invite_revoked", used: "invite_used", expired: "invite_expired" } as const)[status];
-    return refuse(tx, email, reason, now, invite.id);
+    return { ok: false, reason, inviteId: invite.id };
   }
   const creator = tx.select({ role: users.role, active: users.active }).from(users).where(eq(users.id, invite.createdBy)).get();
-  if (!creator || !creator.active || creator.role !== "admin") {
-    return refuse(tx, email, "invite_revoked", now, invite.id);
-  }
-  if (invite.boundEmail && !logins.includes(normalizeEmail(invite.boundEmail))) {
-    return refuse(tx, email, "email_mismatch", now, invite.id);
-  }
-  if (identityConflict(tx, undefined, identity)) return refuse(tx, email, "identity_mismatch", now, invite.id);
-  const user = insertUser(tx, identity, email, invite.role, now, invite.createdBy);
+  if (!creator || !creator.active || creator.role !== "admin") return { ok: false, reason: "invite_revoked", inviteId: invite.id };
+  if (invite.boundEmail && !logins.includes(normalizeEmail(invite.boundEmail))) return { ok: false, reason: "email_mismatch", inviteId: invite.id };
+  return { ok: true, invite };
+}
+
+/** Mark the invite used by `userId`; rolls the transaction back when someone else redeemed it first. */
+export function claimInvite(tx: Tx, invite: Invite, userId: number, now: Date): void {
   const claimed = tx
     .update(invites)
-    .set({ usedBy: user.id, usedAt: now })
+    .set({ usedBy: userId, usedAt: now })
     .where(and(eq(invites.id, invite.id), isNull(invites.usedAt), isNull(invites.revokedAt)))
     .run();
   if (claimed.changes !== 1) {
     tx.rollback();
   }
-  audit(tx, { actorId: user.id, action: "invite.redeem", target: `invite:${invite.id}`, meta: { role: invite.role } }, now);
+  audit(tx, { actorId: userId, action: "invite.redeem", target: `invite:${invite.id}`, meta: { role: invite.role } }, now);
+}
+
+function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {
+  const checked = checkInvite(tx, token, logins, now);
+  if (!checked.ok) return refuse(tx, email, checked.reason, now, checked.inviteId);
+  const { invite } = checked;
+  if (identityConflict(tx, undefined, identity)) return refuse(tx, email, "identity_mismatch", now, invite.id);
+  const user = insertUser(tx, identity, email, invite.role, now, invite.createdBy);
+  claimInvite(tx, invite, user.id, now);
   return { ok: true, userId: user.id, via: "invite" };
 }
 

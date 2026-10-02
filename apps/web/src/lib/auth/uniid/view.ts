@@ -24,4 +24,6 @@ export type RelayClientView =
   | { state: "totp_required"; retry: boolean; expiresAt?: string }
   | { state: "guided_step"; step: GuidedStepView; expiresAt?: string }
   | { state: "done"; redirect: string }
+  /** Microsoft needs a step the relay can't do: the page posts to /login/microsoft with these (S14 hand-off). */
+  | { state: "handoff"; loginHint: string; invite?: string; next?: string }
   | { state: "failed"; code: string; message: string; retryAfterSec?: number; redirect?: string };

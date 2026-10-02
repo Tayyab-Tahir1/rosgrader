@@ -10,6 +10,7 @@ import { setAiDefaults } from "@/lib/ai/vault";
 import { sweepSheetRows } from "../../_lib/background";
 import { goLive, goSafe } from "@/lib/safety/mode";
 import { setReviewer } from "@/lib/review/reviewer";
+import { setSignInOption } from "@/lib/auth/signin-options";
 
 export async function goLiveAction(_prev: GoLiveState, formData: FormData): Promise<GoLiveState> {
   const admin = await requireAdmin();
@@ -62,4 +63,14 @@ export async function setReviewerAction(formData: FormData): Promise<void> {
   }
   revalidatePath("/", "layout");
   redirect("/admin/settings?reviewer=saved#reviewer");
+}
+
+/** Admin → Settings → Sign-in options: password sign-in (relay) and the guided step, each on/off (audited). */
+export async function setSignInOptionAction(formData: FormData): Promise<void> {
+  const admin = await requireAdmin();
+  const option = String(formData.get("option") ?? "");
+  if (option !== "password" && option !== "guided") redirect("/admin/settings#signin");
+  setSignInOption(getDb(), actorOf(admin), option, formData.get("enabled") === "1");
+  revalidatePath("/", "layout");
+  redirect("/admin/settings?signin=saved#signin");
 }

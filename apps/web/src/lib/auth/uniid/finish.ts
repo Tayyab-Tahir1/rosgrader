@@ -18,12 +18,12 @@ export async function finishUniIdLogin(
   { invite, next, typedEmail }: { invite?: string | null; next?: string | null; typedEmail?: string },
 ): Promise<{ ok: true; redirect: string } | { ok: false; redirect?: string; code?: LoginErrorCode }> {
   const db = getDb();
-  const result = typedEmail === undefined ? admitResolved(db, resolved, invite ?? null) : admitRelayIdentity(db, resolved, typedEmail, invite ?? null);
+  const result = typedEmail === undefined ? admitResolved(db, resolved, invite ?? null, "manual") : admitRelayIdentity(db, resolved, typedEmail, invite ?? null);
   if (!result.ok) {
     if (result.reason === "typed_email_mismatch") return { ok: false, code: "typed_email_mismatch" };
     return { ok: false, redirect: `/not-invited?reason=${result.reason}` };
   }
-  await startSession(result.userId);
+  await startSession(result.userId, typedEmail === undefined ? "manual" : "uniid");
   const user = db.select({ role: users.role }).from(users).where(eq(users.id, result.userId)).get();
   return { ok: true, redirect: safeNext(next) ?? homeFor(user ?? { role: "grader" }) };
 }
