@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.1 — 2026-10-02
+
+### Fixes
+
+- **auth:** accept the Moodle username as the typed login
+- **relay:** handle Microsoft's combined email and password page
+- **deploy:** relay without PrivateTmp; log the navigation error code
+
 ## v0.9.0 — 2026-10-02
 
 ### Features
