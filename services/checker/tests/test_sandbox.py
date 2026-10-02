@@ -86,7 +86,8 @@ def test_runner_oserror_is_skipped(tmp_path: Path) -> None:
     assert run_build(tmp_path, "p", fake_cfg(tmp_path), runner).status == "skipped"
 
 
-def test_cgroup_scope_wraps_bwrap_with_caps_dropped(tmp_path: Path) -> None:
+def test_cgroup_scope_wraps_bwrap_with_caps_dropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CHECKER_SANDBOX_NPROC", raising=False)
     cfg = fake_cfg(tmp_path, systemd_run="/usr/bin/systemd-run")
     argv = build_command(cfg, tmp_path / "pkg", "ias0220_912345", cgroup=True)
     assert argv[:10] == ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax=2G",
