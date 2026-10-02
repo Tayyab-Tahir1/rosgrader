@@ -10,6 +10,7 @@ import { availablePendingGraders } from "@/lib/auth/invites";
 import { priorGradings } from "@/lib/allocation/rotation";
 import { importGradingWorkbook } from "./import";
 import { applyImport, planImport } from "./plan";
+import { summarise } from "./summary";
 import { buildOriginalWorkbook } from "./testing/build-workbook";
 
 describe("workbook history: graders without an account, HW submitted, Overview", () => {
@@ -147,6 +148,21 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     applyImport(db, admin, courseId, wb);
     expect(db.select().from(students).where(eq(students.moodleUserId, 1005)).get()).toMatchObject({ code: "900005", codeSource: "excel" });
     expect(db.select().from(students).where(eq(students.moodleUserId, 1006)).get()).toMatchObject({ code: null });
+  });
+
+  it("the dry-run payload names every destructive change: pending rows a user replaces, codes a reclaim takes away", async () => {
+    const wb = await workbook();
+    applyImport(db, admin, courseId, wb);
+    insertUser(db, "grader", { fullName: "Dimitris Newuser" });
+    db.update(students).set({ code: null, codeSource: null }).where(eq(students.moodleUserId, 1005)).run();
+    db.update(students).set({ code: "900005", codeSource: "package" }).where(eq(students.moodleUserId, 1006)).run();
+    const dry = summarise(planImport(db, admin, courseId, wb), "dry-run");
+    expect(dry.retired).toEqual(["4 workbook-history rows kept for Dimitris will be replaced by Dimitris Newuser"]);
+    expect(dry.reclaims).toEqual(["900005: package holder Zeta Student loses it to Epsilon Student"]);
+    const done = applyImport(db, admin, courseId, wb);
+    const applied = summarise(done.plan, "apply", done.applied);
+    expect(applied.applied).toMatchObject({ retired: 4 });
+    expect(applied.retired).toHaveLength(1);
   });
 });
 

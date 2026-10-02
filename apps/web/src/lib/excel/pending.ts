@@ -58,7 +58,7 @@ export function pendingRowAction(db: Reader, existing: Map<string, PendingGrader
 }
 
 /** The pending row for this cell when it belongs to a not-yet-claimed name (one a real user may now take over). */
-export function unclaimedPendingRow(db: Reader, existing: Map<string, PendingGrader>, taskId: number, studentId: number): number | null {
+export function unclaimedPendingRow(db: Reader, existing: Map<string, PendingGrader>, taskId: number, studentId: number): { id: number; excelName: string } | null {
   const cur = db
     .select({ id: pendingAllocations.id, pendingGraderId: pendingAllocations.pendingGraderId })
     .from(pendingAllocations)
@@ -66,7 +66,7 @@ export function unclaimedPendingRow(db: Reader, existing: Map<string, PendingGra
     .get();
   if (!cur) return null;
   const owner = [...existing.values()].find((p) => p.id === cur.pendingGraderId);
-  return owner && owner.claimedBy === null ? cur.id : null;
+  return owner && owner.claimedBy === null ? { id: cur.id, excelName: owner.excelName } : null;
 }
 
 /** Group the planned rows per pending grader for the dry run. */

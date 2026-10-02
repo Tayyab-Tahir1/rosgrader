@@ -2,7 +2,7 @@
 
 import { FileSpreadsheet, ShieldCheck, Upload, UserRoundPlus } from "lucide-react";
 import { useRef, useState } from "react";
-import type { ImportSummary } from "@/app/(app)/admin/import-export/xlsx/route";
+import type { ImportSummary } from "@/lib/excel/summary";
 import { Table, Td, Th } from "@/components/data/DataTable";
 import { Button } from "@/components/ui/button";
 
@@ -121,7 +121,7 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
             {summary.mode === "apply" && summary.applied ? (
               <strong className="text-pass">
                 Applied: {summary.applied.codes} codes, {summary.applied.allocations} allocations, {summary.applied.marks} done marks,{" "}
-                {summary.applied.pending} rows kept for graders without an account.
+                {summary.applied.pending} rows kept for graders without an account, {summary.applied.retired} history rows replaced.
               </strong>
             ) : (
               <strong>Dry run — nothing was written.</strong>
@@ -131,6 +131,16 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
           </p>
           {summary.warnings.length > 0 && <p className="text-xs text-warn">{summary.warnings.join(" · ")}</p>}
           {summary.unknownTaskSheets.length > 0 && <p className="text-xs text-warn">Sheets with no matching task: {summary.unknownTaskSheets.join(", ")}</p>}
+          {(summary.retired.length > 0 || summary.reclaims.length > 0) && (
+            <ul className="grid gap-1 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn" aria-label="Changes that replace existing data">
+              {summary.retired.map((t) => (
+                <li key={t}>{t}</li>
+              ))}
+              {summary.reclaims.map((t) => (
+                <li key={t}>{t}</li>
+              ))}
+            </ul>
+          )}
           {summary.pending.length > 0 && (
             <ul className="grid gap-1 rounded-[var(--panel-radius)] border border-rule bg-sunken px-3 py-2" aria-label="Graders without an account">
               {summary.pending.map((p) => (

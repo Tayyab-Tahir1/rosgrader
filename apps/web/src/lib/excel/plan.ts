@@ -78,7 +78,7 @@ export interface ImportPlan {
     to: string;
     graderId: number;
     /** An unclaimed pending row for this cell, retired once this user holds the cell. */
-    retiresPendingRow: number | null;
+    retiresPendingRow: { id: number; excelName: string } | null;
   }[];
   markChanges: {
     task: string;
@@ -96,6 +96,10 @@ export interface ImportPlan {
   pendingAllocationChanges: PendingAllocationChange[];
   /** Pending rows a real user now takes over (their allocation lands on that cell); removed on apply. */
   pendingRetired: number;
+  /** The same, per workbook name and user, for the dry run ("N rows kept for Dimitris will be replaced by …"). */
+  retirements: { excelName: string; userName: string; rows: number }[];
+  /** Codes an Excel code takes from a classmate who held them only through a package name. */
+  codeReclaims: { code: string; holder: string; to: string }[];
   /** Overview cells that contradict the task sheets. */
   overviewMismatches: { student: string; task: string; overview: boolean | null; sheet: boolean | null }[];
   warnings: string[];
@@ -200,6 +204,8 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
     pendingGraders: [],
     pendingAllocationChanges: [],
     pendingRetired: 0,
+    retirements: [],
+    codeReclaims: [],
     overviewMismatches: [],
     warnings: [...wb.warnings],
   };
@@ -243,6 +249,8 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
         const blocked = (c: string) => ctx.byCode.get(c)?.some((s) => s.id !== student.id && s.codeSource !== "package") ?? false;
         const next = previewStudentCode(cur, { excel: code }, blocked);
         if (next.changed) {
+          const squatter = next.code && next.code !== cur.code ? ctx.byCode.get(next.code)?.find((s) => s.id !== student.id && s.codeSource === "package") : undefined;
+          if (squatter && next.code) plan.codeReclaims.push({ code: next.code, holder: squatter.fullName, to: student.fullName });
           plan.codeChanges.push({ student: ref, from: cur.code, to: next.code, source: next.source, conflict: next.conflict, incoming: code });
         }
       }
@@ -281,7 +289,15 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
     if (g.status === "unmatched") plan.warnings.push(`Grader "${g.excelName}" matches no active user; allocations for them were not imported`);
   }
   plan.pendingGraders = summarisePending(plan.pendingAllocationChanges, ctx.pending);
-  plan.pendingRetired = plan.allocationChanges.filter((a) => a.retiresPendingRow !== null && a.action !== "change").length;
+  const retiring = plan.allocationChanges.filter((a) => a.retiresPendingRow !== null && a.action !== "change");
+  plan.pendingRetired = retiring.length;
+  const byPair = new Map<string, { excelName: string; userName: string; rows: number }>();
+  for (const a of retiring) {
+    const k = `${a.retiresPendingRow!.excelName}|${a.graderId}`;
+    const e = byPair.get(k) ?? { excelName: a.retiresPendingRow!.excelName, userName: a.to, rows: 0 };
+    byPair.set(k, { ...e, rows: e.rows + 1 });
+  }
+  plan.retirements = [...byPair.values()];
   const fresh = plan.pendingGraders.filter((p) => p.isNew).length;
   if (fresh > MAX_NEW_PENDING_GRADERS) {
     plan.warnings.push(`${fresh} grader names have no account — more than ${MAX_NEW_PENDING_GRADERS}; check the Grader column. Apply is refused.`);
@@ -363,7 +379,7 @@ export function applyImport(
       const holds = a.action !== "change" || opts.overwriteAllocations;
       // the workbook now names a real user for this cell, and they hold it: the old pending row is not history any more
       if (holds && a.retiresPendingRow !== null) {
-        tx.delete(pendingAllocations).where(eq(pendingAllocations.id, a.retiresPendingRow)).run();
+        tx.delete(pendingAllocations).where(eq(pendingAllocations.id, a.retiresPendingRow.id)).run();
         applied.retired += 1;
       }
       if (a.action === "unchanged" || !holds) continue;
