@@ -128,13 +128,15 @@ Restore a database by hand (loses everything saved after the backup). Always kee
 online backup tool, never by copying the live file (its newest writes sit in the `-wal` file):
 
 ```bash
-systemctl --user stop rosgrader.target
-cd ~/Projects/rosgrader
-node current/deploy/dbtool.cjs current backup shared/data/rosgrader.sqlite shared/backups/before-manual-restore-$(date +%Y%m%d-%H%M%S).sqlite
-rm -f shared/data/rosgrader.sqlite-wal shared/data/rosgrader.sqlite-shm
-cp shared/backups/<the-file>.sqlite shared/data/rosgrader.sqlite
+systemctl --user stop rosgrader.target &&
+cd ~/Projects/rosgrader &&
+node current/deploy/dbtool.cjs current backup shared/data/rosgrader.sqlite shared/backups/before-manual-restore-$(date +%Y%m%d-%H%M%S).sqlite &&
+rm -f shared/data/rosgrader.sqlite-wal shared/data/rosgrader.sqlite-shm &&
+cp shared/backups/<the-file>.sqlite shared/data/rosgrader.sqlite &&
 systemctl --user start rosgrader.target && rosgrader status
 ```
+
+The `&&` chain matters: if saving the current database fails, nothing is deleted or overwritten.
 
 ## Everyday commands
 

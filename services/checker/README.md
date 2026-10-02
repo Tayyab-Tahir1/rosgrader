@@ -26,7 +26,7 @@ CHECKER_DATA_ROOT=/srv/rosgrader/data python -m checker   # API on 127.0.0.1:779
 | `CHECKER_DATA_ROOT` | **Required for the API.** Every submission / peer path must resolve (symlinks included) inside it. |
 | `CHECKER_ANALYSE_TIMEOUT_S` | Wall-clock limit per `/analyse` (default 180). Each analysis runs in a spawned child process; on timeout it is killed and a report with `status: "error"`, `reason: "timeout"` is returned. |
 | `CHECKER_PORT` | Port for `python -m checker` (default 7790). Always binds 127.0.0.1. |
-| `CHECKER_SANDBOX_NPROC` | `RLIMIT_NPROC` for the build sandbox (default 64; invalid values fall back to 64 with a warning). It counts **every** task of the uid, so on a host that runs a desktop session as the same user the default makes bwrap fail with `Resource temporarily unavailable` and the build is reported `skipped`. The scope's `TasksMax` stays the real cap. |
+| `CHECKER_SANDBOX_NPROC` | `RLIMIT_NPROC` for the build sandbox (default 64; invalid values fall back to 64 with a warning; capped at 65 536 and at the hard `RLIMIT_NPROC`). It counts **every** task of the uid, so on a host that runs a desktop session as the same user the default makes bwrap fail with `Resource temporarily unavailable` and the build is reported `skipped`. The scope's `TasksMax` stays the real cap. |
 | `CHECKER_TASKS_DIR` | Task specs (default `<repo>/tasks`). |
 | `CHECKER_FORMS_DIR` | Form fixtures used by `/tasks` coverage (default `<repo>/fixtures/forms`). |
 

@@ -362,6 +362,6 @@ describe("LOW 7/8: backup health and naming", () => {
   test("status says so when there is no backup yet, without alarming", async () => {
     sb.tag("v0.9.0");
     sb.deploy("v0.9.0");
-    assert.match((await sb.run(["status"])).stdout, /no backup yet/i);
+    assert.match((await sb.run(["status"])).stdout, /no (nightly )?backup yet/i);
   });
 });

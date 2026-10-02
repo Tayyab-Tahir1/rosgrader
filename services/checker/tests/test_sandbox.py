@@ -158,3 +158,38 @@ def test_invalid_nproc_falls_back_to_64_with_a_warning(monkeypatch, caplog, raw:
 def test_an_explicit_nproc_wins_over_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("CHECKER_SANDBOX_NPROC", "4096")
     assert SandboxConfig(nproc=10).nproc == 10
+
+
+def test_nproc_is_clamped_to_a_sane_upper_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHECKER_SANDBOX_NPROC", "1000000")
+    assert SandboxConfig().nproc == 65536
+
+
+def test_rlimit_nproc_never_exceeds_the_hard_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    applied: dict[int, tuple[int, int]] = {}
+    real_get = sandbox.resource.getrlimit
+    monkeypatch.setattr(sandbox.resource, "getrlimit",
+                        lambda r: (10, 500) if r == sandbox.resource.RLIMIT_NPROC else real_get(r))
+    monkeypatch.setattr(sandbox.resource, "setrlimit", lambda r, v: applied.__setitem__(r, v))
+    sandbox.rlimits(SandboxConfig(nproc=4096))()
+    assert applied[sandbox.resource.RLIMIT_NPROC] == (500, 500)
+
+
+def test_rlimit_nproc_is_used_as_is_when_the_hard_limit_is_unlimited(monkeypatch: pytest.MonkeyPatch) -> None:
+    applied: dict[int, tuple[int, int]] = {}
+    real_get = sandbox.resource.getrlimit
+    inf = sandbox.resource.RLIM_INFINITY
+    monkeypatch.setattr(sandbox.resource, "getrlimit",
+                        lambda r: (inf, inf) if r == sandbox.resource.RLIMIT_NPROC else real_get(r))
+    monkeypatch.setattr(sandbox.resource, "setrlimit", lambda r, v: applied.__setitem__(r, v))
+    sandbox.rlimits(SandboxConfig(nproc=4096))()
+    assert applied[sandbox.resource.RLIMIT_NPROC] == (4096, 4096)
+
+
+def test_a_sandbox_setup_failure_is_a_build_error_not_a_crash(tmp_path: Path) -> None:
+    def runner(argv, timeout, preexec):
+        raise sandbox.subprocess.SubprocessError("Exception occurred in preexec_fn.")
+
+    result = run_build(tmp_path, "p", fake_cfg(tmp_path), runner)
+    assert result.status == "error"
+    assert "preexec_fn" in result.reason

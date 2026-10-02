@@ -48,11 +48,15 @@ rosgrader --update               # latest tag; or: rosgrader --update v0.10.0
 7. **if anything fails after step 4 starts** (including a failed `systemctl` call, Ctrl-C, SIGTERM or a dropped ssh
    session): first saves the live database as `failed-update-<old>-to-<new>-*.sqlite` (so grades the new release saved
    during its short life are never lost), then switches `current` back, restores the restore point *only if
-   migrations ran*, restarts and prints what happened. If saving or restoring fails it stops, keeps the lock and the
-   services stopped, and says so — it never reports a restore that did not happen. A build or stop failure changes
+   migrations ran*, restarts and prints what happened. If stopping the services, saving or restoring fails it stops, keeps the lock, leaves
+   `current` on the new release (never the old one on a newer schema) and says so — it never reports a restore that did
+   not happen. After a successful restore the lock records that, so running `recover` again only restarts. A build or stop failure changes
    nothing at all.
 
-Then it prunes to the last 3 releases (always keeping `current` and `previous`).
+Then it prunes to the last 3 releases (always keeping `current` and `previous`). The lock is released as soon as the
+health check has passed; installing the new CLI and pruning afterwards only warn if they fail, so a healthy update
+never leaves a stale lock. `shared/restore-point` is written at that moment, so a failed attempt never replaces the
+record of the last good update.
 
 ## 3. Roll back
 
