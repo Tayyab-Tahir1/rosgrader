@@ -17,7 +17,7 @@ import type { WsEntry, WsEvidence } from "@/components/workspace/types";
 import { assertStudentAccess, loadTask } from "@/lib/allocation/access";
 import { markOpened, rotationUnconfirmed } from "@/lib/allocation/drops";
 import { arrangeQueue, loadQueue } from "@/lib/allocation/queue";
-import { priorGradings, taskListLabel } from "@/lib/allocation/rotation";
+import { gradedBy, priorGradings, taskListLabel } from "@/lib/allocation/rotation";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
@@ -97,7 +97,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
     .get();
   const prior = priorGradings(db, taskId, [studentId]).get(studentId) ?? [];
-  const mine = prior.filter((g) => g.graderId === user.id);
+  const mine = prior.filter((g) => gradedBy(g, user.id));
   const archived = task.courseStatus === "archived";
   const ownAllocation = alloc?.graderId === user.id;
 
@@ -324,7 +324,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
                 label={`You graded in ${taskListLabel(mine.map((m) => m.taskTitle))}`}
                 heading={`You graded ${student.fullName} before`}
                 mine={rotationEntries(mine, studentId, () => true)}
-                others={rotationEntries(prior.filter((g) => g.graderId !== user.id), studentId, () => false, { private: user.role !== "admin" })}
+                others={rotationEntries(prior.filter((g) => !gradedBy(g, user.id)), studentId, () => false, { private: user.role !== "admin" })}
               />
             )}
           </span>

@@ -1,21 +1,33 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
-import { allocations, grades, gradingMarks, type Task, tasks, users } from "@/lib/db/schema";
+import { allocations, grades, gradingMarks, pendingAllocations, pendingGraders, type Task, tasks, users } from "@/lib/db/schema";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 
 type Reader = Pick<Db, "select">;
 
-/** Someone graded this student on an earlier task of the same course (PLAN §6 "Rotation"). */
-export interface PriorGrading {
+interface PriorGradingBase {
   taskId: number;
   taskTitle: string;
-  graderId: number;
+  /** The user's name, or the name as written in the imported workbook for a grader without an account. */
   graderName: string;
   gradedAt: Date | null;
   /** Final score (with adjustments / override); null for Excel-imported "done" marks without a grade. */
   points: number | null;
-  /** First line of the comment to the student. */
+  /** First line of the comment to the student (or of the workbook comment for imported history). */
   commentFirstLine: string | null;
+  /** Set when the entry comes from imported history rather than the app's own grading. */
+  imported?: "excel" | "moodle";
+}
+
+/**
+ * Someone graded this student on an earlier task of the same course (PLAN §6 "Rotation"): an app user, or a
+ * workbook grader who has no account yet (S19 pending grader). A pending entry never matches any user id.
+ */
+export type PriorGrading = PriorGradingBase & ({ by: "user"; graderId: number } | { by: "pending"; pendingGraderId: number });
+
+/** True when `p` was graded by the user `userId` (never for a pending grader's history). */
+export function gradedBy(p: PriorGrading, userId: number): boolean {
+  return p.by === "user" && p.graderId === userId;
 }
 
 /** Tasks ordered as the course shows them (sort order, then id). */
@@ -69,6 +81,7 @@ export function priorGradings(db: Reader, taskId: number, studentIds?: number[])
   for (const g of gradeRows) {
     graded.add(scoreKey(g.taskId, g.studentId));
     add(g.studentId, {
+      by: "user",
       taskId: g.taskId,
       taskTitle: title.get(g.taskId) ?? "",
       graderId: g.graderId,
@@ -87,6 +100,7 @@ export function priorGradings(db: Reader, taskId: number, studentIds?: number[])
   for (const m of done) {
     if (graded.has(scoreKey(m.taskId, m.studentId))) continue;
     add(m.studentId, {
+      by: "user",
       taskId: m.taskId,
       taskTitle: title.get(m.taskId) ?? "",
       graderId: m.graderId,
@@ -96,8 +110,40 @@ export function priorGradings(db: Reader, taskId: number, studentIds?: number[])
       commentFirstLine: null,
     });
   }
+  addWorkbookHistory(db, ids, title, names, out, add);
   for (const list of out.values()) list.sort((a, b) => (order.get(a.taskId) ?? 0) - (order.get(b.taskId) ?? 0));
   return out;
+}
+
+/**
+ * Done workbook rows of graders who had no account at import time (`pending_allocations`). Rows still pending show
+ * the Excel name; rows left behind when the name was claimed (clashes) count for the user who claimed it.
+ */
+function addWorkbookHistory(
+  db: Reader,
+  taskIds: number[],
+  title: Map<number, string>,
+  names: Map<number, string>,
+  out: Map<number, PriorGrading[]>,
+  add: (studentId: number, p: PriorGrading) => void,
+): void {
+  const rows = db
+    .select({ p: pendingAllocations, g: pendingGraders, at: gradingMarks.updatedAt, comments: gradingMarks.comments })
+    .from(pendingAllocations)
+    .innerJoin(pendingGraders, eq(pendingGraders.id, pendingAllocations.pendingGraderId))
+    .innerJoin(gradingMarks, and(eq(gradingMarks.taskId, pendingAllocations.taskId), eq(gradingMarks.studentId, pendingAllocations.studentId)))
+    .where(and(inArray(pendingAllocations.taskId, taskIds), eq(gradingMarks.done, true)))
+    .all();
+  for (const { p, g, at, comments } of rows) {
+    const base = { taskId: p.taskId, taskTitle: title.get(p.taskId) ?? "", gradedAt: at, points: null, commentFirstLine: firstLine(comments), imported: "excel" as const };
+    if (g.claimedBy === null) {
+      add(p.studentId, { ...base, by: "pending", pendingGraderId: g.id, graderName: g.excelName });
+      continue;
+    }
+    const userId = g.claimedBy;
+    if ((out.get(p.studentId) ?? []).some((e) => e.taskId === p.taskId && gradedBy(e, userId))) continue;
+    add(p.studentId, { ...base, by: "user", graderId: userId, graderName: names.get(userId) ?? g.excelName });
+  }
 }
 
 /** "Task 2, 3.1" — the chip text for a list of task titles (the "Task" prefix only once). */
@@ -110,7 +156,7 @@ export function pairCounts(prior: Map<number, PriorGrading[]>): Map<number, Map<
   const out = new Map<number, Map<number, number>>();
   for (const [studentId, list] of prior) {
     const m = new Map<number, number>();
-    for (const p of list) m.set(p.graderId, (m.get(p.graderId) ?? 0) + 1);
+    for (const p of list) if (p.by === "user") m.set(p.graderId, (m.get(p.graderId) ?? 0) + 1);
     out.set(studentId, m);
   }
   return out;

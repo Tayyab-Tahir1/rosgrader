@@ -1,4 +1,7 @@
 import { eq } from "drizzle-orm";
+import { audit } from "@/lib/audit";
+import { assertAdmin } from "@/lib/auth/authorize";
+import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { type CodeSource, students } from "@/lib/db/schema";
 
@@ -95,4 +98,27 @@ export function applyStudentCode(db: DbLike, studentId: number, incoming: CodeCa
     .where(eq(students.id, studentId))
     .run();
   return true;
+}
+
+/**
+ * An admin's explicit code for a student (Admin → Students inline edit). Six digits only; a code another student
+ * holds is refused rather than noted. Stored as `manual`, which outranks every automatic source, and the conflict
+ * note is cleared: the admin has decided. Audited `student.code_set`.
+ */
+export function setManualCode(db: Db, actor: Actor, studentId: number, raw: string, now: Date = new Date()): void {
+  const code = normalizeCode(raw);
+  if (!code) throw new DomainError("invalid_code", "A student code is exactly six digits.");
+  db.transaction(
+    (tx) => {
+      assertAdmin(tx, actor);
+      const row = tx.select().from(students).where(eq(students.id, studentId)).get();
+      if (!row) throw new DomainError("student_not_found", "Student not found");
+      const owner = tx.select({ id: students.id, name: students.fullName }).from(students).where(eq(students.code, code)).get();
+      if (owner && owner.id !== studentId) throw new DomainError("code_taken", `Code ${code} already belongs to ${owner.name}.`);
+      if (row.code === code && row.codeSource === "manual" && row.codeConflict === null) return;
+      tx.update(students).set({ code, codeSource: "manual", codeConflict: null }).where(eq(students.id, studentId)).run();
+      audit(tx, { actorId: actor.id, action: "student.code_set", target: `student:${studentId}`, meta: { from: row.code, fromSource: row.codeSource, to: code } }, now);
+    },
+    { behavior: "immediate" },
+  );
 }

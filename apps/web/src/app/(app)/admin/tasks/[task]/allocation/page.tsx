@@ -6,7 +6,7 @@ import { RemindGradersButton } from "@/components/allocation/RemindGradersButton
 import type { BoardGraderView, StudentRotation } from "@/components/allocation/types";
 import { PageHeader } from "@/components/shell/AppShell";
 import { loadBoard } from "@/lib/allocation/board";
-import type { PriorGrading } from "@/lib/allocation/rotation";
+import { gradedBy, type PriorGrading } from "@/lib/allocation/rotation";
 import { taskListLabel } from "@/lib/allocation/rotation";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
@@ -26,9 +26,9 @@ function rotationOf(prior: PriorGrading[], studentId: number): StudentRotation {
   const pairs: Record<number, number> = {};
   const byGrader: StudentRotation["byGrader"] = {};
   const labels: Record<number, string> = {};
-  for (const p of prior) pairs[p.graderId] = (pairs[p.graderId] ?? 0) + 1;
+  for (const p of prior) if (p.by === "user") pairs[p.graderId] = (pairs[p.graderId] ?? 0) + 1;
   for (const graderId of Object.keys(pairs).map(Number)) {
-    const mine = prior.filter((p) => p.graderId === graderId);
+    const mine = prior.filter((p) => gradedBy(p, graderId));
     byGrader[graderId] = rotationEntries(mine, studentId, () => true);
     labels[graderId] = taskListLabel(mine.map((m) => m.taskTitle));
   }

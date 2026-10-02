@@ -8,7 +8,7 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { Kbd } from "@/components/ui/kbd";
 import { loadTask } from "@/lib/allocation/access";
 import { arrangeQueue, loadQueue, type QueueFilter, type QueueRow } from "@/lib/allocation/queue";
-import { taskListLabel } from "@/lib/allocation/rotation";
+import { gradedBy, taskListLabel } from "@/lib/allocation/rotation";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { allocations } from "@/lib/db/schema";
@@ -55,7 +55,7 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
       : null,
     rotationLabel: row.mine.length > 0 ? `You graded in ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
     rotationShort: row.mine.length > 0 ? `You: ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
-    mine: rotationEntries(row.mine, row.studentId, (p) => p.graderId === viewerId),
+    mine: rotationEntries(row.mine, row.studentId, (p) => gradedBy(p, viewerId)),
     others: rotationEntries(row.others, row.studentId, () => false, { private: true }),
     needsConfirm: row.mine.length > 0 && !confirmed.has(row.studentId) && row.state !== "graded",
     canDrop: row.canDrop,

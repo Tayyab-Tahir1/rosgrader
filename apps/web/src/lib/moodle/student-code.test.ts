@@ -1,9 +1,12 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
+import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { students } from "@/lib/db/schema";
-import { memoryDb } from "@/test/helpers";
+import { auditLog, students } from "@/lib/db/schema";
+import { insertUser, memoryDb } from "@/test/helpers";
 import {
   applyStudentCode,
+  setManualCode,
   detectCodeFromPackageName,
   normalizeCode,
   resolveStudentCode,
@@ -95,5 +98,54 @@ describe("applyStudentCode", () => {
     const r = read(s.id);
     expect(r.code).toBeNull();
     expect(r.codeConflict).toMatch(/already assigned to another student/);
+  });
+});
+
+describe("setManualCode (admin's inline edit)", () => {
+  let db: Db;
+  let admin: Actor;
+  let alpha: number;
+  let beta: number;
+
+  beforeEach(() => {
+    db = memoryDb();
+    admin = { id: insertUser(db, "admin").id, role: "admin" };
+    alpha = db.insert(students).values({ fullName: "Alpha Student", code: "900004", codeSource: "excel", codeConflict: "moodle 900004 ≠ excel 900044", createdAt: new Date() }).returning().get().id;
+    beta = db.insert(students).values({ fullName: "Beta Student", code: "900002", codeSource: "moodle", createdAt: new Date() }).returning().get().id;
+  });
+
+  const row = (id: number) => db.select().from(students).where(eq(students.id, id)).get()!;
+
+  it("stores a valid code as manual, clears the conflict note and audits student.code_set", () => {
+    setManualCode(db, admin, alpha, " 900044 ");
+    expect(row(alpha)).toMatchObject({ code: "900044", codeSource: "manual", codeConflict: null });
+    const entry = db.select().from(auditLog).where(eq(auditLog.action, "student.code_set")).get();
+    expect(entry).toMatchObject({ actorId: admin.id, target: `student:${alpha}`, meta: { from: "900004", fromSource: "excel", to: "900044" } });
+  });
+
+  it("a manual code then wins over later automatic sources", () => {
+    setManualCode(db, admin, alpha, "900044");
+    applyStudentCode(db, alpha, { moodle: "900004" });
+    expect(row(alpha)).toMatchObject({ code: "900044", codeSource: "manual" });
+  });
+
+  it("refuses anything that is not six digits, and changes nothing", () => {
+    for (const bad of ["90004", "9000444", "abc123", "", "900 04"]) {
+      expect(() => setManualCode(db, admin, alpha, bad)).toThrow(DomainError);
+    }
+    expect(row(alpha).code).toBe("900004");
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+  });
+
+  it("refuses a code that belongs to another student", () => {
+    expect(() => setManualCode(db, admin, alpha, "900002")).toThrow(/already belongs to Beta Student/);
+    expect(row(alpha).code).toBe("900004");
+    expect(row(beta).code).toBe("900002");
+  });
+
+  it("is admin only, and reports unknown students", () => {
+    const grader = { id: insertUser(db, "grader").id, role: "grader" as const };
+    expect(() => setManualCode(db, grader, alpha, "900044")).toThrow(AccessDeniedError);
+    expect(() => setManualCode(db, admin, 9999, "900044")).toThrow(/not found/i);
   });
 });
