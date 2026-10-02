@@ -212,6 +212,33 @@ describe("--update", () => {
   });
 });
 
+describe("systemd start limits", () => {
+  test("every deliberate restart first clears failed/start-limit state of the three units", async () => {
+    sb.tag("v0.9.0", { migrations: 3 });
+    sb.deploy("v0.9.0");
+    sb.tag("v0.9.1", { migrations: 3 });
+    const res = await sb.run(["--update", "v0.9.1"]);
+    assert.equal(res.code, 0, res.out);
+    const calls = sb.log("systemctl.log").split("\n").filter(Boolean);
+    const restart = calls.findIndex((c) => c.includes("restart rosgrader.target"));
+    assert.ok(restart > 0);
+    assert.match(calls[restart - 1], /reset-failed rosgrader-web rosgrader-relay rosgrader-checker/);
+  });
+
+  test("rollback also clears start-limit state before restarting", async () => {
+    sb.tag("v0.9.0", { migrations: 3 });
+    sb.deploy("v0.9.0");
+    sb.tag("v0.9.1", { migrations: 3 });
+    await sb.run(["--update", "v0.9.1"]);
+    writeFileSync(path.join(sb.base, "systemctl.log"), "");
+    const res = await sb.run(["--rollback"]);
+    assert.equal(res.code, 0, res.out);
+    const calls = sb.log("systemctl.log").split("\n").filter(Boolean);
+    const restart = calls.findIndex((c) => c.includes("restart rosgrader.target"));
+    assert.match(calls[restart - 1], /reset-failed/);
+  });
+});
+
 describe("failures after the point of no return", () => {
   test("a failing systemctl restart still rolls back to the previous release and restores the DB", async () => {
     sb.tag("v0.9.0", { migrations: 3 });
