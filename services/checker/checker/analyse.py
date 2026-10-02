@@ -64,7 +64,7 @@ def _fingerprint_peers(peer_paths: list[Path], workdir: Path, limits: Limits) ->
             up = unpack(path, workdir / f"peer{idx}", limits)
         except UnpackError:
             continue
-        fp = fingerprint_tree(ident, up.root, up.files, keep_hashes=ident.startswith("_"))
+        fp = fingerprint_tree(ident, up.root, up.files)
         (templates if ident.startswith("_") else peers).append(fp)
     return peers, templates
 

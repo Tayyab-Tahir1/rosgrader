@@ -15,6 +15,7 @@ import io
 import keyword
 import re
 import tokenize
+from array import array
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -43,8 +44,8 @@ class Fingerprinted:
     positions: dict[str, dict[int, list[Gram]]] = field(default_factory=dict)
     #: first line of every token, per file (edge trimming of regions)
     token_lines: dict[str, list[int]] = field(default_factory=dict)
-    #: hash of every k-gram, per file (only kept when asked: marks starter code in the subject)
-    hashes: dict[str, list[int]] = field(default_factory=dict)
+    #: hash of every k-gram, per file, 8 bytes each (marks the starter code on both sides of a comparison)
+    hashes: dict[str, array] = field(default_factory=dict)
 
     def all(self) -> set[int]:
         return set().union(*self.files.values()) if self.files else set()
@@ -144,7 +145,7 @@ def fingerprint_tree(ident: str, root: Path, files: list[str], keep_hashes: bool
     result: dict[str, set[int]] = {}
     positions: dict[str, dict[int, list[Gram]]] = {}
     token_lines: dict[str, list[int]] = {}
-    all_hashes: dict[str, list[int]] = {}
+    all_hashes: dict[str, array] = {}
     for rel in files:
         name = PurePosixPath(rel).name
         if name in BOILERPLATE or not name.lower().endswith(SOURCE_SUFFIXES):
@@ -158,7 +159,7 @@ def fingerprint_tree(ident: str, root: Path, files: list[str], keep_hashes: bool
             positions[rel] = _positions(located, hashes, prints)
             token_lines[rel] = [line for _, line, _ in located]
             if keep_hashes:
-                all_hashes[rel] = hashes
+                all_hashes[rel] = array("Q", hashes)
     return Fingerprinted(ident, result, positions, token_lines, all_hashes)
 
 
@@ -177,6 +178,62 @@ def _excluded(peers: list[Fingerprinted], templates: list[Fingerprinted]) -> set
     return excluded
 
 
+CHAIN_GAP = 2 * K  # tokens between two fingerprint hits of one alignment before it counts as two copies
+MAX_SHIFT = 60  # tokens an alignment may move (inserted or deleted code) and still be the same copy
+MAX_CHAINS = 400  # alignments kept per file pair (the largest); bounds the work on files made of repeated blocks
+MAX_HITS = 20_000  # occurrence pairs examined per (subject, peer) across all of their file pairs
+STARTER_LINES = 3  # consecutive starter-code lines that come between two stretches and make them two copies (a lone template idiom does not)
+MIN_SHARED = 2  # fingerprints two files must share before they can hold a region (one hit is K tokens < MIN_REGION_TOKENS)
+
+
+@dataclass
+class _Marks:
+    """Starter code in one file: the lines made mostly of template tokens (edge trimming), and the tokens on
+    STARTER_LINES or more consecutive such lines (a starter-code stretch, not a lone idiom), as a flag per token and a
+    running count."""
+    lines: set[int]
+    flags: bytearray
+    stretch_prefix: list[int]
+
+    def between(self, first: int, last: int) -> bool:
+        """Does a starter-code stretch touch tokens first..last (inclusive)?"""
+        top = len(self.stretch_prefix) - 1
+        return first <= last and self.stretch_prefix[min(last + 1, top)] - self.stretch_prefix[min(max(first, 0), top)] > 0
+
+    def blocked(self, token: int) -> bool:
+        return 0 <= token < len(self.flags) and bool(self.flags[token])
+
+
+def _marks(fp: Fingerprinted, template_grams: set[int], file: str) -> _Marks | None:
+    hashes = fp.hashes.get(file)
+    if not template_grams or not hashes:
+        return None
+    lines = fp.token_lines.get(file, [])
+    template = bytearray(len(lines))
+    for i, digest in enumerate(hashes):
+        if digest in template_grams:
+            template[i:i + K] = b"\x01" * len(template[i:i + K])
+    per_line: dict[int, list[int]] = {}
+    for t, line in enumerate(lines):
+        counts = per_line.setdefault(line, [0, 0])
+        counts[0] += 1
+        counts[1] += template[t]
+    ordered = sorted(per_line)
+    mostly = [per_line[line][1] * 2 >= per_line[line][0] for line in ordered]
+    in_stretch: set[int] = set()
+    run_start = 0
+    for i in range(len(ordered) + 1):
+        if i == len(ordered) or not mostly[i]:
+            if i - run_start >= STARTER_LINES:
+                in_stretch.update(ordered[run_start:i])
+            run_start = i + 1
+    flags = bytearray(line in in_stretch for line in lines)
+    prefix = [0]
+    for flag in flags:
+        prefix.append(prefix[-1] + flag)
+    return _Marks({line for line, ok in zip(ordered, mostly) if ok}, flags, prefix)
+
+
 @dataclass
 class _Run:
     """Matched k-grams that are contiguous on both sides, grown one chain at a time."""
@@ -188,13 +245,19 @@ class _Run:
     peer_tokens: set[int] = field(default_factory=set)
     #: range of token offsets (peer index - own index) the run was built from
     shift: list[int] = field(default_factory=lambda: [0, 0])
+    #: first and last matched token, on each side
+    span: list[int] = field(default_factory=lambda: [0, 0])
+    peer_span: list[int] = field(default_factory=lambda: [0, 0])
 
-    def touches(self, other: "_Run") -> bool:
+    def touches(self, other: "_Run", marks: _Marks | None = None, peer_marks: _Marks | None = None) -> bool:
         """Overlapping or adjacent lines on both sides, and an alignment that moved only a little (an edit, not a
-        look-alike statement elsewhere in the file)."""
-        return other.shift[0] >= self.shift[0] - MAX_SHIFT and other.shift[1] <= self.shift[1] + MAX_SHIFT \
+        look-alike statement elsewhere in the file), and no starter code between the two."""
+        near = other.shift[0] >= self.shift[0] - MAX_SHIFT and other.shift[1] <= self.shift[1] + MAX_SHIFT \
             and other.lines[0] <= self.lines[1] + 1 and other.lines[1] >= self.lines[0] - 1 \
             and other.peer_lines[0] <= self.peer_lines[1] + 1 and other.peer_lines[1] >= self.peer_lines[0] - 1
+        if not near:
+            return False
+        return not (_starter_between(self.span, other.span, marks) or _starter_between(self.peer_span, other.peer_span, peer_marks))
 
     def absorb(self, other: "_Run") -> None:
         self.lines = [min(self.lines[0], other.lines[0]), max(self.lines[1], other.lines[1])]
@@ -202,57 +265,90 @@ class _Run:
         self.tokens |= other.tokens
         self.peer_tokens |= other.peer_tokens
         self.shift = [min(self.shift[0], other.shift[0]), max(self.shift[1], other.shift[1])]
+        self.span = [min(self.span[0], other.span[0]), max(self.span[1], other.span[1])]
+        self.peer_span = [min(self.peer_span[0], other.peer_span[0]), max(self.peer_span[1], other.peer_span[1])]
 
 
-CHAIN_GAP = 2 * K  # tokens between two fingerprint hits of one alignment before it counts as two copies
-MAX_SHIFT = 60  # tokens an alignment may move (inserted or deleted code) and still be the same copy
-MAX_CHAINS = 400  # alignments kept per file pair (the largest); bounds the work on files made of repeated blocks
+def _starter_between(a: list[int], b: list[int], marks: _Marks | None) -> bool:
+    if marks is None:
+        return False
+    first, second = (a, b) if a[0] <= b[0] else (b, a)
+    return marks.between(first[1] + 1, second[0] - 1)
 
 
-def _blocked_prefix(subject: Fingerprinted, template_grams: set[int], file: str) -> list[int] | None:
-    """prefix[i] = number of the first i tokens of `file` that sit in a k-gram of the starter code."""
-    hashes = subject.hashes.get(file)
-    if not template_grams or not hashes:
-        return None
-    tokens = len(subject.token_lines.get(file, []))
-    flags = [0] * (tokens + 1)
-    for i, digest in enumerate(hashes):
-        if digest in template_grams:
-            for t in range(i, i + K):
-                flags[t] = 1
-    prefix = [0]
-    for t in range(tokens):
-        prefix.append(prefix[-1] + flags[t])
-    return prefix
+def _pieces(tokens: set[int], diagonal: int, marks: _Marks | None, peer_marks: _Marks | None) -> list[list[int]]:
+    """Split one alignment's tokens where a stretch of starter code (on either side) lies between two of its tokens.
+    The k-grams at the edge of a copy reach into the code next to it, so starter-code tokens never end a piece."""
+    def blocked(t: int) -> bool:
+        return bool((marks and marks.blocked(t)) or (peer_marks and peer_marks.blocked(t + diagonal)))
+
+    def stretch(first: int, last: int) -> bool:
+        return bool((marks and marks.between(first, last)) or (peer_marks and peer_marks.between(first + diagonal, last + diagonal)))
+
+    ordered = sorted(tokens)
+    pieces: list[list[int]] = []
+    start: int | None = None  # first clean token of the piece being built
+    previous = -1  # last clean token seen
+    for t in ordered:
+        if blocked(t):
+            continue
+        if start is not None and stretch(previous + 1, t - 1):
+            pieces.append([x for x in ordered if start <= x <= previous])
+            start = None
+        if start is None:
+            start = t
+        previous = t
+    if start is not None:
+        pieces.append([x for x in ordered if start <= x <= previous])
+    return pieces
 
 
-def _file_runs(subject: Fingerprinted, peer: Fingerprinted, file: str, peer_file: str,
-               excluded: set[int], blocked: list[int] | None, template_grams: set[int] | None = None) -> list[_Run]:
-    shared = (subject.files[file] & peer.files[peer_file]) - excluded
+class _Budget:
+    def __init__(self, hits: int) -> None:
+        self.hits = hits
+
+
+def _file_runs(subject: Fingerprinted, peer: Fingerprinted, file: str, peer_file: str, shared: set[int],
+               marks: _Marks | None, peer_marks: _Marks | None, template_grams: set[int], budget: _Budget) -> list[_Run]:
     own_hashes = subject.hashes.get(file) if template_grams else None
+    their_hashes = peer.hashes.get(peer_file) if template_grams else None
     by_diagonal: dict[int, list[tuple[int, int, int, int, int]]] = {}
     for digest in shared:
+        if budget.hits <= 0:
+            break
         mine = sorted(subject.positions.get(file, {}).get(digest, []))
         theirs = sorted(peer.positions.get(peer_file, {}).get(digest, []))
         # a repeated statement pairs with several places: each pairing is its own alignment
         pairs = [(a, b) for a in mine for b in theirs] if len(mine) * len(theirs) <= MAX_PAIRS else list(zip(mine, theirs))
+        budget.hits -= len(pairs)
         for a, b in pairs:
-            if own_hashes is not None and own_hashes[a[0]] in template_grams:  # a k-gram of the starter code, whichever way winnowing picked it
+            # a k-gram of the starter code, whichever way winnowing picked it, is not a copy
+            if own_hashes is not None and own_hashes[a[0]] in template_grams:
+                continue
+            if their_hashes is not None and their_hashes[b[0]] in template_grams:
                 continue
             by_diagonal.setdefault(b[0] - a[0], []).append((a[0], a[1], a[2], b[1], b[2]))
+    sub_lines, peer_lines = subject.token_lines.get(file, []), peer.token_lines.get(peer_file, [])
     chains: list[_Run] = []
     for diagonal, hits in by_diagonal.items():
-        current: _Run | None = None
+        groups: list[list[tuple[int, int, int, int, int]]] = []
         last_end = 0
-        for index, first, last, peer_first, peer_last in sorted(hits):
-            # a new copy starts after a real gap, or when starter code sits between the two hits
-            gap_blocked = blocked is not None and current is not None and blocked[min(index, len(blocked) - 1)] - blocked[min(last_end, len(blocked) - 1)] > 0
-            if current is None or index - last_end > CHAIN_GAP or gap_blocked:
-                current = _Run(file, peer_file, [first, last], [peer_first, peer_last], shift=[diagonal, diagonal])
-                chains.append(current)
-            current.absorb(_Run(file, peer_file, [first, last], [peer_first, peer_last],
-                                set(range(index, index + K)), set(range(index + diagonal, index + diagonal + K)), [diagonal, diagonal]))
-            last_end = index + K
+        for hit in sorted(hits):
+            if not groups or hit[0] - last_end > CHAIN_GAP:
+                groups.append([])
+            groups[-1].append(hit)
+            last_end = hit[0] + K
+        for group in groups:
+            tokens = {t for hit in group for t in range(hit[0], hit[0] + K)}
+            last_hit = max(group)
+            for piece in _pieces(tokens, diagonal, marks, peer_marks):
+                lo, hi = piece[0], piece[-1]
+                first = group[0][1] if lo == group[0][0] else sub_lines[lo]
+                last = last_hit[2] if hi == last_hit[0] + K - 1 else sub_lines[hi]
+                peer_first = group[0][3] if lo == group[0][0] else peer_lines[lo + diagonal]
+                peer_last = last_hit[4] if hi == last_hit[0] + K - 1 else peer_lines[hi + diagonal]
+                chains.append(_Run(file, peer_file, [first, last], [peer_first, peer_last], set(piece),
+                                   {t + diagonal for t in piece}, [diagonal, diagonal], [lo, hi], [lo + diagonal, hi + diagonal]))
     # a chain too short to be a region is a look-alike statement, not part of a copy: it must not bridge two copies
     chains = [c for c in chains if len(c.tokens) >= MIN_REGION_TOKENS]
     chains = sorted(chains, key=lambda c: (-len(c.tokens), c.lines[0], c.peer_lines[0]))[:MAX_CHAINS]
@@ -262,7 +358,7 @@ def _file_runs(subject: Fingerprinted, peer: Fingerprinted, file: str, peer_file
     active: list[_Run] = []
     for chain in sorted(chains, key=lambda c: (c.lines[0], c.peer_lines[0])):
         active = [run for run in active if run.lines[1] >= chain.lines[0] - 1]
-        target = next((run for run in active if run.touches(chain)), None)
+        target = next((run for run in active if run.touches(chain, marks, peer_marks)), None)
         if target is None:
             runs.append(chain)
             active.append(chain)
@@ -319,33 +415,41 @@ def _drop_contained(runs: list[_Run]) -> list[_Run]:
 def _regions(subject: Fingerprinted, peer: Fingerprinted, excluded: set[int],
              template_grams: set[int] | None = None) -> list[SimilarityRegion]:
     """Line ranges where `subject` and `peer` hold the same (non-template, non-common) code."""
-    runs: list[_Run] = []
-    blocked_lines: dict[str, set[int]] = {}
+    grams = template_grams or set()
+    own_marks = {f: _marks(subject, grams, f) for f in subject.files}
+    their_marks = {f: _marks(peer, grams, f) for f in peer.files}
+    pairs = []
     for file in subject.files:
-        blocked = _blocked_prefix(subject, template_grams or set(), file)
-        if blocked is not None:
-            lines = subject.token_lines[file]
-            per_line: dict[int, list[int]] = {}
-            for t, line in enumerate(lines):
-                per_line.setdefault(line, [0, 0])
-                per_line[line][0] += 1
-                per_line[line][1] += blocked[t + 1] - blocked[t]
-            blocked_lines[file] = {line for line, (n, b) in per_line.items() if b * 2 >= n}
         for peer_file in peer.files:
-            runs.extend(_file_runs(subject, peer, file, peer_file, excluded, blocked, template_grams))
-    kept = [run for run in runs if len(run.tokens) >= MIN_REGION_TOKENS]
-    totals = {("s", f): _line_totals(lines) for f, lines in subject.token_lines.items()}
-    totals.update({("p", f): _line_totals(lines) for f, lines in peer.token_lines.items()})
-    for run in kept:
-        run.lines = list(_trim(run.lines[0], run.lines[1], run.tokens, subject.token_lines.get(run.file, []),
-                               totals.get(("s", run.file), {}), blocked_lines.get(run.file)))
-        run.peer_lines = list(_trim(run.peer_lines[0], run.peer_lines[1], run.peer_tokens,
-                                    peer.token_lines.get(run.peer_file, []), totals.get(("p", run.peer_file), {})))
-    kept = _drop_contained(kept)
+            shared = (subject.files[file] & peer.files[peer_file]) - excluded
+            if len(shared) >= MIN_SHARED:  # fewer cannot make a region
+                pairs.append((file, peer_file, shared))
+    # the file pairs that share most come first: they get the hit budget
+    pairs.sort(key=lambda p: (-len(p[2]), p[0], p[1]))
+    budget = _Budget(MAX_HITS)
+    runs: list[_Run] = []
+    for file, peer_file, shared in pairs:
+        if budget.hits <= 0:
+            break
+        runs.extend(_file_runs(subject, peer, file, peer_file, shared, own_marks[file], their_marks[peer_file], grams, budget))
+    kept = _drop_contained([run for run in runs if len(run.tokens) >= MIN_REGION_TOKENS])
     kept.sort(key=lambda run: (-len(run.tokens), run.file, run.lines[0], run.peer_file))
-    regions = [SimilarityRegion(file=run.file, lines=(run.lines[0], run.lines[1]), peer_file=run.peer_file,
-                                peer_lines=(run.peer_lines[0], run.peer_lines[1]), tokens=len(run.tokens))
-               for run in kept[:MAX_REGIONS]]
+    kept = kept[:MAX_REGIONS]
+    totals: dict[tuple[str, str], dict[int, int]] = {}
+    regions = []
+    for run in kept:  # edge trimming only for the regions that are emitted
+        if ("s", run.file) not in totals:
+            totals[("s", run.file)] = _line_totals(subject.token_lines.get(run.file, []))
+        if ("p", run.peer_file) not in totals:
+            totals[("p", run.peer_file)] = _line_totals(peer.token_lines.get(run.peer_file, []))
+        sub_total, peer_total = totals[("s", run.file)], totals[("p", run.peer_file)]
+        own, theirs = own_marks[run.file], their_marks[run.peer_file]
+        first, last = _trim(run.lines[0], run.lines[1], run.tokens, subject.token_lines.get(run.file, []), sub_total,
+                            own.lines if own else None)
+        peer_first, peer_last = _trim(run.peer_lines[0], run.peer_lines[1], run.peer_tokens,
+                                      peer.token_lines.get(run.peer_file, []), peer_total, theirs.lines if theirs else None)
+        regions.append(SimilarityRegion(file=run.file, lines=(first, last), peer_file=run.peer_file,
+                                        peer_lines=(peer_first, peer_last), tokens=len(run.tokens)))
     regions.sort(key=lambda r: (r.file, r.lines[0], r.lines[1], r.peer_file, r.peer_lines))
     return regions
 

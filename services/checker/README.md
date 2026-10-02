@@ -225,6 +225,13 @@ at most 50 ranges are kept per peer (the largest), sorted by `file`, then start 
 still validate; consumers must treat a missing list as empty. (0.2.0 keeps comment line breaks while tokenising XML so
 line numbers stay true; the only token change is a `#` line followed by a multi-line `<!-- … -->`, whose tail now counts.)
 
+Starter code never makes or joins a region, on either side of the pair: a stretch of three or more consecutive lines
+that are mostly template code (a starter helper) is cut out of a copy and ranges are never merged across it, and the
+lines at a range's ends that are mostly template code are trimmed. A lone template idiom inside copied code stays in
+the range. Cost is bounded for many files per student: file pairs sharing fewer than two fingerprints are skipped, one
+budget of 20 000 fingerprint occurrence pairs is spent per (submission, peer) starting with the file pairs that share
+the most, and edge trimming runs only on the ranges that are returned.
+
 ## Fixtures
 
 `fixtures/submissions/build_fixtures.py` regenerates every synthetic archive deterministically (fixed
