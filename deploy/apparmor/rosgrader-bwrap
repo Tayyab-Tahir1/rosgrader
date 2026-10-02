@@ -1,0 +1,18 @@
+# Allow bubblewrap to create unprivileged user namespaces on Ubuntu 24.04
+# (kernel.apparmor_restrict_unprivileged_userns = 1), which the ROSGrader checker's `colcon build` sandbox needs.
+# The profile is unconfined apart from granting `userns`: it does not restrict bwrap, it only names it.
+#
+# Install (as root):
+#   sudo cp deploy/apparmor/rosgrader-bwrap /etc/apparmor.d/rosgrader-bwrap
+#   sudo apparmor_parser -r /etc/apparmor.d/rosgrader-bwrap
+# Remove:
+#   sudo apparmor_parser -R /etc/apparmor.d/rosgrader-bwrap && sudo rm /etc/apparmor.d/rosgrader-bwrap
+abi <abi/4.0>,
+include <tunables/global>
+
+profile rosgrader-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides.
+  include if exists <local/rosgrader-bwrap>
+}
