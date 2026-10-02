@@ -39,6 +39,7 @@ test("creates the layout, the env file (0600) with generated secrets, units, CLI
   assert.equal(value(sb.envFile, "ROSGRADER_LOGIN_MODE"), "relay");
   assert.equal(value(sb.envFile, "CHECKER_URL"), "http://127.0.0.1:7791");
   assert.equal(value(sb.envFile, "CHECKER_PORT"), "7791");
+  assert.equal(value(sb.envFile, "CHECKER_SANDBOX_NPROC"), "4096", "RLIMIT_NPROC counts the whole uid, not just the sandbox");
   assert.equal(value(sb.envFile, "DATA_DIR"), path.join(sb.root, "shared/data"));
   assert.equal(value(sb.envFile, "CHECKER_DATA_ROOT"), path.join(sb.root, "shared/data"));
   for (const u of ["rosgrader.target", "rosgrader-web.service", "rosgrader-relay.service", "rosgrader-checker.service", "rosgrader-backup.timer", "rosgrader-backup.service"]) {

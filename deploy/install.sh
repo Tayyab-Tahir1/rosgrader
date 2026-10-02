@@ -90,6 +90,8 @@ ensure_env() {
   ensure_key MOODLE_URL https://moodle.taltech.ee
   ensure_key CHECKER_URL http://127.0.0.1:7791
   ensure_key CHECKER_PORT 7791
+  # RLIMIT_NPROC counts every task of this uid (a desktop session included); the sandbox scope's TasksMax is the cap.
+  ensure_key CHECKER_SANDBOX_NPROC 4096
   ensure_key CHECKER_DATA_ROOT "$ROOT/shared/data"
   chmod 600 "$ENV_FILE"
   if [ "$created" = 1 ]; then say "created $ENV_FILE (0600) with generated secrets"; else say "kept existing $ENV_FILE (added only missing keys)"; fi
