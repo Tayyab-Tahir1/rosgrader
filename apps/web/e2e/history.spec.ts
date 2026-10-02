@@ -5,6 +5,7 @@ import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { TASK_COLUMNS } from "@/lib/excel/types";
 import { closeContexts, newContext } from "./support/contexts";
 import { eq } from "drizzle-orm";
+import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { students } from "@/lib/db/schema";
 import { e2eDb, seedCourse } from "./support/seed";
 
@@ -129,10 +130,18 @@ test("4. the new grader's queue holds the moved rows; the timeline names Dimitri
 });
 
 test("5. a student without a code: the review page says why Save is blocked; admins get a link to the code edit", async ({ browser }) => {
-  const target = demo.students[10];
-  e2eDb().update(students).set({ code: null, codeSource: null }).where(eq(students.id, target.id)).run();
+  const target = demo.students[4]; // submitted Task 3.2
+  const db = e2eDb();
+  assignFixtureRubric(db, { id: demo.admin.id, role: "admin" }, demo.tasks.t32.id, "task-2"); // a sheet with a student-code field
+  db.update(students).set({ code: null, codeSource: null }).where(eq(students.id, target.id)).run();
   const admin = await signIn(browser, "admin.bootstrap@example.test");
-  await admin.goto(`/review/${demo.tasks.t2.id}/${target.id}`);
+
+  // a task without a sheet asks for no code: no notice
+  await admin.goto(`/review/${demo.tasks.t31.id}/${target.id}`);
+  await expect(admin.getByRole("heading", { name: target.fullName })).toBeVisible();
+  await expect(admin.getByTestId("no-code-notice")).toHaveCount(0);
+
+  await admin.goto(`/review/${demo.tasks.t32.id}/${target.id}`);
   const notice = admin.getByTestId("no-code-notice");
   await expect(notice).toContainText("No student code yet — an admin must fill it in Admin → Students before this grade can be saved");
   await notice.getByRole("link", { name: "Fill it in" }).click();
