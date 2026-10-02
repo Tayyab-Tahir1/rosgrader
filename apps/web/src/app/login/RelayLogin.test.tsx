@@ -216,6 +216,25 @@ describe("RelayLogin", () => {
       expect(screen.queryByTestId("handoff-countdown")).toBeNull();
     });
 
+    it("Continue works again after a failed POST (still on the page) or a back/forward-cache restore, without restarting the countdown", async () => {
+      const submit = vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => undefined);
+      mockServer([{ state: "handoff", loginHint: "a@example.test" }]);
+      render(<RelayLogin microsoft />);
+      await signIn("a@example.test");
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      const form = (await screen.findByRole("button", { name: /Continue/ })).closest("form")!;
+      expect(fireEvent.submit(form)).toBe(true);
+      expect(fireEvent.submit(form)).toBe(false);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(fireEvent.submit(form)).toBe(true);
+      expect(fireEvent.submit(form)).toBe(false);
+      await act(async () => {
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      });
+      expect(fireEvent.submit(form)).toBe(true);
+      expect(submit).not.toHaveBeenCalled();
+    });
+
     it("stops polling the relay once handed off", async () => {
       vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => undefined);
       const calls = mockServer([{ state: "handoff", loginHint: "a@example.test" }]);
