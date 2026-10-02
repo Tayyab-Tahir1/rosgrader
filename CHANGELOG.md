@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.11.1 — 2026-10-02
+
+### Features
+
+- **relay:** new-UI 'Approve sign in' page and Back on a passkey page
+
+### Fixes
+
+- **relay:** read a shape-found number only when the card asks for one
+- **relay:** read an Approve-page number only when it is unambiguous
+- **relay:** never leave an accepted choice unanswered
+- **web:** read only the relay's own result names, never prototype keys
+
 ## v0.11.0 — 2026-10-02
 
 ### Features
