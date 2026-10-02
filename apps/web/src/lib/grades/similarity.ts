@@ -3,12 +3,13 @@ import { assertStudentAccess } from "@/lib/allocation/access";
 import { assertRotationConfirmedToView } from "@/lib/allocation/drops";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
+import { type LineRange, sameFile } from "@/lib/checker-client/regions";
 import { parseReport, similarityHits, similarityLevel, type SimilarityLevel } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
 import { allocations, analysisRuns, grades, students, submissions, users } from "@/lib/db/schema";
 import { cachedSubmission, currentAnalysis } from "./analysis";
 import { taskSettingsOf } from "./settings";
-import { listSubmission, readSubmissionEntry } from "./submission-view";
+import { cleanEntryPath, listSubmission, readSubmissionEntry, type TreeEntry } from "./submission-view";
 
 type Reader = Pick<Db, "select">;
 
@@ -28,11 +29,75 @@ export interface SimilarityPair {
   sharedFiles: string[];
 }
 
+export interface StudentMatches {
+  studentId: number;
+  hits: { studentId: number; score: number; sharedFiles: string[] }[];
+}
+
+/** Students connected by flagged matches. `id` is the lowest member id, stable while the group keeps that member. */
+export interface CopyGroup {
+  id: number;
+  members: number[];
+  maxScore: number;
+  sharedFiles: string[];
+}
+
+export interface SimilarityGroup extends Omit<CopyGroup, "members"> {
+  members: SimilaritySide[];
+  level: Exclude<SimilarityLevel, "none">;
+}
+
+/**
+ * Copy groups of a task: union-find over the student pairs whose match reaches `flag` (from either side's result).
+ * Only groups of two or more are returned, strongest first. Pure — the review workspace and the admin page share it.
+ */
+export function copyGroups(results: StudentMatches[], flag: number): CopyGroup[] {
+  const parent = new Map<number, number>();
+  const find = (x: number): number => {
+    const p = parent.get(x) ?? x;
+    if (p === x) return x;
+    const root = find(p);
+    parent.set(x, root);
+    return root;
+  };
+  const pairs = new Map<string, { a: number; b: number; score: number; files: Set<string> }>();
+  for (const result of results) {
+    for (const hit of result.hits) {
+      if (hit.studentId === result.studentId || hit.score < flag) continue;
+      const [a, b] = result.studentId < hit.studentId ? [result.studentId, hit.studentId] : [hit.studentId, result.studentId];
+      const pair = pairs.get(`${a}:${b}`) ?? { a, b, score: 0, files: new Set<string>() };
+      pair.score = Math.max(pair.score, hit.score);
+      for (const file of hit.sharedFiles) pair.files.add(file);
+      pairs.set(`${a}:${b}`, pair);
+      parent.set(find(a), find(b));
+    }
+  }
+  const groups = new Map<number, { members: Set<number>; maxScore: number; files: Set<string> }>();
+  for (const pair of pairs.values()) {
+    const root = find(pair.a);
+    const group = groups.get(root) ?? { members: new Set<number>(), maxScore: 0, files: new Set<string>() };
+    group.members.add(pair.a).add(pair.b);
+    group.maxScore = Math.max(group.maxScore, pair.score);
+    pair.files.forEach((f) => group.files.add(f));
+    groups.set(root, group);
+  }
+  return [...groups.values()]
+    .map((g) => {
+      const members = [...g.members].sort((x, y) => x - y);
+      return { id: members[0], members, maxScore: g.maxScore, sharedFiles: [...g.files].sort() };
+    })
+    .sort((x, y) => y.maxScore - x.maxScore || x.id - y.id);
+}
+
 /**
  * Pairs of students of a task whose latest analysis (current submission version) reports a similarity at or above
  * the task's flag threshold. A pair seen from both sides is listed once with the higher score. Admin only.
  */
-export function similarityPairs(db: Reader, actor: Actor, taskId: number): { pairs: SimilarityPair[]; analysed: number; thresholds: { flag: number; strong: number } } {
+export function similarityPairs(
+  db: Reader,
+  actor: Actor,
+  taskId: number,
+): { pairs: SimilarityPair[]; groups: SimilarityGroup[]; analysed: number; thresholds: { flag: number; strong: number } } {
   assertAdmin(db, actor);
   const thresholds = taskSettingsOf(db, taskId).similarity;
   const subs = db.select().from(submissions).where(eq(submissions.taskId, taskId)).all();
@@ -62,12 +127,14 @@ export function similarityPairs(db: Reader, actor: Actor, taskId: number): { pai
     };
   };
   const best = new Map<string, SimilarityPair>();
+  const results: StudentMatches[] = [];
   let analysed = 0;
   for (const sub of subs) {
     const run = runs.find((r) => r.submissionId === sub.id && r.versionHash === sub.versionHash);
     const report = run ? parseReport(run.report) : null;
     if (!report) continue;
     analysed += 1;
+    results.push({ studentId: sub.studentId, hits: similarityHits(report) });
     for (const hit of similarityHits(report)) {
       const level = similarityLevel(hit.score, thresholds);
       if (level === "none" || hit.studentId === sub.studentId) continue;
@@ -79,7 +146,12 @@ export function similarityPairs(db: Reader, actor: Actor, taskId: number): { pai
       }
     }
   }
-  return { pairs: [...best.values()].sort((p, q) => q.score - p.score), analysed, thresholds };
+  const groups = copyGroups(results, thresholds.flag).map((g) => ({
+    ...g,
+    members: g.members.map(side),
+    level: similarityLevel(g.maxScore, thresholds) as Exclude<SimilarityLevel, "none">,
+  }));
+  return { pairs: [...best.values()].sort((p, q) => q.score - p.score), groups, analysed, thresholds };
 }
 
 /**
@@ -110,4 +182,104 @@ export async function peerSharedFile(
   const { bytes } = await readSubmissionEntry(peerFiles, entry.path);
   const person = db.select({ name: students.fullName, code: students.code }).from(students).where(eq(students.id, peerStudentId)).get();
   return { entryPath: entry.path, text: new TextDecoder().decode(bytes), peer: { name: person?.name ?? `Student #${peerStudentId}`, code: person?.code ?? null } };
+}
+
+/** The compare view has this student plus at most this many peers (2–4 columns). */
+export const MAX_COMPARE_PEERS = 3;
+
+export interface PeerCopy {
+  studentId: number;
+  name: string;
+  code: string | null;
+  score: number;
+  level: Exclude<SimilarityLevel, "none">;
+  entryPath: string;
+  text: string;
+  /** Matched ranges of this pair: `lines` in this student's file, `peerLines` in the peer's. */
+  regions: { lines: LineRange; peerLines: LineRange; tokens: number }[];
+}
+
+export interface PeerCopies {
+  mine: { path: string; text: string };
+  peers: PeerCopy[];
+  /** This student's files that match at least one of the chosen peers (the compare view's file switcher). */
+  files: string[];
+}
+
+const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+
+/** The entry of `tree` at `wanted` (exact path first, then a path-suffix match); text files only. */
+function findText(tree: TreeEntry[], wanted: string): TreeEntry | undefined {
+  const texts = tree.filter((e) => e.kind === "text");
+  return texts.find((e) => e.path === wanted) ?? texts.find((e) => sameFile(e.path, wanted));
+}
+
+/**
+ * Several flagged peers' copies of one file next to this student's, for the compare view. Same rules as
+ * `peerSharedFile`, for each peer: the viewer may open `studentId`, the student's current analysis lists the peer at
+ * or above the flag threshold, and the file is one of that match's shared files or matched regions. Nothing else of a
+ * peer's submission is reachable and `file` is never used as a path — it only selects among the archive's own entries.
+ */
+export async function peerCopies(
+  db: Reader,
+  dataDir: string,
+  actor: Actor,
+  taskId: number,
+  studentId: number,
+  peerIds: number[],
+  file: string,
+): Promise<PeerCopies> {
+  assertRotationConfirmedToView(db, assertStudentAccess(db, actor, taskId, studentId), taskId, studentId);
+  const ids = [...new Set(peerIds)];
+  if (ids.length === 0) throw new DomainError("no_peers", "Choose at least one student to compare");
+  if (ids.length > MAX_COMPARE_PEERS) throw new DomainError("too_many_peers", `Compare at most ${MAX_COMPARE_PEERS} students at a time`);
+  const current = currentAnalysis(db, taskId, studentId);
+  if (current.state !== "done") throw new DomainError("not_analysed", "Open the student first");
+  const wanted = cleanEntryPath(file);
+  const refused = new AccessDeniedError("That file is not part of a flagged similarity");
+  if (wanted === null) throw refused;
+  const thresholds = taskSettingsOf(db, taskId).similarity;
+  const hits = similarityHits(current.report).filter((h) => h.score >= thresholds.flag);
+  const chosen = ids.map((id) => {
+    const hit = hits.find((h) => h.studentId === id);
+    if (!hit) throw new AccessDeniedError("That student is not among this student's similar submissions");
+    if (!hit.sharedFiles.includes(baseName(wanted)) && !hit.regions.some((r) => sameFile(r.file, wanted))) throw refused;
+    return hit;
+  });
+
+  const myFiles = await cachedSubmission(db, dataDir, taskId, studentId);
+  if (!myFiles) throw new DomainError("submission_not_cached", "This submission is not cached yet — open the student first");
+  const myTree = await listSubmission(myFiles);
+  const mineEntry = findText(myTree, wanted);
+  if (!mineEntry) throw new DomainError("entry_not_found", "The file was not found in this submission");
+  const mine = { path: mineEntry.path, text: new TextDecoder().decode((await readSubmissionEntry(myFiles, mineEntry.path)).bytes) };
+
+  const peers: PeerCopy[] = [];
+  for (const hit of chosen) {
+    const pairRegions = hit.regions.filter((r) => sameFile(r.file, mine.path));
+    const tokensBy = new Map<string, number>();
+    for (const r of pairRegions) tokensBy.set(r.peerFile, (tokensBy.get(r.peerFile) ?? 0) + r.tokens);
+    const peerFile = [...tokensBy.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0]?.[0] ?? baseName(wanted);
+    const peerFiles = await cachedSubmission(db, dataDir, taskId, hit.studentId);
+    if (!peerFiles) throw new DomainError("peer_not_cached", "The other submission is no longer cached");
+    const entry = findText(await listSubmission(peerFiles), peerFile);
+    if (!entry) throw new DomainError("entry_not_found", "The shared file was not found in the other submission");
+    const { bytes } = await readSubmissionEntry(peerFiles, entry.path);
+    const person = db.select({ name: students.fullName, code: students.code }).from(students).where(eq(students.id, hit.studentId)).get();
+    peers.push({
+      studentId: hit.studentId,
+      name: person?.name ?? `Student #${hit.studentId}`,
+      code: person?.code ?? null,
+      score: hit.score,
+      level: similarityLevel(hit.score, thresholds) as Exclude<SimilarityLevel, "none">,
+      entryPath: entry.path,
+      text: new TextDecoder().decode(bytes),
+      regions: pairRegions.filter((r) => r.peerFile === peerFile).map((r) => ({ lines: r.lines, peerLines: r.peerLines, tokens: r.tokens })),
+    });
+  }
+  const files = myTree
+    .filter((e) => e.kind === "text" && chosen.some((h) => h.sharedFiles.includes(baseName(e.path)) || h.regions.some((r) => sameFile(r.file, e.path))))
+    .map((e) => e.path)
+    .sort();
+  return { mine, peers, files };
 }

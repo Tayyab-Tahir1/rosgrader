@@ -4,7 +4,7 @@ import { AccessDeniedError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { updateTaskSettings } from "./settings";
-import { similarityPairs } from "./similarity";
+import { copyGroups, similarityPairs } from "./similarity";
 
 describe("similarity pairs", () => {
   let db: Db;
@@ -40,5 +40,67 @@ describe("similarity pairs", () => {
     updateTaskSettings(db, { id: admin.id, role: "admin" }, t.id, { similarity: { flag: 0.6, strong: 0.9 } });
     expect(similarityPairs(db, { id: admin.id, role: "admin" }, t.id).pairs.map((p) => p.level)).toEqual(["flag"]);
     expect(() => similarityPairs(db, { id: g.id, role: "grader" }, t.id)).toThrow(AccessDeniedError);
+  });
+});
+
+describe("copy groups", () => {
+  const hit = (studentId: number, score: number, sharedFiles: string[] = ["a.py"]) => ({ studentId, score, sharedFiles });
+
+  it("joins a matching pair into one group", () => {
+    const groups = copyGroups([{ studentId: 2, hits: [hit(1, 0.8)] }], 0.5);
+    expect(groups).toEqual([{ id: 1, members: [1, 2], maxScore: 0.8, sharedFiles: ["a.py"] }]);
+  });
+
+  it("chains students linked through a third into one group of three", () => {
+    const groups = copyGroups(
+      [
+        { studentId: 1, hits: [hit(2, 0.7, ["a.py"])] },
+        { studentId: 2, hits: [hit(1, 0.7, ["a.py"]), hit(3, 0.9, ["b.py"])] },
+        { studentId: 3, hits: [hit(2, 0.88, ["b.py"])] },
+      ],
+      0.5,
+    );
+    expect(groups).toEqual([{ id: 1, members: [1, 2, 3], maxScore: 0.9, sharedFiles: ["a.py", "b.py"] }]);
+  });
+
+  it("keeps unrelated pairs as separate groups, strongest first", () => {
+    const groups = copyGroups(
+      [
+        { studentId: 5, hits: [hit(6, 0.6)] },
+        { studentId: 1, hits: [hit(2, 0.95)] },
+      ],
+      0.5,
+    );
+    expect(groups.map((g) => [g.members, g.maxScore])).toEqual([
+      [[1, 2], 0.95],
+      [[5, 6], 0.6],
+    ]);
+  });
+
+  it("ignores pairs below the flag threshold and students matching only themselves", () => {
+    expect(copyGroups([{ studentId: 1, hits: [hit(2, 0.49), hit(1, 0.99)] }], 0.5)).toEqual([]);
+  });
+
+  it("counts a pair when only one side reaches the threshold", () => {
+    const groups = copyGroups([{ studentId: 1, hits: [hit(2, 0.4)] }, { studentId: 2, hits: [hit(1, 0.55)] }], 0.5);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].maxScore).toBe(0.55);
+  });
+
+  it("is part of the admin similarity result", () => {
+    testEnv();
+    const db = memoryDb();
+    const admin = makeUser(db, "admin", "Admin", "a@example.test");
+    const course = makeCourse(db, 1);
+    const t = makeTask(db, course.id, "Task 2", 2, null);
+    const [s1, s2, s3] = makeStudents(db, course.id, 3, 0);
+    const subs = [s1, s2, s3].map((s) => makeSubmission(db, t.id, s.id));
+    makeAnalysis(db, subs[0], { pass: 1, fail: 0, needsHuman: 0 }, [{ studentId: s2.id, score: 0.8 }, { studentId: s3.id, score: 0.75 }]);
+    makeAnalysis(db, subs[1], { pass: 1, fail: 0, needsHuman: 0 }, [{ studentId: s1.id, score: 0.8 }, { studentId: s3.id, score: 0.7 }]);
+    makeAnalysis(db, subs[2], { pass: 1, fail: 0, needsHuman: 0 }, [{ studentId: s1.id, score: 0.75 }, { studentId: s2.id, score: 0.7 }]);
+    const { groups } = similarityPairs(db, { id: admin.id, role: "admin" }, t.id);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].members.map((m) => m.name)).toEqual(["Student 01", "Student 02", "Student 03"]);
+    expect(groups[0]).toMatchObject({ maxScore: 0.8, level: "strong" });
   });
 });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MatchedRegion } from "./regions";
 
 /**
  * The checker's report contract (`services/checker/report.schema.json`, schema_version "1"). Parsed leniently:
@@ -31,7 +32,24 @@ const rubricRow = z
   })
   .loose();
 
-const similarity = z.object({ peer_id: z.string(), score: z.number(), shared_files: z.array(z.string()).default([]) }).loose();
+const range = z.tuple([z.number().int().min(1), z.number().int().min(1)]);
+const region = z
+  .object({ file: z.string(), lines: range, peer_file: z.string(), peer_lines: range, tokens: z.number().default(0) })
+  .loose()
+  .refine((r) => r.lines[0] <= r.lines[1] && r.peer_lines[0] <= r.peer_lines[1]);
+
+/** Matched line ranges arrived with checker 0.2.0: older reports have none, a malformed range is skipped. */
+const regions = z
+  .array(z.unknown())
+  .default([])
+  .transform((items): MatchedRegion[] =>
+    items.flatMap((item) => {
+      const r = region.safeParse(item);
+      return r.success ? [{ file: r.data.file, lines: r.data.lines, peerFile: r.data.peer_file, peerLines: r.data.peer_lines, tokens: r.data.tokens }] : [];
+    }),
+  );
+
+const similarity = z.object({ peer_id: z.string(), score: z.number(), shared_files: z.array(z.string()).default([]), regions }).loose();
 
 export const reportSchema = z
   .object({
@@ -109,6 +127,7 @@ export interface SimilarityHit {
   studentId: number;
   score: number;
   sharedFiles: string[];
+  regions: MatchedRegion[];
 }
 
 /** Similarity entries that point at a known student, strongest first. */
@@ -116,7 +135,7 @@ export function similarityHits(report: CheckerReport): SimilarityHit[] {
   const hits: SimilarityHit[] = [];
   for (const s of report.similarity) {
     const studentId = peerStudentId(s.peer_id);
-    if (studentId !== null) hits.push({ studentId, score: s.score, sharedFiles: s.shared_files });
+    if (studentId !== null) hits.push({ studentId, score: s.score, sharedFiles: s.shared_files, regions: s.regions });
   }
   return hits.sort((a, b) => b.score - a.score || a.studentId - b.studentId);
 }
