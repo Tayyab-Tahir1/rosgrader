@@ -22,7 +22,8 @@ into newpc's settings file, never into chat or the repository.
    grant" unticked. Save.
 3. **API permissions:** keep only *Microsoft Graph → User.Read (delegated)*; that is the default. Add nothing else.
 4. **Token configuration → + Add optional claim → ID token:** tick `email`, `upn` and `preferred_username`. Accept the
-   prompt.
+   prompt. Optionally also tick `acct` (0 = member of the tenant, 1 = guest): ROSGrader refuses any `acct` other than
+   0, a stricter guest check than the `idp` claim and `#EXT#` UPN it already uses.
 5. **Certificates & secrets → + New client secret:** description `rosgrader-newpc`, expiry **24 months**. **Copy the
    Value right away** (it is shown only once). Put it on newpc:
    ```
@@ -66,19 +67,24 @@ into newpc's settings file, never into chat or the repository.
   handing off). Without the three `MS_*` values both stay on, as before.
 - **Moodle access is separate** from sign-in: admins connect it in Admin → Moodle connection
   (`docs/runbooks/moodle-connection.md`). Graders never need it.
-- The gate is unchanged: invite-only, bootstrap admin, deactivation and admin governance. The first Microsoft sign-in
-  binds the account's Entra object id to the ROSGrader user (audited, `auth.ms_bound`); a different Microsoft account
-  for the same email is refused afterwards. ROSGrader keeps no Microsoft access or refresh token, only the identity.
+- The gate is unchanged: invite-only, bootstrap admin, deactivation and admin governance. An existing ROSGrader user is
+  found by the account's **UPN** (`preferred_username`) equal to their stored email or username, never by the `email`
+  claim; the `email` claim only counts for an invite bound to that address and for the bootstrap admin, where an admin
+  chose the address. The first Microsoft sign-in binds the account's Entra object id to the ROSGrader user (audited,
+  `auth.ms_bound`); a different Microsoft account for the same email is refused afterwards.
+- Someone who joined through Microsoft and later signs in with the password form (or connects Moodle) must use the
+  Moodle account whose **username** is their UPN (or its part before `@`); a Moodle account that only shares their
+  profile email is refused with *"This Moodle account doesn't match your TalTech sign-in. Use Sign in with Microsoft."* ROSGrader keeps no Microsoft access or refresh token, only the identity.
 
 ## When sign-in with Microsoft fails
 | Message on the sign-in page | Meaning / what to do |
 | --- | --- |
 | "TalTech needs to approve ROSGrader — admins: see the runbook" | `AADSTS65001` / `AADSTS90094`: users may not consent. Section 3, step 2 (admin consent). |
-| "That Microsoft account isn't a TalTech account" | Wrong tenant (`tid`/issuer), or a personal or guest account (`AADSTS50020`). Guests invited into the TalTech tenant (an `idp` claim or a `#EXT#` UPN) are refused too: their email is chosen outside TalTech. |
+| "That Microsoft account isn't a TalTech account" | Wrong tenant (`tid`/issuer), or a personal or guest account (`AADSTS50020`). Guests invited into the TalTech tenant (an `acct` claim other than 0, an `idp` claim or a `#EXT#` UPN) are refused too: their email is chosen outside TalTech. |
 | "That sign-in took too long or was started in another tab" | The 10-minute flow cookie expired or did not match; start again. |
 | "Microsoft's answer couldn't be verified" | ID token signature, audience, nonce or expiry failed. Check the server clock and `MS_CLIENT_ID`. |
 | "Microsoft didn't complete the sign-in" | Token exchange refused: usually an expired or wrong `MS_CLIENT_SECRET` (see below). |
-| "You're signed in, but not invited" | Not an active user, invite or the bootstrap admin. Send an invite (bound to their UPN or email). |
+| "You're signed in, but not invited" | Not an active user, invite or the bootstrap admin. Send an invite (bound to their UPN or email). An existing user whose stored email is not their UPN needs the UPN as their email or username. |
 
 Turning password sign-in off (Admin → Settings → Sign-in options) hides the Uni-ID password form and refuses relay
 attempts. The manual token sign-in stays as the escape hatch; switch it off separately if it is on.

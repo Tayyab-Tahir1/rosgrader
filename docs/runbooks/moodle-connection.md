@@ -43,3 +43,12 @@ Moodle tokens can be revoked or expire. When Moodle answers "invalid token", tha
 ## Moving from before S14
 Migration 0017 moved each active admin's stored Moodle token into `moodle_connections` and removed all tokens from
 `users` (graders' were dropped: they are not needed any more). Admins whose Moodle id was unknown connect again here.
+
+**Migration 0017 is one-way.** Before updating to the S14 release, take a backup on newpc (`rosgrader backup`; the
+update also takes its own `pre-update-*` backup). The migrated database cannot run on v0.9.3: a rollback restores the
+pre-update backup, every Moodle connection made since is lost, and the old tokens come back only as they were before
+the update (often expired). Plan on admins reconnecting Moodle after a rollback (on v0.9.3: sign in with Uni-ID
+again).
+
+Removing, demoting or deactivating an admin deletes their Moodle connection in the same step (audited as
+`moodle.disconnect` with the reason); promoting them again does not bring the old token back.
