@@ -2,7 +2,7 @@
 // really stopped those servers. Fails with a clear message instead of a confusing "port already used".
 import net from "node:net";
 
-const PORTS = [3200, 3291, 3292, 3293, 3294, 3295, 3296];
+const PORTS = [Number(process.env.E2E_PORT ?? 3200), 3291, 3292, 3293, 3294, 3295, 3296];
 const DEADLINE_MS = 60_000;
 
 /** Something still answers on the port (IPv4 or IPv6 loopback): not free yet. */
