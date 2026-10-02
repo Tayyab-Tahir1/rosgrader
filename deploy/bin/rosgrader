@@ -1,0 +1,498 @@
+#!/usr/bin/env bash
+# rosgrader — versioned updates, rollback, status and backups for the ROSGrader deployment on newpc.
+#
+# Layout (ROSGRADER_ROOT, default ~/Projects/rosgrader):
+#   releases/<vX.Y.Z>/  full checkouts, each with its own node_modules, .next and checker venv
+#   current, previous   symlinks to the active and the previous release
+#   shared/data/        DATA_DIR (SQLite, submissions, media) — lives across releases
+#   shared/backups/     daily and pre-update database backups
+#   shared/update.log   every run is logged here; shared/update.lock exists while an update is in flight
+# Secrets live in ~/.config/rosgrader/env, which this tool never reads, prints or logs.
+set -euo pipefail
+
+ROOT=${ROSGRADER_ROOT:-$HOME/Projects/rosgrader}
+RELEASES=$ROOT/releases
+CURRENT=$ROOT/current
+PREVIOUS=$ROOT/previous
+SHARED=$ROOT/shared
+DATA=$SHARED/data
+DB=$DATA/rosgrader.sqlite
+BACKUPS=$SHARED/backups
+LOG=$SHARED/update.log
+LOCK=$SHARED/update.lock
+MIRROR=$ROOT/repo.git
+REPO=${RG_REPO:-git@github-rosgrader:Tayyab-Tahir1/rosgrader.git}
+SYSTEMCTL=${RG_SYSTEMCTL:-systemctl}
+JOURNALCTL=${RG_JOURNALCTL:-journalctl}
+UNIT_DIR=${RG_UNIT_DIR:-$HOME/.config/systemd/user}
+BIN_DIR=${RG_BIN_DIR:-$HOME/.local/bin}
+WEB_HEALTH=${RG_WEB_HEALTH:-http://127.0.0.1:7810/healthz}
+RELAY_HEALTH=${RG_RELAY_HEALTH:-http://127.0.0.1:7790/healthz}
+CHECKER_HEALTH=${RG_CHECKER_HEALTH:-http://127.0.0.1:7791/health}
+KEEP_RELEASES=3
+KEEP_DAILY=14
+TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+
+LOCK_HELD=0
+KEEP_LOCK=0
+PARTIAL_DIR=""
+TARGET=""
+PREV=""
+OLD_PREVIOUS=""
+BACKUP_FILE=""
+MIGRATED=0
+
+stamp() { date '+%Y-%m-%dT%H:%M:%S%z'; }
+file_stamp() { date '+%Y%m%d-%H%M%S'; }
+
+log() {
+  mkdir -p "$SHARED"
+  printf '%s %s\n' "$(stamp)" "$*" >>"$LOG"
+}
+info() { printf '%s\n' "$*"; log "$*"; }
+warn() { printf 'rosgrader: %s\n' "$*" >&2; log "WARN $*"; }
+die() { warn "$*"; exit 1; }
+
+usage() {
+  cat <<USAGE
+Usage: rosgrader <command>
+
+  --version              active release, git sha and data dir
+  --check                fetch tags; list newer releases with their changelog
+  --update [vX.Y.Z]      build, back up, migrate and switch to a release (default: latest tag);
+                         rolls back automatically if the health check fails
+  --rollback [-y]        switch back to the previous release (restores the pre-update backup when the
+                         schema changed, after asking)
+  status                 units, health, version and disk use; non-zero if anything is down
+  logs [web|relay|checker] [journalctl flags]
+                         journal of the rosgrader units (default: all three, last 100 lines)
+  backup                 immediate database backup (keeps the newest $KEEP_DAILY daily ones)
+  unlock                 clear a stale update lock after an interrupted update
+  --help                 this text
+USAGE
+}
+
+cleanup() {
+  local code=$?
+  if [ -n "$PARTIAL_DIR" ] && [ -d "$PARTIAL_DIR" ]; then rm -rf -- "$PARTIAL_DIR"; fi
+  if [ "$LOCK_HELD" = 1 ] && [ "$KEEP_LOCK" = 0 ]; then rm -rf -- "$LOCK"; fi
+  return "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ---- versions ---------------------------------------------------------------------------------------------------
+
+valid_tag() { [[ $1 =~ $TAG_RE ]]; }
+
+ver_gt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+
+current_version() {
+  if [ -L "$CURRENT" ]; then basename "$(readlink "$CURRENT")"; fi
+}
+
+release_level() { grep -c '"tag"' "$1/apps/web/drizzle/meta/_journal.json" 2>/dev/null || true; }
+
+git_sha() { git -C "$1" rev-parse --short HEAD 2>/dev/null || echo unknown; }
+
+# ---- mirror of the origin repo ----------------------------------------------------------------------------------
+
+fetch_mirror() {
+  mkdir -p "$ROOT"
+  if [ ! -d "$MIRROR" ]; then
+    info "cloning $REPO"
+    git clone --quiet --bare "$REPO" "$MIRROR" || die "cannot clone $REPO (is the deploy key installed?)"
+  fi
+  git --git-dir="$MIRROR" remote set-url origin "$REPO"
+  git --git-dir="$MIRROR" fetch --quiet --prune --force origin '+refs/tags/*:refs/tags/*' \
+    || die "cannot fetch tags from $REPO"
+}
+
+# Release tags, highest version first.
+list_tags() {
+  git --git-dir="$MIRROR" tag --list 'v*' | grep -E "$TAG_RE" | sort -rV || true
+}
+
+# ---- lock -------------------------------------------------------------------------------------------------------
+
+lock_field() { sed -n "s/^$1=//p" "$LOCK/state" 2>/dev/null | head -n 1 || true; }
+
+set_phase() {
+  printf 'pid=%s\ntarget=%s\nprevious=%s\nphase=%s\n' "$$" "$TARGET" "$PREV" "$1" >"$LOCK/state"
+  log "phase: $1"
+}
+
+acquire_lock() {
+  mkdir -p "$SHARED"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    local pid
+    pid=$(lock_field pid)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then die "another rosgrader update is running (pid $pid)"; fi
+    die "a previous update did not finish (target $(lock_field target), phase $(lock_field phase)). It is half-done: check $LOG, make sure the site and the database are in the state you want, then run: rosgrader unlock"
+  fi
+  LOCK_HELD=1
+  set_phase started
+}
+
+cmd_unlock() {
+  [ -d "$LOCK" ] || { info "no lock present"; return 0; }
+  local pid
+  pid=$(lock_field pid)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then die "the update (pid $pid) is still running; not unlocking"; fi
+  info "clearing stale lock (target $(lock_field target), phase $(lock_field phase))"
+  rm -rf -- "$LOCK"
+}
+
+# ---- tools: database, units, health -----------------------------------------------------------------------------
+
+# dbtool <release> level|backup|migrate ... — runs the release's own better-sqlite3 helper.
+dbtool() {
+  local rel=$1
+  shift
+  if [ -n "${RG_DBTOOL:-}" ]; then "$RG_DBTOOL" "$rel" "$@"; else node "$rel/deploy/dbtool.cjs" "$rel" "$@"; fi
+}
+
+sctl() { "$SYSTEMCTL" --user "$@"; }
+
+restore_db() {
+  rm -f -- "$DB-wal" "$DB-shm"
+  cp -- "$1" "$DB.restore.tmp" && mv -f -- "$DB.restore.tmp" "$DB"
+}
+
+check_health() {
+  local verbose=${1:-quiet} ok=0 name url
+  for pair in "web=$WEB_HEALTH" "relay=$RELAY_HEALTH" "checker=$CHECKER_HEALTH"; do
+    name=${pair%%=*}
+    url=${pair#*=}
+    if curl -fsS --max-time 3 -o /dev/null "$url" 2>/dev/null; then
+      [ "$verbose" = verbose ] && printf '  health %-8s ok\n' "$name"
+    else
+      [ "$verbose" = verbose ] && printf '  health %-8s DOWN (%s)\n' "$name" "$url"
+      ok=1
+    fi
+  done
+  return "$ok"
+}
+
+wait_healthy() {
+  local deadline=$((SECONDS + ${RG_HEALTH_TIMEOUT:-90}))
+  while :; do
+    if check_health quiet; then return 0; fi
+    [ "$SECONDS" -ge "$deadline" ] && break
+    sleep "${RG_HEALTH_INTERVAL:-2}"
+  done
+  check_health verbose || true
+  return 1
+}
+
+# Atomically point `current` (or `previous`) at releases/<version>.
+point_link() {
+  local link=$1 version=$2
+  ln -sfn "releases/$version" "$link.new"
+  mv -fT "$link.new" "$link" 2>/dev/null || { rm -f -- "$link"; mv -f -- "$link.new" "$link"; }
+}
+
+# Copy the release's unit files to the user unit dir; daemon-reload when anything changed.
+sync_units() {
+  local rel=$1 changed=0 f
+  [ -d "$rel/deploy/systemd" ] || return 0
+  mkdir -p "$UNIT_DIR"
+  for f in "$rel"/deploy/systemd/*; do
+    [ -f "$f" ] || continue
+    if ! cmp -s "$f" "$UNIT_DIR/$(basename "$f")"; then
+      install -m 644 "$f" "$UNIT_DIR/$(basename "$f")"
+      changed=1
+    fi
+  done
+  if [ "$changed" = 1 ]; then sctl daemon-reload; log "unit files updated from $(basename "$rel")"; fi
+}
+
+# Replace the installed CLI with the release's copy (rename, so a running copy is untouched).
+sync_cli() {
+  local src=$1/deploy/bin/rosgrader
+  [ -f "$src" ] || return 0
+  mkdir -p "$BIN_DIR"
+  install -m 755 "$src" "$BIN_DIR/rosgrader.new" && mv -f -- "$BIN_DIR/rosgrader.new" "$BIN_DIR/rosgrader"
+}
+
+# ---- build ------------------------------------------------------------------------------------------------------
+
+build_release() {
+  local rel=$1
+  if [ -n "${RG_BUILD:-}" ]; then "$RG_BUILD" "$rel"; return; fi
+  (cd "$rel/apps/web" && npm ci --no-audit --no-fund && NEXT_TELEMETRY_DISABLED=1 npm run build) &&
+    (cd "$rel/services/relay" && npm ci --omit=dev --no-audit --no-fund) &&
+    python3 -m venv "$rel/services/checker/.venv" &&
+    "$rel/services/checker/.venv/bin/python" -m pip install --quiet --disable-pip-version-check \
+      -r "$rel/services/checker/requirements.txt"
+}
+
+# ---- update -----------------------------------------------------------------------------------------------------
+
+# Keep the newest KEEP_RELEASES releases, always including current and previous.
+prune_releases() {
+  local cur prev v slots=$KEEP_RELEASES others=()
+  cur=$(current_version)
+  prev=""
+  [ -L "$PREVIOUS" ] && prev=$(basename "$(readlink "$PREVIOUS")")
+  for v in $(ls -1 "$RELEASES" 2>/dev/null | grep -E "$TAG_RE" | sort -rV); do
+    if [ "$v" = "$cur" ] || [ "$v" = "$prev" ]; then slots=$((slots - 1)); else others+=("$v"); fi
+  done
+  for v in ${others[@]+"${others[@]}"}; do
+    if [ "$slots" -gt 0 ]; then slots=$((slots - 1)); continue; fi
+    info "pruning old release $v"
+    rm -rf -- "${RELEASES:?}/$v"
+  done
+}
+
+prune_daily() {
+  local f n=0
+  for f in $(ls -1 "$BACKUPS" 2>/dev/null | grep -E '^daily-.*\.sqlite$' | sort -r); do
+    n=$((n + 1))
+    if [ "$n" -gt "$KEEP_DAILY" ]; then rm -f -- "${BACKUPS:?}/$f"; fi
+  done
+}
+
+# Back to the previous release after a failed update. Always returns non-zero (the update failed).
+recover() {
+  warn "$1"
+  sctl stop rosgrader.target || true
+  if [ -z "$PREV" ]; then
+    warn "first deployment: nothing to roll back to. The units are stopped; fix the problem and run 'rosgrader --update $TARGET' again."
+    set_phase "failed-first-deploy"
+    KEEP_LOCK=0
+    return 1
+  fi
+  point_link "$CURRENT" "$PREV"
+  if [ -n "$OLD_PREVIOUS" ]; then point_link "$PREVIOUS" "$OLD_PREVIOUS"; else rm -f -- "$PREVIOUS"; fi
+  if [ "$MIGRATED" = 1 ] && [ -n "$BACKUP_FILE" ]; then
+    restore_db "$BACKUP_FILE"
+    info "database restored from $(basename "$BACKUP_FILE") (grades saved during the failed attempt are not in it)"
+  else
+    info "no migrations ran: database left as is"
+  fi
+  sync_units "$RELEASES/$PREV"
+  sctl restart rosgrader.target
+  if wait_healthy; then
+    info "rolled back to $PREV and it is healthy; the update to $TARGET failed. See: rosgrader logs"
+    rm -rf -- "${RELEASES:?}/$TARGET"
+    KEEP_LOCK=0
+  else
+    warn "rolled back to $PREV but its health check ALSO fails. The update lock stays. Inspect: rosgrader status, rosgrader logs"
+    KEEP_LOCK=1
+  fi
+  return 1
+}
+
+cmd_update() {
+  local target=${1:-} rel before after
+  acquire_lock
+  fetch_mirror
+  [ -n "$target" ] || target=$(list_tags | head -n 1)
+  [ -n "$target" ] || die "the repository has no vX.Y.Z release tags"
+  valid_tag "$target" || die "'$target' is not a release tag (expected vMAJOR.MINOR.PATCH)"
+  git --git-dir="$MIRROR" rev-parse -q --verify "refs/tags/$target" >/dev/null || die "no such release tag: $target"
+  TARGET=$target
+  PREV=$(current_version)
+  [ "$target" != "$PREV" ] || die "$target is already running"
+  [ -L "$PREVIOUS" ] && OLD_PREVIOUS=$(basename "$(readlink "$PREVIOUS")")
+  rel=$RELEASES/$target
+  info "updating ${PREV:-(nothing deployed)} -> $target"
+
+  set_phase fetching
+  mkdir -p "$RELEASES" "$DATA" "$BACKUPS"
+  if [ ! -e "$rel/.rg-complete" ]; then
+    rm -rf -- "$rel"
+    PARTIAL_DIR=$rel
+    git clone --quiet --branch "$target" "$MIRROR" "$rel" || die "cannot check out $target"
+    git -C "$rel" remote set-url origin "$REPO"
+    set_phase building
+    info "building $target while ${PREV:-nothing} keeps serving (output: $LOG)"
+    if ! build_release "$rel" >>"$LOG" 2>&1; then
+      tail -n 25 "$LOG" >&2
+      die "build of $target failed; nothing was changed"
+    fi
+    touch "$rel/.rg-complete"
+    PARTIAL_DIR=""
+  fi
+
+  set_phase backing-up
+  BACKUP_FILE=""
+  if [ -f "$DB" ]; then
+    BACKUP_FILE=$BACKUPS/pre-update-${PREV:-none}-to-$target-$(file_stamp).sqlite
+    dbtool "$rel" backup "$DB" "$BACKUP_FILE" || die "database backup failed; nothing was changed"
+    info "database backed up to $(basename "$BACKUP_FILE")"
+  fi
+
+  # Point of no return: from here a failure triggers the automatic rollback.
+  KEEP_LOCK=1
+  set_phase stopping
+  sctl stop rosgrader-web || true
+  before=$(dbtool "$rel" level "$DB" || echo 0)
+  set_phase migrating
+  MIGRATED=1
+  if ! dbtool "$rel" migrate "$DB" >>"$LOG" 2>&1; then
+    recover "migrations failed"
+    return 1
+  fi
+  after=$(dbtool "$rel" level "$DB" || echo 0)
+  if [ "$after" = "$before" ]; then MIGRATED=0; fi
+  info "migrations: database level $before -> $after"
+
+  set_phase switching
+  point_link "$CURRENT" "$target"
+  if [ -n "$PREV" ]; then point_link "$PREVIOUS" "$PREV"; fi
+  sync_units "$rel"
+  sctl restart rosgrader.target
+  set_phase health-check
+  if ! wait_healthy; then
+    recover "health check of $target failed"
+    return 1
+  fi
+
+  sync_cli "$rel"
+  prune_releases
+  KEEP_LOCK=0
+  info "updated to $target (sha $(git_sha "$rel"))"
+}
+
+# ---- rollback ---------------------------------------------------------------------------------------------------
+
+cmd_rollback() {
+  local assume_yes=0 prev cur prev_level db_level backup="" answer
+  [ "${1:-}" = "-y" ] && assume_yes=1
+  [ -L "$PREVIOUS" ] || die "there is no previous release to roll back to"
+  prev=$(basename "$(readlink "$PREVIOUS")")
+  cur=$(current_version)
+  [ -d "$RELEASES/$prev" ] || die "the previous release $prev is no longer on disk"
+  acquire_lock
+  TARGET=$prev
+  PREV=$cur
+  prev_level=$(release_level "$RELEASES/$prev")
+  db_level=$(dbtool "$RELEASES/$cur" level "$DB" || echo 0)
+
+  if [ "$db_level" -gt "$prev_level" ]; then
+    backup=$(ls -1 "$BACKUPS" | grep -E "^pre-update-$prev-to-$cur-.*\.sqlite$" | sort -r | head -n 1 || true)
+    [ -n "$backup" ] || die "$prev has an older database schema (level $prev_level, database is at $db_level) and no pre-update backup exists, so it cannot be rolled back safely"
+    printf '%s\n' "$prev expects an older database schema (level $prev_level; the database is at $db_level)." \
+      "Rolling back restores the pre-update backup $backup." \
+      "All grades saved since then are lost. The current database is kept first as pre-rollback-*." >&2
+    if [ "$assume_yes" = 0 ]; then
+      printf 'Continue? [y/N] ' >&2
+      read -r answer || answer=""
+      case $answer in y | Y) ;; *) die "aborted; nothing was changed" ;; esac
+    fi
+  fi
+
+  KEEP_LOCK=1
+  if [ -f "$DB" ]; then
+    dbtool "$RELEASES/$cur" backup "$DB" "$BACKUPS/pre-rollback-$cur-$(file_stamp).sqlite" || die "could not back up the current database"
+  fi
+  set_phase rolling-back
+  sctl stop rosgrader.target || true
+  if [ -n "$backup" ]; then restore_db "$BACKUPS/$backup"; info "database restored from $backup"; fi
+  point_link "$CURRENT" "$prev"
+  point_link "$PREVIOUS" "$cur"
+  sync_units "$RELEASES/$prev"
+  sctl restart rosgrader.target
+  if wait_healthy; then
+    KEEP_LOCK=0
+    info "rolled back to $prev"
+  else
+    warn "rolled back to $prev but the health check fails. The lock stays; inspect: rosgrader status, rosgrader logs"
+    return 1
+  fi
+}
+
+# ---- read-only commands -----------------------------------------------------------------------------------------
+
+cmd_version() {
+  local cur
+  cur=$(current_version)
+  if [ -z "$cur" ]; then
+    echo "ROSGrader: not deployed yet (run deploy/install.sh)"
+  else
+    echo "ROSGrader $cur (sha $(git_sha "$CURRENT/"))"
+  fi
+  echo "data dir: $DATA"
+  echo "root: $ROOT"
+}
+
+cmd_check() {
+  local cur tag newer="" latest changelog
+  fetch_mirror
+  cur=$(current_version)
+  for tag in $(list_tags); do
+    if [ -z "$cur" ] || ver_gt "$tag" "$cur"; then newer="$newer $tag"; fi
+  done
+  if [ -z "$newer" ]; then info "up to date (${cur:-nothing deployed})"; return 0; fi
+  latest=$(printf '%s\n' $newer | head -n 1)
+  echo "Installed: ${cur:-none}. Newer releases:$newer"
+  changelog=$(git --git-dir="$MIRROR" show "$latest:CHANGELOG.md" 2>/dev/null || true)
+  for tag in $newer; do
+    printf '\n'
+    printf '%s\n' "$changelog" | awk -v h="## $tag " 'index($0, h) == 1 { on = 1; print; next } /^## / { on = 0 } on'
+  done
+  printf '\nUpdate with: rosgrader --update %s\n' "$latest"
+}
+
+cmd_status() {
+  local cur bad=0 unit state
+  cur=$(current_version)
+  echo "version: ${cur:-not deployed}"
+  for unit in rosgrader-web rosgrader-relay rosgrader-checker rosgrader-backup.timer; do
+    state=$(sctl is-active "$unit" 2>/dev/null || true)
+    printf '  %-26s %s\n' "$unit" "${state:-unknown}"
+    case $unit in *.timer) ;; *) [ "$state" = active ] || bad=1 ;; esac
+  done
+  echo "health:"
+  check_health verbose || bad=1
+  echo "disk:"
+  for d in "$RELEASES" "$DATA" "$BACKUPS"; do
+    if [ -e "$d" ]; then du -sh "$d" | sed 's/^/  /'; fi
+  done
+  return "$bad"
+}
+
+cmd_logs() {
+  local svc=${1:-} units=()
+  case $svc in
+    web | relay | checker) units=(-u "rosgrader-$svc"); shift ;;
+    "" | -*) units=(-u rosgrader-web -u rosgrader-relay -u rosgrader-checker) ;;
+    *) die "unknown service '$svc' (web, relay or checker)" ;;
+  esac
+  if [ $# -eq 0 ]; then set -- -n 100 --no-pager; fi
+  "$JOURNALCTL" --user "${units[@]}" "$@"
+}
+
+cmd_backup() {
+  local cur dest
+  cur=$(current_version)
+  [ -n "$cur" ] || die "nothing is deployed"
+  [ -f "$DB" ] || die "no database yet at $DB"
+  mkdir -p "$BACKUPS"
+  dest=$BACKUPS/daily-$(file_stamp).sqlite
+  dbtool "$RELEASES/$cur" backup "$DB" "$dest" || die "backup failed"
+  prune_daily
+  info "backup written: $(basename "$dest")"
+}
+
+main() {
+  local cmd=${1:-}
+  [ $# -gt 0 ] && shift
+  log "run: ${cmd:-} $*"
+  case $cmd in
+    --version | version) cmd_version ;;
+    --check | check) cmd_check ;;
+    --update | update) cmd_update "$@" ;;
+    --rollback | rollback) cmd_rollback "$@" ;;
+    status) cmd_status ;;
+    logs) cmd_logs "$@" ;;
+    backup) cmd_backup ;;
+    unlock) cmd_unlock ;;
+    --help | -h | help) usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"
