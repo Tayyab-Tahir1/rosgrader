@@ -85,6 +85,21 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const NET_ERROR = /net::ERR_[A-Z0-9_]+/;
+
+/**
+ * The `detail` of a failed first navigation to Moodle: the Chromium error code (e.g. `net::ERR_INTERNET_DISCONNECTED`)
+ * or `timeout`, so an operator can tell a DNS failure from a refused connection. Only the code is kept: the error
+ * message also carries the URL, which must never reach a log.
+ */
+export function navigationFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const code = NET_ERROR.exec(message)?.[0];
+  if (code) return `moodle_unreachable (${code})`;
+  if (error instanceof Error && error.name === "TimeoutError") return "moodle_unreachable (timeout)";
+  return "moodle_unreachable";
+}
+
 /**
  * The login state machine: page detection → action or state → next poll. One instance per attempt.
  * Flow: Moodle /auth/oidc → Microsoft (email, password, MFA, "Stay signed in?") → back on Moodle →
@@ -93,6 +108,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export class LoginDriver {
   private readonly acted = new Map<PageKind, number>();
   private current: { kind: PageKind; since: number } = { kind: "unknown", since: Date.now() };
+  private lastLogged = { kind: "unknown" as PageKind, inputs: "" };
   private lastEmitted = "";
   private preferCode = false;
   private totpPending = false;
@@ -109,9 +125,9 @@ export class LoginDriver {
     page.setDefaultTimeout(timing.navTimeoutMs);
     try {
       await page.goto(`${normalizeWwwroot(this.deps.wwwroot)}${MOODLE.oidcStart}`, { waitUntil: "domcontentloaded" });
-    } catch {
+    } catch (error) {
       this.checkAborted();
-      throw new RelayError("moodle_error", "moodle_unreachable");
+      throw new RelayError("moodle_error", navigationFailure(error));
     }
     for (;;) {
       this.checkAborted();
@@ -131,9 +147,11 @@ export class LoginDriver {
   }
 
   private observe(detection: Detection): void {
-    if (detection.kind !== this.current.kind) {
-      this.current = { kind: detection.kind, since: Date.now() };
-      this.deps.trace("page", { kind: detection.kind, origin: detection.origin });
+    const inputs = detection.inputs?.join(",") ?? "";
+    if (detection.kind !== this.current.kind) this.current = { kind: detection.kind, since: Date.now() };
+    if (detection.kind !== this.lastLogged.kind || inputs !== this.lastLogged.inputs) {
+      this.lastLogged = { kind: detection.kind, inputs };
+      this.deps.trace("page", { kind: detection.kind, origin: detection.origin, ...(detection.inputs ? { inputs: detection.inputs } : {}) });
     }
   }
 
@@ -179,6 +197,15 @@ export class LoginDriver {
       if (await locator.isVisible().catch(() => false)) return locator;
     }
     return null;
+  }
+
+  /** A password box that is on screen, enabled and has a real size (not a placeholder shell). */
+  private async passwordBoxUsable(): Promise<boolean> {
+    const box = await this.first(MS.passwordInput);
+    if (!box) return false;
+    if (!(await box.isEditable().catch(() => false))) return false;
+    const size = await box.boundingBox().catch(() => null);
+    return size !== null && size.width > 0 && size.height > 0;
   }
 
   private async click(selectors: readonly string[]): Promise<boolean> {
@@ -227,6 +254,14 @@ export class LoginDriver {
         if (!this.mayAct(kind)) return this.stuck(kind);
         this.assertIdp(detection);
         await this.type(MS.emailInput, creds.email);
+        // The combined first page also asks for the password: fill it too when the box can really be typed into.
+        if (await this.passwordBoxUsable()) {
+          this.mayAct("password");
+          await this.type(MS.passwordInput, creds.takePassword());
+          await this.click(MS.submit);
+          this.emit({ state: "credentials_sent" });
+          return null;
+        }
         await this.click(MS.submit);
         return null;
       case "password":

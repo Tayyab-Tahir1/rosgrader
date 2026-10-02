@@ -6,7 +6,7 @@ import type { AdmitResult, IdentityProvider, VerifiedIdentity } from "../types";
 import { storeCapabilities } from "./capabilities";
 import { moodleUrl, relaySecret, relayUrl } from "./config";
 import type { LoginErrorCode } from "./messages";
-import { resolveMoodleIdentity, type ResolvedIdentity } from "./moodle-identity";
+import { identityLogins, resolveMoodleIdentity, type ResolvedIdentity } from "./moodle-identity";
 import { type CommandResult, type CreateAttemptResult, RelayClient } from "./relay-client";
 
 /** What the login page needs to render next. */
@@ -118,8 +118,8 @@ export function admitResolved(db: Db, resolved: ResolvedIdentity, inviteToken?: 
 export type RelayAdmitResult = AdmitResult | { ok: false; reason: "typed_email_mismatch" };
 
 /**
- * Relay path: the email typed on /login must be the Moodle profile email of the account that actually signed in.
- * Otherwise someone could sign in with their own Uni-ID and claim an invited or bootstrap address by editing their
+ * Relay path: the login typed on /login must be the Moodle profile email or the Moodle username of the account that
+ * actually signed in (Microsoft's login can differ from the profile email). Otherwise someone could sign in with their own Uni-ID and claim an invited or bootstrap address by editing their
  * Moodle profile email. (The manual path has no typed email: there the Moodle profile email is the identity.)
  */
 export function admitRelayIdentity(
@@ -130,7 +130,7 @@ export function admitRelayIdentity(
   now: Date = new Date(),
 ): RelayAdmitResult {
   const typed = normalizeEmail(typedEmail);
-  if (normalizeEmail(resolved.identity.email) !== typed) {
+  if (!identityLogins(resolved.identity).includes(typed)) {
     audit(db, { actorId: null, action: "auth.refused", target: `email:${typed}`, meta: { reason: "typed_email_mismatch", moodleUserId: resolved.identity.moodleUserId } }, now);
     return { ok: false, reason: "typed_email_mismatch" };
   }

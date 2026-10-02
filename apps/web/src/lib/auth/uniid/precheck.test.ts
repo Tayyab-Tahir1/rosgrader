@@ -47,4 +47,16 @@ describe("mayStartUniId", () => {
     revokeInvite(db, actor, invite.id);
     expect(mayStartUniId(db, "s@example.test", inviteToken(link))).toBe(false);
   });
+
+  it("admits an active user by stored email or by stored Moodle username (the Microsoft login)", () => {
+    insertUser(db, "grader", { email: "profile.mail@example.test", username: "Uni.Id@Example.test" });
+    expect(mayStartUniId(db, "profile.mail@example.test")).toBe(true);
+    expect(mayStartUniId(db, " uni.id@example.test ")).toBe(true);
+    expect(mayStartUniId(db, "other@example.test")).toBe(false);
+  });
+
+  it("does not admit a deactivated user through their username", () => {
+    insertUser(db, "grader", { email: "gone@example.test", username: "gone@login.test", active: false });
+    expect(mayStartUniId(db, "gone@login.test")).toBe(false);
+  });
 });

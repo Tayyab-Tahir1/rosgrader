@@ -39,6 +39,8 @@ export interface PageRule {
 export const MS = {
   emailInput: ["#i0116", 'input[name="loginfmt"]', 'input[type="email"]'], // ✔
   passwordInput: ["#i0118", 'input[name="passwd"]', 'input[type="password"]'], // ✔
+  /** The "who is signing in" banner of the password view; absent on a first page that still asks for the email. */
+  identityBanner: ["#displayName"], // ✔
   /** "Next" on the email view, "Sign in" on the password view, "Yes" on "Stay signed in?". */
   submit: ["#idSIButton9", 'input[type="submit"][data-report-event="Signin_Submit"]', '[data-testid="primaryButton"]'], // ✔
   kmsiNo: ["#idBtn_Back", "#declineButton", '[data-testid="secondaryButton"]'], // ✔ / ? (new UI)
@@ -81,6 +83,8 @@ export const PAGE_RULES: readonly PageRule[] = [
   { kind: "totp", visible: ["#idTxtBx_SAOTCC_OTC"] }, // ✔
   { kind: "proof_choice", visible: ["#idDiv_SAOTCS_Proofs", '[data-value="PhoneAppNotification"]', '[data-value="PhoneAppOTP"]'] }, // ?
   { kind: "account_picker", visible: ["#tilesHolder", "#otherTile"], text: ["pick an account"] }, // ?
+  // A visible password box makes the page "password" unless the email box is also there and still needs filling
+  // (the combined first page): detect.ts reclassifies that case as "email".
   { kind: "password", visible: ["#i0118", 'input[name="passwd"]'] }, // ✔
   { kind: "email", visible: ["#i0116", 'input[name="loginfmt"]'] }, // ✔
   // Any other Entra error page carries an AADSTS code.

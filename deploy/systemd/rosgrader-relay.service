@@ -20,8 +20,8 @@ Restart=on-failure
 RestartSec=5
 UMask=0077
 LimitCORE=0
-# Chrome keeps its throwaway profiles in /tmp.
-PrivateTmp=yes
+# No PrivateTmp (or any Private*/Protect* option): in a user manager they put the service in its own user
+# namespace, where headless Chrome has no network (net::ERR_INTERNET_DISCONNECTED) — verified on newpc.
 MemoryMax=1500M
 TasksMax=512
 

@@ -20,9 +20,9 @@ LimitCORE=0
 MemoryMax=2G
 TasksMax=512
 NoNewPrivileges=yes
+# No PrivateTmp: see rosgrader-relay.service (user-namespace side effects; none of the services may use it).
 LockPersonality=yes
 RestrictRealtime=yes
-PrivateTmp=yes
 
 [Install]
 WantedBy=rosgrader.target

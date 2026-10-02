@@ -231,4 +231,37 @@ describe("binding accounts to the Moodle identity", () => {
     expect(result).toEqual({ ok: false, reason: "identity_mismatch" });
     expect(userByEmail("second@example.test")).toBeUndefined();
   });
+
+  describe("Microsoft login that differs from the Moodle profile email", () => {
+    const LOGIN = "uni.id@example.test";
+    const adminActor = () => {
+      const admin = insertUser(db, "admin");
+      return { id: admin.id, role: admin.role };
+    };
+    const login = (overrides: Parameters<typeof identity>[0] = {}) =>
+      identity({ email: "profile.mail@example.test", username: LOGIN.toUpperCase(), ...overrides });
+
+    it("bootstraps the configured admin when it equals the Moodle username", () => {
+      process.env.ROSGRADER_BOOTSTRAP_ADMIN_EMAIL = LOGIN;
+      expect(admitIdentity(db, login())).toMatchObject({ ok: true, via: "bootstrap" });
+      expect(db.select().from(users).all()[0]).toMatchObject({ role: "admin", email: "profile.mail@example.test" });
+    });
+
+    it("admits an invite bound to the Moodle username", () => {
+      const actor = adminActor();
+      const { link } = createInvite(db, actor, { role: "grader", boundEmail: LOGIN });
+      expect(admitIdentity(db, login(), tokenOf(link))).toMatchObject({ ok: true, via: "invite" });
+    });
+
+    it("still refuses an invite bound to neither the profile email nor the username", () => {
+      const actor = adminActor();
+      const { link } = createInvite(db, actor, { role: "grader", boundEmail: "someone.else@example.test" });
+      expect(admitIdentity(db, login(), tokenOf(link))).toEqual({ ok: false, reason: "email_mismatch" });
+    });
+
+    it("admits an existing user whose stored email is the Moodle username", () => {
+      const existing = insertUser(db, "grader", { email: LOGIN });
+      expect(admitIdentity(db, login())).toMatchObject({ ok: true, via: "existing", userId: existing.id });
+    });
+  });
 });

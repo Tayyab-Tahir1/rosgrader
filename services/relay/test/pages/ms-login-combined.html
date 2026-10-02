@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign in to your account</title></head>
+<body>
+<!-- Sanitised recording of the combined first page seen on the institution's tenant: email AND password boxes
+     visible at once, one "Next" button. Ids, types, placeholder and button only; no tenant branding or data. -->
+<form id="loginForm" method="post" action="/login">
+  <input type="hidden" name="state" value="{{state}}">
+  <div role="heading" aria-level="1">Sign in</div>
+  <div id="usernameError" role="alert" style="display:{{usernameErrorDisplay}}">This username may be incorrect. Make sure you typed it correctly.</div>
+  <input type="email" name="loginfmt" id="i0116" value="{{email}}" placeholder="uni-id + @example.test" aria-label="Email, phone, or Skype">
+  <div id="passwordError" role="alert" style="display:{{passwordErrorDisplay}}">Your account or password is incorrect. If you don't remember your password, reset it now.</div>
+  <input type="password" name="passwd" id="i0118" placeholder="Password" aria-label="Password" {{passwordAttrs}}>
+  <input type="submit" id="idSIButton9" value="Next">
+</form>
+</body></html>

@@ -59,12 +59,22 @@ async function callWs(baseUrl: string, token: string, fn: string, params: Record
   return data;
 }
 
+/**
+ * The logins this Moodle account may have been invited or bootstrapped under, lower-cased: the profile email and
+ * the Moodle username (Microsoft's login, "uni-id@taltech.ee", can differ from the profile email; the username is
+ * not user-editable). Profile email first: it wins when two stored users match different entries.
+ */
+export function identityLogins(identity: Pick<VerifiedIdentity, "email" | "username">): string[] {
+  const logins = [identity.email, identity.username].map((value) => value.trim().toLowerCase()).filter(Boolean);
+  return [...new Set(logins)];
+}
+
 const sameSite = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
 
 /**
  * Who does this Moodle token belong to? `core_webservice_get_site_info` gives the account (id, username, name,
  * available functions); `core_user_get_users_by_field` gives the profile email. The login gate binds the
- * Moodle user id; the email is the Moodle profile email, lower-cased.
+ * Moodle user id; the email is the Moodle profile email, lower-cased (see `identityLogins` for what else may match).
  */
 export async function resolveMoodleIdentity(
   token: string,

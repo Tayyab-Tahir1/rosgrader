@@ -1,5 +1,8 @@
+import { createServer } from "node:net";
+import { chromium } from "playwright-core";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AttemptView } from "../src/attempts";
+import { navigationFailure } from "../src/driver";
 import { harness, type Harness, isState, PASSWORD, settled, start, waitFor } from "./support/harness";
 
 /**
@@ -249,5 +252,91 @@ describe("credentials hygiene", () => {
     const everything = [...h.logs, ...views].join("\n");
     expect(everything).not.toContain(PASSWORD);
     expect(everything).not.toContain("Pa55word");
+  });
+});
+
+describe("navigationFailure: what the log learns about a failed first navigation", () => {
+  it("extracts only the net::ERR code, never the URL (which could carry a token or a query)", () => {
+    const error = new Error("page.goto: net::ERR_INTERNET_DISCONNECTED at https://moodle.example.test/auth/oidc/?token=SECRET&x=1\nCall log:\n  - navigating");
+    expect(navigationFailure(error)).toBe("moodle_unreachable (net::ERR_INTERNET_DISCONNECTED)");
+  });
+
+  it("names a navigation timeout", () => {
+    const error = new Error("page.goto: Timeout 20000ms exceeded.");
+    error.name = "TimeoutError";
+    expect(navigationFailure(error)).toBe("moodle_unreachable (timeout)");
+  });
+
+  it("falls back to the bare tag for anything else, without echoing the message", () => {
+    expect(navigationFailure(new Error("something with a password=hunter2"))).toBe("moodle_unreachable");
+    expect(navigationFailure("not an error")).toBe("moodle_unreachable");
+  });
+
+  it("reports the real Chromium error for a closed port", async () => {
+    const free = await new Promise<number>((resolve) => {
+      const srv = createServer();
+      srv.listen(0, "127.0.0.1", () => {
+        const { port } = srv.address() as { port: number };
+        srv.close(() => resolve(port));
+      });
+    });
+    const browser = await chromium.launch({ channel: process.env.RELAY_BROWSER_CHANNEL || undefined, headless: true });
+    try {
+      const page = await browser.newPage();
+      const failure = await page.goto(`http://127.0.0.1:${free}/auth/oidc/?token=SECRET`).then(
+        () => "navigated",
+        (error: unknown) => navigationFailure(error),
+      );
+      expect(failure).toBe("moodle_unreachable (net::ERR_CONNECTION_REFUSED)");
+      expect(failure).not.toContain("SECRET");
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+describe("combined email + password first page (live fix 2)", () => {
+  it("fills the email and the password on one page, then continues", async () => {
+    h = await harness({ loginPage: "combined" });
+    const id = start(h.manager, "none@example.test");
+    expect(h.fake.tokens.has(tokenOf(await waitFor(h.manager, id, settled)))).toBe(true);
+    expect(h.fake.passwordsAccepted).toBe(1);
+  });
+
+  it("logs the page kind with the ids of the visible inputs, never their values", async () => {
+    h = await harness({ loginPage: "combined" });
+    const id = start(h.manager, "none@example.test");
+    await waitFor(h.manager, id, settled);
+    const first = h.logs.find((l) => l.includes("driver.page") && l.includes('"kind":"email"'));
+    expect(first).toBeDefined();
+    expect(first).toContain('"inputs":["i0116","i0118","idSIButton9"]');
+    expect(h.logs.join("\n")).not.toContain(PASSWORD);
+  });
+
+  it("wrong password on the combined page → bad_credentials", async () => {
+    h = await harness({ loginPage: "combined" });
+    const id = start(h.manager, "none@example.test", "not-the-password");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("bad_credentials");
+  });
+
+  it("unknown account on the combined page → bad_credentials", async () => {
+    h = await harness({ loginPage: "combined" });
+    const id = start(h.manager, "nobody@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("bad_credentials");
+  });
+
+  it("password box visible but disabled: sends the email first, the password on the next page", async () => {
+    h = await harness({ loginPage: "combined-locked" });
+    const id = start(h.manager, "none@example.test");
+    expect(h.fake.tokens.has(tokenOf(await waitFor(h.manager, id, settled)))).toBe(true);
+    expect(h.fake.passwordsAccepted).toBe(1);
+  });
+
+  it("the separate email and password pages still log only the inputs each page shows", async () => {
+    h = await harness();
+    const id = start(h.manager, "none@example.test");
+    await waitFor(h.manager, id, settled);
+    expect(h.logs.some((l) => l.includes('"kind":"email"') && l.includes('"inputs":["i0116","idSIButton9"]'))).toBe(true);
+    expect(h.logs.some((l) => l.includes('"kind":"password"') && l.includes('"inputs":["i0118","idSIButton9"]'))).toBe(true);
   });
 });
