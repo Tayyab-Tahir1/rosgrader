@@ -5,13 +5,16 @@ import path from "node:path";
  * no separators, no leading dots, no control characters, bounded length.
  */
 export function safeSegment(name: string, fallback = "file"): string {
-  const cleaned = name
-    .normalize("NFC")
-    .replace(/[\u0000-\u001f\u007f]/g, "")
-    .replace(/[\\/:*?"<>|]/g, "_")
-    .replace(/^\.+/, "")
-    .trim();
-  const bounded = cleaned.length > 200 ? cleaned.slice(-200) : cleaned;
+  // leading dots go *after* trimming (" .x", NBSP / BOM + ".x") and again after bounding (a tail may start with one):
+  // a cached name never starts with a dot, so the app's own `.rosgrader/` dir cannot be named by a student
+  const lead = (s: string) => s.trim().replace(/^[.\s]+/, "");
+  const cleaned = lead(
+    name
+      .normalize("NFC")
+      .replace(/[\u0000-\u001f\u007f]/g, "")
+      .replace(/[\\/:*?"<>|]/g, "_"),
+  );
+  const bounded = cleaned.length > 200 ? lead(cleaned.slice(-200)) : cleaned;
   return bounded === "" ? fallback : bounded;
 }
 
