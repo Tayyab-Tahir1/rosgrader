@@ -170,7 +170,7 @@ for (const width of [1440, 1024]) {
         test(screen.name, async ({ page }) => {
           await page.goto("/login");
           await page.getByLabel("Or type any email").fill(screen.as);
-          await page.getByRole("button", { name: "Sign in", exact: true }).click();
+          await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
           await expect(page).not.toHaveURL(/\/login/);
           await page.goto(screen.url(screen.course === "review" ? review : demo));
           await page.waitForLoadState("networkidle");

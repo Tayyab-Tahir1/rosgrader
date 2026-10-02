@@ -24,6 +24,7 @@ import {
   revokeInviteAction,
   setActiveAction,
   setGraderCodeAction,
+  setUpnAction,
   setManualLoginAction,
   stepDownAction,
   voteAction,
@@ -36,6 +37,53 @@ interface GovernanceContext {
   activeAdmins: number;
   seniorId: number | null;
   openTargets: Set<number>;
+  /** Each user's stored username and whether a Microsoft account is linked yet (S14). */
+  microsoft: Map<number, { username: string; bound: boolean }>;
+}
+
+/**
+ * Until the first Sign in with Microsoft: the TalTech username (UPN) that sign-in will link by. For graders and for
+ * yourself only: another admin sets their own (otherwise one admin could sign in as another).
+ */
+function UpnForm({ row, g }: { row: UserRow; g: GovernanceContext }) {
+  const ms = g.microsoft.get(Number(row.key));
+  if (!ms) return null;
+  if (row.role === "admin" && row.key !== g.selfId && !ms.bound) return null;
+  if (ms.bound) {
+    return (
+      <span className="self-center px-1 text-xs text-ink-3" data-testid="ms-linked">
+        Microsoft linked
+      </span>
+    );
+  }
+  return (
+    <form action={setUpnAction} className="inline-flex gap-1" data-testid="upn-form">
+      <input type="hidden" name="userId" value={row.key} />
+      <Input
+        name="upn"
+        type="email"
+        defaultValue={ms.username.includes("@") ? ms.username : ""}
+        placeholder="name@taltech.ee"
+        aria-label={`TalTech username (UPN) for ${row.name}`}
+        required
+        maxLength={254}
+        className="h-6 w-44 px-1.5 font-mono text-xs"
+      />
+      <Input
+        name="upnConfirm"
+        type="email"
+        placeholder="again, to confirm"
+        aria-label={`Confirm TalTech username (UPN) for ${row.name}`}
+        required
+        maxLength={254}
+        autoComplete="off"
+        className="h-6 w-44 px-1.5 font-mono text-xs"
+      />
+      <Button size="xs" variant="ghost">
+        Set UPN
+      </Button>
+    </form>
+  );
 }
 
 /** Can `self` take admin rights away from `row` directly (senior of exactly two), or only by proposal? */
@@ -54,6 +102,7 @@ function UserActions({ row, g }: { row: UserRow; g: GovernanceContext }) {
   const juniorNote = "With two admins, only the senior admin can remove or demote the other";
   return (
     <div className="inline-flex flex-wrap justify-end gap-1">
+      <UpnForm row={row} g={g} />
       <form action={setGraderCodeAction} className="inline-flex gap-1">
         <input type="hidden" name="userId" value={row.key} />
         <Input name="graderCode" defaultValue={row.code ?? ""} aria-label={`Grader code for ${row.name}`} required maxLength={32} className="h-6 w-16 px-1.5 font-mono text-xs" />
@@ -137,6 +186,11 @@ const ERRORS: Record<string, string> = {
   already_a_user: "That person already has an account.",
   invite_revoked: "That invite was revoked. Create a new one instead.",
   use_step_down: "Use “Step down” to give up your own admin role.",
+  invalid_upn: "A TalTech username (UPN) looks like name@taltech.ee.",
+  upn_taken: "That TalTech username already belongs to another user (as username or email).",
+  upn_mismatch: "The two TalTech usernames don't match. Type it twice, the same way.",
+  admin_upn_self_only: "An admin sets their own TalTech username.",
+  ms_bound: "That user is already linked to a Microsoft account; their UPN can't be changed here.",
 };
 
 function CapabilityNotes({ users }: { users: UserView[] }) {
@@ -175,6 +229,7 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
     activeAdmins,
     seniorId: seniorAdminId(db),
     openTargets: new Set(proposals.filter((p) => p.status === "open").map((p) => p.targetId)),
+    microsoft: new Map(users.map((u) => [u.id, { username: u.username, bound: u.msBound }])),
   };
   const manualLogin = manualLoginEnabled(db);
   const rows: UserRow[] = users.map((u) => ({

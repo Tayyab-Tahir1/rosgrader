@@ -268,6 +268,9 @@ export class LoginDriver {
       case "blocked":
       case "ms_error":
         throw new RelayError("interaction_required", kind);
+      case "passkey":
+        // Nothing of the page goes back: the web app hands the user over to Microsoft in their own browser (S14).
+        throw new RelayError("needs_browser", kind);
       case "moodle_error":
         throw new RelayError("moodle_error", "error_page");
       case "moodle_login":

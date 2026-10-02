@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { EyeOff, History, Inbox, RefreshCw, Undo2 } from "lucide-react";
+import { EyeOff, History, Hourglass, Inbox, RefreshCw, Undo2 } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { type QueueRowView, QueueTable } from "@/components/queue/QueueTable";
@@ -126,21 +126,26 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
           )
         }
       />
-      {task.notice && (
-        <p role="status" className="mx-5 mt-3 flex items-center gap-2 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">
-          <RefreshCw className="size-4" aria-hidden />
-          {task.notice.kind === "relogin" ? (
+      {task.notice?.kind === "waiting" ? (
+        <p role="status" data-testid="moodle-waiting" className="mx-5 mt-3 flex items-center gap-2 rounded-[var(--panel-radius)] border border-rule bg-sunken px-3 py-2 text-[0.8125rem] text-ink-2">
+          <Hourglass className="size-4 shrink-0 text-ink-3" aria-hidden />
+          Waiting for an admin to connect Moodle. You can grade what is here; new submissions appear once Moodle is connected.
+        </p>
+      ) : task.notice ? (
+        <p role="status" data-testid="moodle-notice" className="mx-5 mt-3 flex items-center gap-2 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">
+          <RefreshCw className="size-4 shrink-0" aria-hidden />
+          {task.notice.kind === "error" ? (
+            <>Could not refresh from Moodle ({task.notice.message}). Showing the last synced data.</>
+          ) : (
             <>
-              Your Moodle sign-in expired, so the list may be out of date.{" "}
-              <Link href={`/login?next=/queue/${taskId}`} className="font-medium underline">
-                Sign in again
+              {task.notice.kind === "expired" ? "Your Moodle access expired, so the list may be out of date." : "Nobody has connected Moodle access yet, so the list may be out of date."}{" "}
+              <Link href="/admin/moodle" className="font-medium underline">
+                Connect Moodle access
               </Link>
             </>
-          ) : (
-            <>Could not refresh from Moodle ({task.notice.message}). Showing the last synced data.</>
           )}
         </p>
-      )}
+      ) : null}
       {rows.length === 0 ? (
         <EmptyState icon={Inbox} title="No students assigned to you for this task">
           An admin distributes submitted work with “Distribute”. Students appear here as soon as they are assigned to you.

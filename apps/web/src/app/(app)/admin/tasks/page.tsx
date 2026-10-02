@@ -11,7 +11,8 @@ import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { submissions, taskSettings, tasks } from "@/lib/db/schema";
 import { courseLabel, courseTasks, currentCourse, listCourses } from "../../_lib/context";
-import { ownMoodleToken } from "../../_lib/sync";
+import { ownAccess } from "@/lib/moodle/access/connections";
+import { MOODLE_CONNECTION_PATH, serviceAccess } from "@/lib/moodle/access/service";
 import { shortDateTime } from "../../_lib/view";
 import { addCourseAction, listMoodleCoursesAction, setArchivedAction, syncCourseAction } from "./actions";
 
@@ -29,7 +30,7 @@ function Mapped({ value, label }: { value: string | null; label: string }) {
 
 export default async function TasksPage() {
   const admin = await requireAdmin();
-  const hasToken = ownMoodleToken(admin) !== null;
+  const hasOwnAccess = ownAccess(getDb(), admin.id) !== null;
   const all = listCourses();
   const course = await currentCourse();
   const list = course ? courseTasks(course.id) : [];
@@ -54,9 +55,12 @@ export default async function TasksPage() {
         description="Courses come from Moodle; each task links its Moodle assignment to a grading form, a responses sheet and a check spec."
         actions={<AddCourseDialog listAction={listMoodleCoursesAction} addAction={addCourseAction} />}
       />
-      {!hasToken && (
-        <p className="mx-5 mt-3 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">
-          Moodle calls use your own Moodle token, captured when you sign in with Uni-ID. Sign in with Uni-ID to add or sync courses.
+      {!hasOwnAccess && (
+        <p data-testid="tasks-connect-moodle" className="mx-5 mt-3 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">
+          Adding a course uses your own Moodle access; syncing uses any connected admin&apos;s.{" "}
+          <Link href={MOODLE_CONNECTION_PATH} className="font-medium underline">
+            Connect Moodle access
+          </Link>
         </p>
       )}
       <section aria-labelledby="courses-title" className="px-5 py-4">
@@ -77,7 +81,7 @@ export default async function TasksPage() {
                   </span>
                 </span>
                 <span className="flex items-start gap-1.5">
-                  {c.status === "active" && <SyncButton courseId={c.id} action={syncCourseAction} disabled={!hasToken} />}
+                  {c.status === "active" && <SyncButton courseId={c.id} action={syncCourseAction} disabled={!serviceAccess(db, c.id)} />}
                   <form action={setArchivedAction}>
                     <input type="hidden" name="courseId" value={c.id} />
                     <input type="hidden" name="archived" value={c.status === "active" ? "1" : "0"} />

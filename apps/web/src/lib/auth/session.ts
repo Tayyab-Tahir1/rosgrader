@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { randomToken, sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
-import { sessions, type User, users } from "@/lib/db/schema";
+import { type AuthMethod, sessions, type User, users } from "@/lib/db/schema";
 
 import { SESSION_MAX_AGE_MS, SESSION_TTL_MS } from "./cookie";
 
@@ -12,6 +12,8 @@ const SLIDE_THRESHOLD_MS = 60 * 1000;
 
 export interface CreateSessionOptions {
   userAgent?: string | null;
+  /** How the user signed in (shown nowhere yet; kept for the audit trail and future policy). */
+  authMethod?: AuthMethod;
   now?: Date;
 }
 
@@ -20,7 +22,7 @@ export function createSession(db: Db, userId: number, opts: CreateSessionOptions
   const token = randomToken(32);
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
   db.insert(sessions)
-    .values({ id: sha256(token), userId, expiresAt, createdAt: now, userAgent: opts.userAgent?.slice(0, 256) ?? null })
+    .values({ id: sha256(token), userId, expiresAt, createdAt: now, userAgent: opts.userAgent?.slice(0, 256) ?? null, authMethod: opts.authMethod ?? null })
     .run();
   return { token, expiresAt };
 }

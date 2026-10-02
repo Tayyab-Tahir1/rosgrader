@@ -3,10 +3,9 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
-import { encrypt } from "@/lib/crypto";
-import { grades, publishLog, tasks, users } from "@/lib/db/schema";
+import { grades, publishLog, tasks } from "@/lib/db/schema";
 import { closeContexts, newContext } from "./support/contexts";
-import { approveTaskGrades, e2eDb, seedCourse } from "./support/seed";
+import { approveTaskGrades, connectMoodle, disconnectMoodle, e2eDb, seedCourse } from "./support/seed";
 import { makeGrade } from "@/lib/allocation/testing/synthetic";
 import { setOverride } from "@/lib/grades/adjustments";
 
@@ -16,14 +15,14 @@ import { setOverride } from "@/lib/grades/adjustments";
  */
 test.describe.configure({ mode: "serial" });
 test.afterEach(closeContexts);
+test.afterAll(() => disconnectMoodle([demo.admin.id]));
 
 let demo: DemoCourse;
 test.beforeAll(() => {
   demo = seedCourse();
   const db = e2eDb();
-  // publishing needs the admin's own Moodle token and linked assignments (the Moodle itself is faked in the app)
-  process.env.ROSGRADER_SECRET_KEY = process.env.E2E_SECRET_KEY;
-  db.update(users).set({ encMoodleToken: encrypt("synthetic-moodle-token") }).where(eq(users.id, demo.admin.id)).run();
+  // publishing needs the admin's own Moodle access and linked assignments (the Moodle itself is faked in the app)
+  connectMoodle(demo.admin.id);
   db.update(tasks).set({ assignId: 7_000_000 + demo.tasks.t1.id }).where(eq(tasks.id, demo.tasks.t1.id)).run();
   db.update(tasks).set({ assignId: 7_000_000 + demo.tasks.t31.id }).where(eq(tasks.id, demo.tasks.t31.id)).run();
   // Publish only sends approved grades: the reviewing admin (the first admin) approved Task 1
@@ -39,7 +38,7 @@ async function signInAdmin(browser: Browser): Promise<Page> {
   const page = await (await newContext(browser)).newPage();
   await page.goto("/login");
   await page.getByLabel("Or type any email").fill("admin.bootstrap@example.test");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login/);
   return page;
 }

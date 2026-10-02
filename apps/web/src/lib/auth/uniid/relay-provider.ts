@@ -1,4 +1,7 @@
+import { eq } from "drizzle-orm";
 import { audit } from "@/lib/audit";
+import { users } from "@/lib/db/schema";
+import { type ConnectVia, saveConnection } from "@/lib/moodle/access/connections";
 import type { Db } from "@/lib/db/db";
 import { normalizeEmail } from "../authorize";
 import { admitIdentity } from "../gate";
@@ -115,12 +118,16 @@ export class UniIdRelayProvider implements IdentityProvider {
 }
 
 /**
- * The login gate for a resolved Uni-ID identity: bootstrap / existing user / invite (S1's admitIdentity, which also
- * stores the Moodle token AES-GCM encrypted), then the capability report for admins.
+ * The login gate for a resolved Uni-ID identity: bootstrap / existing user / invite (S1's admitIdentity), then the
+ * capability report. An admin's Moodle access becomes their Moodle connection (S14 "bonus connection", same-person
+ * binding); a grader's token is used only to prove who they are and is not kept.
  */
-export function admitResolved(db: Db, resolved: ResolvedIdentity, inviteToken?: string | null, now: Date = new Date()): AdmitResult {
+export function admitResolved(db: Db, resolved: ResolvedIdentity, inviteToken?: string | null, via: ConnectVia = "relay", now: Date = new Date()): AdmitResult {
   const result = admitIdentity(db, resolved.identity, inviteToken, now);
-  if (result.ok) storeCapabilities(db, result.userId, resolved.capabilities);
+  if (!result.ok) return result;
+  storeCapabilities(db, result.userId, resolved.capabilities);
+  const role = db.select({ role: users.role }).from(users).where(eq(users.id, result.userId)).get()?.role;
+  if (role === "admin" && resolved.identity.moodleToken) saveConnection(db, result.userId, resolved, via, now);
   return result;
 }
 
@@ -143,5 +150,5 @@ export function admitRelayIdentity(
     audit(db, { actorId: null, action: "auth.refused", target: `email:${typed}`, meta: { reason: "typed_email_mismatch", moodleUserId: resolved.identity.moodleUserId } }, now);
     return { ok: false, reason: "typed_email_mismatch" };
   }
-  return admitResolved(db, resolved, inviteToken, now);
+  return admitResolved(db, resolved, inviteToken, "relay", now);
 }

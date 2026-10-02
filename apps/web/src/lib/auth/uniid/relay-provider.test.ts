@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { decrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
-import { auditLog, users } from "@/lib/db/schema";
+import { auditLog, moodleConnections, users } from "@/lib/db/schema";
 import { BOOTSTRAP_EMAIL, memoryDb, testEnv } from "@/test/helpers";
 import { createInvite } from "../invites";
 import { capabilityReport } from "./capabilities";
@@ -31,7 +31,8 @@ function fakeRelay(script: RelayStatus[]) {
   return { seen, client: new RelayClient("http://127.0.0.1:7790", SECRET, fetchImpl) };
 }
 
-const resolved = (email = "synth@example.test", id = 4242, username = "synth"): ResolvedIdentity => ({
+// Moodle usernames are unique per Moodle account: by default derived from the email.
+const resolved = (email = "synth@example.test", id = 4242, username = email.split("@")[0]): ResolvedIdentity => ({
   identity: { moodleUserId: id, username, email, fullName: "Synth", moodleToken: "moodle-token-abc" },
   capabilities: capabilityReport(["core_webservice_get_site_info"], new Date("2026-10-01T00:00:00Z")),
   mobileService: true,
@@ -112,14 +113,27 @@ describe("admitResolved", () => {
     db = memoryDb();
   });
 
-  it("admits the bootstrap admin, stores the Moodle token encrypted and the capability report", () => {
-    const result = admitResolved(db, resolved(BOOTSTRAP_EMAIL));
+  it("admits the bootstrap admin and keeps their Moodle access as their Moodle connection (encrypted) with the capability report", () => {
+    const result = admitResolved(db, resolved(BOOTSTRAP_EMAIL), null, "relay");
     expect(result).toMatchObject({ ok: true, via: "bootstrap" });
     const user = db.select().from(users).where(eq(users.email, BOOTSTRAP_EMAIL)).get()!;
-    expect(user.encMoodleToken).not.toContain("moodle-token-abc");
-    expect(decrypt(user.encMoodleToken!)).toBe("moodle-token-abc");
+    expect(user.encMoodleToken).toBeNull();
     expect(user.moodleCapabilities?.missing).toContain("mod_assign_save_grade");
     expect(user.adminSince).toBeInstanceOf(Date);
+    const connection = db.select().from(moodleConnections).where(eq(moodleConnections.userId, user.id)).get()!;
+    expect(connection.encToken).not.toContain("moodle-token-abc");
+    expect(decrypt(connection.encToken)).toBe("moodle-token-abc");
+    expect(db.select().from(auditLog).all().find((a) => a.action === "moodle.connect")?.meta).toMatchObject({ via: "relay" });
+  });
+
+  it("a grader's password sign-in keeps no Moodle token anywhere", () => {
+    admitResolved(db, resolved(BOOTSTRAP_EMAIL, 1));
+    const admin = db.select().from(users).get()!;
+    const { link } = createInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
+    expect(admitResolved(db, resolved("new.grader@example.test", 2), link.split("/invite/")[1], "relay")).toMatchObject({ ok: true, via: "invite" });
+    const grader = db.select().from(users).where(eq(users.email, "new.grader@example.test")).get()!;
+    expect(grader.encMoodleToken).toBeNull();
+    expect(db.select().from(moodleConnections).where(eq(moodleConnections.userId, grader.id)).get()).toBeUndefined();
   });
 
   it("carries the invite token through, and refuses uninvited people without storing anything", () => {
@@ -129,6 +143,51 @@ describe("admitResolved", () => {
     expect(db.select().from(users).all()).toHaveLength(1);
     const { link } = createInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
     expect(admitResolved(db, resolved("stranger@example.test", 2), link.split("/invite/")[1])).toMatchObject({ ok: true, via: "invite" });
+  });
+});
+
+describe("admitResolved for a user who came through Sign in with Microsoft (no Moodle account yet)", () => {
+  let db: Db;
+  let userId: number;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    const [row] = db
+      .insert(users)
+      .values({ role: "admin", email: "victim.mail@example.test", username: "victim.upn@example.test", fullName: "Victim", msOid: "00000001-aaaa-4bbb-8ccc-dddddddddddd", adminSince: new Date(1000), createdAt: new Date(1000) })
+      .returning()
+      .all();
+    userId = row.id;
+  });
+
+  it("refuses a Moodle account whose profile email collides but whose username is not the UPN, and binds nothing", () => {
+    expect(admitResolved(db, resolved("Victim.Mail@example.test", 77, "attacker"), null, "relay")).toEqual({ ok: false, reason: "identity_mismatch", useMicrosoft: true });
+    expect(db.select().from(users).where(eq(users.id, userId)).get()?.moodleUserId).toBeNull();
+    expect(db.select().from(moodleConnections).all()).toHaveLength(0);
+    const refused = db.select().from(auditLog).all().find((a) => a.action === "auth.refused");
+    expect(refused?.meta).toMatchObject({ reason: "identity_mismatch", detail: "moodle_username", userId, moodleUserId: 77 });
+  });
+
+  it("binds the Moodle account whose username is the UPN, and keeps the admin's connection", () => {
+    expect(admitResolved(db, resolved("victim.mail@example.test", 77, "Victim.UPN@example.test"), null, "relay")).toMatchObject({ ok: true, userId });
+    expect(db.select().from(users).where(eq(users.id, userId)).get()?.moodleUserId).toBe(77);
+    expect(db.select().from(moodleConnections).where(eq(moodleConnections.userId, userId)).get()?.moodleUserId).toBe(77);
+  });
+
+  it("finds the user by Moodle username = stored UPN when the Moodle profile email differs, and binds", () => {
+    expect(admitResolved(db, resolved("another.mail@example.test", 78, "victim.upn@example.test"), null, "relay")).toMatchObject({ ok: true, userId, via: "existing" });
+    expect(db.select().from(users).where(eq(users.id, userId)).get()?.moodleUserId).toBe(78);
+    expect(db.select().from(moodleConnections).where(eq(moodleConnections.userId, userId)).get()?.moodleUserId).toBe(78);
+  });
+
+  it("refuses the local part of the UPN unless ROSGRADER_MOODLE_USERNAME_LOCALPART=1", () => {
+    expect(admitResolved(db, resolved("victim.mail@example.test", 79, "victim.upn"), null, "relay")).toMatchObject({ ok: false, reason: "identity_mismatch" });
+    process.env.ROSGRADER_MOODLE_USERNAME_LOCALPART = "1";
+    try {
+      expect(admitResolved(db, resolved("victim.mail@example.test", 79, "victim.upn"), null, "relay")).toMatchObject({ ok: true, userId });
+    } finally {
+      delete process.env.ROSGRADER_MOODLE_USERNAME_LOCALPART;
+    }
   });
 });
 

@@ -37,6 +37,15 @@ describe("startUniIdAttempt", () => {
     expect(p.cancel.mock.invocationCallOrder[0]).toBeLessThan(p.start.mock.invocationCallOrder[0]);
   });
 
+  it("connecting Moodle (signed-in admin): only the admin's own login reaches the relay; the attempt remembers who and why", async () => {
+    const p = provider();
+    const connect = { userId: 7, logins: ["admin.one@example.test", "uni.id@example.test"] };
+    expect(await startUniIdAttempt(db, p, { email: "someone.else@example.test", password: "pw", connect })).toEqual({ kind: "refused" });
+    expect(p.start).not.toHaveBeenCalled();
+    const outcome = await startUniIdAttempt(db, p, { email: "Uni.Id@example.test", password: "pw", connect });
+    expect(outcome).toEqual({ kind: "started", pending: { attemptId: "att1", email: "uni.id@example.test", purpose: "connect", userId: 7 } });
+  });
+
   it("maps relay refusals", async () => {
     const outcome = await startUniIdAttempt(db, provider({ ok: false, error: "busy", retryAfterSec: 10 }), { email: "admin@example.test", password: "pw" });
     expect(outcome).toEqual({ kind: "failed", code: "busy", status: 429, retryAfterSec: 10 });

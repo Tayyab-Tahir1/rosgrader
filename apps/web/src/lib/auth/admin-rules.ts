@@ -2,6 +2,7 @@ import { and, asc, eq, isNull, lt, ne, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { invites, type RemovalAction, type User, users } from "@/lib/db/schema";
+import { dropConnection } from "@/lib/moodle/access/connections";
 import { destroyUserSessions } from "./session";
 import { DomainError } from "./types";
 
@@ -75,5 +76,6 @@ export function applyAdminRemoval(tx: Tx, actorId: number, targetId: number, act
     .where(eq(users.id, targetId))
     .run();
   destroyUserSessions(tx, targetId);
+  dropConnection(tx, actorId, targetId, action === "demote" ? "demoted" : "removed", now);
   revokeInvitesOf(tx, actorId, targetId, action === "demote" ? "demoted" : "deactivated", now);
 }

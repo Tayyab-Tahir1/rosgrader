@@ -20,8 +20,9 @@ function account(mfa: FakeUser["mfa"], id: number, username: string, fullname: s
 }
 
 const users: Record<string, FakeUser> = {
-  // Same Moodle id as the dev stub's bootstrap admin, so both sign-in paths agree on the account binding.
-  "admin.bootstrap@example.test": account("number", 900001, "admin.bootstrap", "Admin Bootstrap", "admin.bootstrap@example.test"),
+  // Same Moodle id as the dev stub's bootstrap admin, so both sign-in paths agree on the account binding. Its Moodle
+  // username is the UPN, as auth_oidc sets it: an admin created by Sign in with Microsoft binds only that (S14).
+  "admin.bootstrap@example.test": account("number", 900001, "admin.bootstrap@example.test", "Admin Bootstrap", "admin.bootstrap@example.test"),
   "relay.grader@example.test": account("number", 910001, "relay.grader", "Relay Grader", "relay.grader@example.test"),
   "relay.totp@example.test": account("totp", 910002, "relay.totp", "Relay Totp", "relay.totp@example.test"),
   "relay.push@example.test": account("push", 910003, "relay.push", "Relay Push", "relay.push@example.test"),
@@ -29,6 +30,8 @@ const users: Record<string, FakeUser> = {
   // Microsoft shows a page the relay does not know: the user is shown it and picks "Use a different method".
   "relay.guided@example.test": account("guided", 910005, "relay.guided", "Relay Guided", "relay.guided@example.test"),
   "relay.alias@example.test": account("none", 910004, "relay.alias", "Relay Alias", "relay.other@example.test"),
+  // After the password Microsoft asks for a passkey: the relay can't, so the web app hands over to Microsoft (S14).
+  "relay.passkey@example.test": account("passkey", 910006, "relay.passkey", "Relay Passkey", "relay.passkey@example.test"),
 };
 
 async function main(): Promise<void> {

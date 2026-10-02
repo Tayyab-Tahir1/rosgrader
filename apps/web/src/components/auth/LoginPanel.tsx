@@ -34,14 +34,14 @@ export interface LoginPanelProps extends LoginPanelHandlers {
   guided?: ReactNode;
 }
 
-/** Uni-ID relay sign-in, one view per relay state. /login wires the handlers to the relay; the mockup shows every state. */
+/** Password sign-in through the Uni-ID relay, one view per relay state. /login wires the handlers to the relay; the mockup shows every state. */
 export function LoginPanel(props: LoginPanelProps) {
   const { state, number = 47, notice, error } = props;
   return (
     <div className="rounded-[var(--panel-radius)] border border-rule bg-surface p-6">
       <div className="mb-5 flex items-center gap-2 text-[0.8125rem] text-ink-2">
         <ShieldCheck className="size-4 text-accent" aria-hidden />
-        TalTech Uni-ID
+        TalTech account
       </div>
       {error && (
         <p role="alert" className="mb-4 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
@@ -72,10 +72,10 @@ function Credentials({ disabled = false, busy = false, ready = true, defaultEmai
       }
     : undefined;
   return (
-    <form className="grid gap-4" aria-label="Sign in with Uni-ID" method="post" action={NO_JS_ACTION} onSubmit={onSubmit}>
+    <form className="grid gap-4" aria-label="Sign in with your TalTech account" method="post" action={NO_JS_ACTION} onSubmit={onSubmit}>
       <div>
         <h1 className="text-xl font-semibold tracking-[-0.01em]">Sign in</h1>
-        <p className="mt-1 text-[0.8125rem] text-ink-2">Use your TalTech Uni-ID. Your password is used once to sign in and never stored.</p>
+        <p className="mt-1 text-[0.8125rem] text-ink-2">Use your TalTech email and password (the ones you use for Moodle). Your password is used once to sign in and never stored.</p>
       </div>
       <div className="grid gap-1.5">
         <Label htmlFor="uniid-email">Uni-ID email</Label>
@@ -95,7 +95,7 @@ function Credentials({ disabled = false, busy = false, ready = true, defaultEmai
         <Input id="uniid-password" name="password" type="password" autoComplete="current-password" required={Boolean(onSubmitCredentials)} disabled={disabled} />
       </div>
       <Button type="submit" disabled={disabled || busy || !ready} className="w-full">
-        {busy ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden /> : <KeyRound aria-hidden />} Sign in with Uni-ID
+        {busy ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden /> : <KeyRound aria-hidden />} Sign in
       </Button>
     </form>
   );

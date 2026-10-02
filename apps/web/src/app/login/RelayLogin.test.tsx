@@ -46,7 +46,7 @@ async function signIn(email = "grader@example.test") {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   await user.type(screen.getByLabelText("Uni-ID email"), email);
   await user.type(screen.getByLabelText("Password"), PASSWORD);
-  await user.click(screen.getByRole("button", { name: /Sign in with Uni-ID/ }));
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
 }
 
 describe("RelayLogin", () => {
@@ -179,6 +179,101 @@ describe("RelayLogin", () => {
     });
   });
 
+  describe("hand-off to Microsoft (S14)", () => {
+    it("shows the hand-off copy, then POSTs to /login/microsoft with login_hint, invite and next after the 2 s countdown", async () => {
+      const submit = vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => undefined);
+      mockServer([{ state: "handoff", loginHint: "relay.passkey@example.test", invite: "i".repeat(43), next: "/queue/4" }]);
+      render(<RelayLogin invite={"i".repeat(43)} next="/queue/4" microsoft />);
+      await signIn("relay.passkey@example.test");
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      expect(await screen.findByText("Microsoft needs you to finish one more step yourself. Taking you to Microsoft…")).toBeInTheDocument();
+      expect(screen.getByTestId("handoff-countdown")).toHaveTextContent("2");
+      const form = screen.getByRole("button", { name: /Continue/ }).closest("form")!;
+      expect(form.getAttribute("method")).toBe("post");
+      expect(form.getAttribute("action")).toBe("/login/microsoft");
+      expect(Object.fromEntries(new FormData(form))).toEqual({ login_hint: "relay.passkey@example.test", invite: "i".repeat(43), next: "/queue/4" });
+      expect(document.body.innerHTML).not.toContain(PASSWORD);
+      expect(submit).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getByTestId("handoff-countdown")).toHaveTextContent("1");
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      expect(submit.mock.contexts[0]).toBe(form);
+    });
+
+    it("submits at most once: Continue stops the countdown, and a second click is ignored", async () => {
+      const submit = vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => undefined);
+      mockServer([{ state: "handoff", loginHint: "a@example.test" }]);
+      render(<RelayLogin microsoft />);
+      await signIn("a@example.test");
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      const form = (await screen.findByRole("button", { name: /Continue/ })).closest("form")!;
+      // fireEvent answers false when the submission was cancelled (preventDefault).
+      expect(fireEvent.submit(form)).toBe(true);
+      expect(fireEvent.submit(form)).toBe(false);
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("handoff-countdown")).toBeNull();
+    });
+
+    it("Continue works again only after a back/forward-cache restore (never by a timer), and the countdown never restarts", async () => {
+      const submit = vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => undefined);
+      mockServer([{ state: "handoff", loginHint: "a@example.test" }]);
+      render(<RelayLogin microsoft />);
+      await signIn("a@example.test");
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      const form = (await screen.findByRole("button", { name: /Continue/ })).closest("form")!;
+      expect(fireEvent.submit(form)).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(fireEvent.submit(form)).toBe(false);
+      await act(async () => {
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      });
+      expect(fireEvent.submit(form)).toBe(false);
+      await act(async () => {
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      });
+      expect(fireEvent.submit(form)).toBe(true);
+      expect(fireEvent.submit(form)).toBe(false);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("handoff-countdown")).toBeNull();
+    });
+
+    it("stops polling the relay once handed off", async () => {
+      vi.spyOn(HTMLFormElement.prototype, "requestSubmit").mockImplementation(() => undefined);
+      const calls = mockServer([{ state: "handoff", loginHint: "a@example.test" }]);
+      render(<RelayLogin microsoft />);
+      await signIn("a@example.test");
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      await screen.findByTestId("handoff");
+      const polls = calls.filter((c) => c.method === "GET").length;
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(calls.filter((c) => c.method === "GET").length).toBe(polls);
+    });
+  });
+
+  it("offers 'Sign in with Microsoft instead' (a POST carrying the invite and next) when it is configured", () => {
+    mockServer([]);
+    const { rerender } = render(<RelayLogin invite={"i".repeat(43)} next="/queue" microsoft />);
+    const form = screen.getByRole("button", { name: /Sign in with Microsoft instead/ }).closest("form")!;
+    expect(form.getAttribute("action")).toBe("/login/microsoft");
+    expect(Object.fromEntries(new FormData(form))).toEqual({ invite: "i".repeat(43), next: "/queue" });
+    rerender(<RelayLogin />);
+    expect(screen.queryByRole("button", { name: /Sign in with Microsoft/ })).toBeNull();
+  });
+
+  it("connect mode (Admin → Moodle connection) sends purpose=connect and no invite or next", async () => {
+    const calls = mockServer([{ state: "done", redirect: "/admin/moodle?connected=relay" }]);
+    render(<RelayLogin mode="connect" microsoft invite={"i".repeat(43)} next="/queue" />);
+    expect(screen.queryByRole("button", { name: /Sign in with Microsoft/ })).toBeNull();
+    await signIn("admin@example.test");
+    const post = calls.find((c) => c.method === "POST")!;
+    expect(JSON.parse(post.body!)).toEqual({ email: "admin@example.test", password: PASSWORD, purpose: "connect" });
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("/admin/moodle?connected=relay"));
+  });
+
   it("offers the manual fallback link when enabled", () => {
     mockServer([]);
     render(<RelayLogin manualHref="/login/manual" />);
@@ -190,7 +285,7 @@ describe("before hydration (fix round 1, item 1)", () => {
   it("server HTML posts the form to /login/nojs (never a GET) and keeps the submit button disabled", async () => {
     const { renderToString } = await import("react-dom/server");
     const html = renderToString(<RelayLogin />);
-    const form = new DOMParser().parseFromString(html, "text/html").querySelector('form[aria-label="Sign in with Uni-ID"]')!;
+    const form = new DOMParser().parseFromString(html, "text/html").querySelector('form[aria-label="Sign in with your TalTech account"]')!;
     expect(form.getAttribute("method")).toBe("post");
     expect(form.getAttribute("action")).toBe("/login/nojs");
     expect(form.querySelector('button[type="submit"]')!.hasAttribute("disabled")).toBe(true);

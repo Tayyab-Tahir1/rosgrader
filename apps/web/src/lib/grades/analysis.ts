@@ -32,8 +32,15 @@ export interface AnalysisDeps {
 export type AnalysisState =
   | { state: "done"; runId: number; report: CheckerReport; cached: boolean }
   | { state: "running"; runId: number; startedAt: Date }
-  | { state: "failed"; runId: number | null; message: string }
+  | { state: "failed"; runId: number | null; message: string; reason?: AnalysisFailure }
   | { state: "no_submission" };
+
+/** Why an analysis could not fetch files: no Moodle access at all, or Moodle refused the access used (expired). */
+export type AnalysisFailure = "no_moodle_access" | "moodle_auth";
+
+export const NO_MOODLE_ACCESS_MESSAGE =
+  "Waiting for an admin to connect Moodle — this submission's files haven't been downloaded yet. Analyse again once Moodle is connected.";
+export const MOODLE_AUTH_MESSAGE = "Moodle access is missing or expired — an admin must reconnect it (Admin → Moodle connection).";
 
 /** A run still "running" after this long is considered dead (the checker stops at 180 s). */
 const STALE_RUN_MS = 5 * 60_000;
@@ -85,14 +92,15 @@ async function cachedPeers(db: Reader, dataDir: string, taskId: number, exceptSt
 /**
  * PLAN §3 "Autonomy trigger": analysis runs only when a grader opens a student, once per submission version
  * (cached in `analysis_runs`), or again on "Re-analyse". Files are fetched through S2 with the actor's rights
- * (allocated grader or admin) and token; peers are the task's already-cached submissions.
+ * (allocated grader or admin) and the course's Moodle access (`token`, null/empty when nobody connected Moodle: then only
+ * already-cached files can be analysed); peers are the task's already-cached submissions.
  */
 export async function ensureAnalysis(
   deps: AnalysisDeps,
   actor: Actor,
   taskId: number,
   studentId: number,
-  token: string,
+  token: string | null,
   opts: { force?: boolean } = {},
 ): Promise<AnalysisState> {
   const now = (deps.now ?? (() => new Date()))();
@@ -104,25 +112,29 @@ export async function ensureAnalysis(
   if (current.state === "no_submission" || current.state === "running") return current;
   if (current.state === "done" && !opts.force) return current;
 
+  if (!token && !(await cachedSubmission(deps.db, deps.dataDir, taskId, studentId))) {
+    return { state: "failed", runId: null, message: NO_MOODLE_ACCESS_MESSAGE, reason: "no_moodle_access" };
+  }
+
   const task = deps.db.select().from(tasks).where(eq(tasks.id, taskId)).get()!;
   const sub = deps.db.select().from(submissions).where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId))).get()!;
   const version = sub.versionHash ?? versionHashOf(sub.files ?? [], sub.timemodified);
   const run = deps.db.insert(analysisRuns).values({ submissionId: sub.id, versionHash: version, status: "running", startedAt: now }).returning().get();
-  const fail = (message: string): AnalysisState => {
+  const fail = (message: string, reason?: AnalysisFailure): AnalysisState => {
     deps.db
       .update(analysisRuns)
       .set({ status: "failed", report: { error: message }, finishedAt: (deps.now ?? (() => new Date()))() })
       .where(eq(analysisRuns.id, run.id))
       .run();
-    return { state: "failed", runId: run.id, message };
+    return { state: "failed", runId: run.id, message, ...(reason ? { reason } : {}) };
   };
   if (!task.specId) return fail("This task has no check spec linked yet (admin: Tasks → Configure).");
 
   let fetched;
   try {
-    fetched = await fetchSubmissionFiles({ db: deps.db, moodle: deps.moodle, dataDir: deps.dataDir }, actor, sub.id, token);
+    fetched = await fetchSubmissionFiles({ db: deps.db, moodle: deps.moodle, dataDir: deps.dataDir }, actor, sub.id, token ?? "");
   } catch (error) {
-    if (error instanceof MoodleAuthError) return fail("Your Moodle sign-in expired — sign in again with Uni-ID, then re-analyse.");
+    if (error instanceof MoodleAuthError) return fail(MOODLE_AUTH_MESSAGE, "moodle_auth");
     return fail(`Could not fetch the submission from Moodle: ${error instanceof Error ? error.message : "unknown error"}`);
   }
   const submissionPath = fetched.files.length === 1 ? fetched.files[0].path : fetched.dir;

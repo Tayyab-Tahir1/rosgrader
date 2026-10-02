@@ -8,7 +8,7 @@ async function devSignIn(browser: Browser, email: string, invite?: string): Prom
   await page.goto(invite ?? "/login");
   if (invite) await page.getByRole("link", { name: /Continue to sign in/ }).click();
   await page.getByLabel("Or type any email").fill(email);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).toHaveURL(/\/admin\/overview$/);
   return page;
 }

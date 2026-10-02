@@ -1,22 +1,18 @@
 import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
-import { encrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
-import { invites, type Role, type User, users } from "@/lib/db/schema";
+import { type Invite, invites, type Role, type User, users } from "@/lib/db/schema";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
+import { moodleBindAllowed } from "./microsoft/moodle-binding";
 import { identityLogins } from "./uniid/moodle-identity";
 import type { AdmitResult, RefusalReason, VerifiedIdentity } from "./types";
 
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** Refreshed on every login. */
+/** Refreshed on every login. Moodle tokens are not kept here: admins' go to `moodle_connections` (lib/moodle/access). */
 function loginFields(identity: VerifiedIdentity, now: Date) {
-  return {
-    fullName: identity.fullName,
-    lastLoginAt: now,
-    ...(identity.moodleToken ? { encMoodleToken: encrypt(identity.moodleToken) } : {}),
-  };
+  return { fullName: identity.fullName, lastLoginAt: now };
 }
 
 /** The Moodle account binding is written on first login and never overwritten afterwards. */
@@ -31,16 +27,21 @@ function identityConflict(tx: Tx, user: User | undefined, identity: VerifiedIden
   return owner !== undefined && owner.id !== user?.id;
 }
 
-/** A stored user whose email is one of the identity's logins (profile email first, then the Moodle username). */
-function findByLogin(tx: Tx, logins: readonly string[]): User | undefined {
+/**
+ * A stored user whose email is one of the identity's logins (profile email first, then the Moodle username), else
+ * whose stored username is the Moodle username (a user who joined through Microsoft keeps the UPN there).
+ */
+function findByLogin(tx: Tx, logins: readonly string[], moodleUsername: string): User | undefined {
   for (const login of logins) {
     const user = tx.select().from(users).where(sql`lower(${users.email}) = ${login}`).get();
     if (user) return user;
   }
-  return undefined;
+  const name = moodleUsername.trim().toLowerCase();
+  return name ? tx.select().from(users).where(sql`lower(${users.username}) = ${name}`).get() : undefined;
 }
 
-function isBootstrapCandidate(tx: Tx, logins: readonly string[]): boolean {
+/** The configured bootstrap admin email is one of `logins` and no admin exists yet. */
+export function isBootstrapCandidate(tx: Pick<Db, "select">, logins: readonly string[]): boolean {
   const configured = process.env.ROSGRADER_BOOTSTRAP_ADMIN_EMAIL;
   if (!configured || !logins.includes(normalizeEmail(configured))) return false;
   return !tx.select({ id: users.id }).from(users).where(eq(users.role, "admin")).get();
@@ -49,6 +50,15 @@ function isBootstrapCandidate(tx: Tx, logins: readonly string[]): boolean {
 function refuse(tx: Tx, email: string, reason: RefusalReason, now: Date, inviteId?: number): AdmitResult {
   audit(tx, { actorId: null, action: "auth.refused", target: `email:${email}`, meta: { reason, ...(inviteId ? { inviteId } : {}) } }, now);
   return { ok: false, reason };
+}
+
+/**
+ * A Microsoft-created user without a Moodle account signing in with Moodle: the Moodle username must be their UPN
+ * (lib/auth/microsoft/moodle-binding), never just a matching profile email.
+ */
+function moodleNotTheirs(tx: Tx, user: User, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
+  audit(tx, { actorId: null, action: "auth.refused", target: `email:${email}`, meta: { reason: "identity_mismatch", detail: "moodle_username", userId: user.id, moodleUserId: identity.moodleUserId } }, now);
+  return { ok: false, reason: "identity_mismatch", useMicrosoft: true };
 }
 
 function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Role, now: Date, invitedBy?: number) {
@@ -72,6 +82,7 @@ function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Rol
 
 function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
   if (identityConflict(tx, existing, identity)) return refuse(tx, email, "identity_mismatch", now);
+  if (existing && !moodleBindAllowed(existing, identity.username)) return moodleNotTheirs(tx, existing, identity, email, now);
   let userId: number;
   if (existing) {
     const adminSince = existing.role === "admin" && existing.adminSince ? existing.adminSince : now;
@@ -88,37 +99,49 @@ function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentit
 function admitExisting(tx: Tx, user: User, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
   if (!user.active) return refuse(tx, email, "deactivated", now);
   if (identityConflict(tx, user, identity)) return refuse(tx, email, "identity_mismatch", now);
+  if (!moodleBindAllowed(user, identity.username)) return moodleNotTheirs(tx, user, identity, email, now);
   tx.update(users).set({ ...loginFields(identity, now), ...bindFields(user, identity) }).where(eq(users.id, user.id)).run();
   audit(tx, { actorId: user.id, action: "auth.login", target: `user:${user.id}` }, now);
   return { ok: true, userId: user.id, via: "existing" };
 }
 
-function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {
+export type InviteCheck = { ok: true; invite: Invite } | { ok: false; reason: RefusalReason; inviteId?: number };
+
+/** Is this invite token redeemable by an account with these logins (pending, creator still an active admin, bound email)? */
+export function checkInvite(tx: Pick<Db, "select">, token: string, logins: readonly string[], now: Date): InviteCheck {
   const invite = findInviteByToken(tx, token);
-  if (!invite) return refuse(tx, email, "not_invited", now);
+  if (!invite) return { ok: false, reason: "not_invited" };
   const status = inviteStatus(invite, now);
   if (status !== "pending") {
     const reason = ({ revoked: "invite_revoked", used: "invite_used", expired: "invite_expired" } as const)[status];
-    return refuse(tx, email, reason, now, invite.id);
+    return { ok: false, reason, inviteId: invite.id };
   }
   const creator = tx.select({ role: users.role, active: users.active }).from(users).where(eq(users.id, invite.createdBy)).get();
-  if (!creator || !creator.active || creator.role !== "admin") {
-    return refuse(tx, email, "invite_revoked", now, invite.id);
-  }
-  if (invite.boundEmail && !logins.includes(normalizeEmail(invite.boundEmail))) {
-    return refuse(tx, email, "email_mismatch", now, invite.id);
-  }
-  if (identityConflict(tx, undefined, identity)) return refuse(tx, email, "identity_mismatch", now, invite.id);
-  const user = insertUser(tx, identity, email, invite.role, now, invite.createdBy);
+  if (!creator || !creator.active || creator.role !== "admin") return { ok: false, reason: "invite_revoked", inviteId: invite.id };
+  if (invite.boundEmail && !logins.includes(normalizeEmail(invite.boundEmail))) return { ok: false, reason: "email_mismatch", inviteId: invite.id };
+  return { ok: true, invite };
+}
+
+/** Mark the invite used by `userId`; rolls the transaction back when someone else redeemed it first. */
+export function claimInvite(tx: Tx, invite: Invite, userId: number, now: Date): void {
   const claimed = tx
     .update(invites)
-    .set({ usedBy: user.id, usedAt: now })
+    .set({ usedBy: userId, usedAt: now })
     .where(and(eq(invites.id, invite.id), isNull(invites.usedAt), isNull(invites.revokedAt)))
     .run();
   if (claimed.changes !== 1) {
     tx.rollback();
   }
-  audit(tx, { actorId: user.id, action: "invite.redeem", target: `invite:${invite.id}`, meta: { role: invite.role } }, now);
+  audit(tx, { actorId: userId, action: "invite.redeem", target: `invite:${invite.id}`, meta: { role: invite.role } }, now);
+}
+
+function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {
+  const checked = checkInvite(tx, token, logins, now);
+  if (!checked.ok) return refuse(tx, email, checked.reason, now, checked.inviteId);
+  const { invite } = checked;
+  if (identityConflict(tx, undefined, identity)) return refuse(tx, email, "identity_mismatch", now, invite.id);
+  const user = insertUser(tx, identity, email, invite.role, now, invite.createdBy);
+  claimInvite(tx, invite, user.id, now);
   return { ok: true, userId: user.id, via: "invite" };
 }
 
@@ -133,7 +156,7 @@ export function admitIdentity(db: Db, identity: VerifiedIdentity, inviteToken?: 
   try {
     return db.transaction(
       (tx) => {
-        const existing = findByLogin(tx, logins);
+        const existing = findByLogin(tx, logins, identity.username);
         if (isBootstrapCandidate(tx, logins)) return bootstrap(tx, existing, identity, email, now);
         if (existing) return admitExisting(tx, existing, identity, email, now);
         if (inviteToken) return redeemInvite(tx, inviteToken, identity, email, logins, now);

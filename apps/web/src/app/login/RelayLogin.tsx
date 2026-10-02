@@ -6,6 +6,8 @@ import { GuidedStepPanel } from "@/components/auth/GuidedStepPanel";
 import { LoginPanel, type LoginState } from "@/components/auth/LoginPanel";
 import { loginErrorMessage } from "@/lib/auth/uniid/messages";
 import type { RelayClientView } from "@/lib/auth/uniid/view";
+import { HandOff } from "./HandOff";
+import { MicrosoftButton } from "./MicrosoftButton";
 
 const POLL_MS = 1000;
 
@@ -20,6 +22,7 @@ const PANEL_STATE: Record<RelayClientView["state"], LoginState> = {
   idle: "credentials",
   failed: "credentials",
   done: "working",
+  handoff: "working",
   working: "working",
   mfa_number: "mfa-number",
   push_wait: "push-wait",
@@ -41,11 +44,22 @@ function formatLeft(expiresAt: string | undefined, now: number): string | undefi
   return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
 }
 
+export interface RelayLoginProps {
+  invite?: string;
+  next?: string;
+  manualHref?: string;
+  /** Sign in with Microsoft is configured: offer it below the form (S14). */
+  microsoft?: boolean;
+  /** "connect": a signed-in admin connects their Moodle access (Admin → Moodle connection); no session is created. */
+  mode?: "login" | "connect";
+}
+
 /**
  * Real Uni-ID sign-in: email + password go to /login/relay (never stored in the page), then the page polls the
- * relay's state and renders number match, push approval or code entry until the session is created.
+ * relay's state and renders number match, push approval or code entry until the session is created. A step only the
+ * user's own browser can do hands the page over to Microsoft (see HandOff).
  */
-export function RelayLogin({ invite, next, manualHref }: { invite?: string; next?: string; manualHref?: string }) {
+export function RelayLogin({ invite, next, manualHref, microsoft = false, mode = "login" }: RelayLoginProps) {
   const [view, setView] = useState<RelayClientView>({ state: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -132,7 +146,7 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
     setBusy(true);
     setError(null);
     setEmail(typedEmail);
-    const response = await post("/login/relay", { email: typedEmail, password, invite, next });
+    const response = await post("/login/relay", mode === "connect" ? { email: typedEmail, password, purpose: "connect" } : { email: typedEmail, password, invite, next });
     // The password is not kept anywhere in the page once it has been sent.
     const field = form.elements.namedItem("password");
     if (field instanceof HTMLInputElement) field.value = "";
@@ -179,7 +193,25 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
     setView({ state: "idle" });
   }
 
+  if (view.state === "handoff") return <HandOff loginHint={view.loginHint} invite={view.invite} next={view.next} />;
+
   const expiresAt = "expiresAt" in view ? view.expiresAt : undefined;
+  const idle = view.state === "idle";
+  const alternatives =
+    mode === "login" && idle && (microsoft || manualHref) ? (
+      <div className="grid gap-2">
+        {microsoft && <MicrosoftButton invite={invite} next={next} />}
+        {manualHref && (
+          <p>
+            Trouble signing in with Uni-ID?{" "}
+            <Link href={manualHref} className="font-medium text-accent hover:underline">
+              Sign in with a Moodle token link instead
+            </Link>
+            .
+          </p>
+        )}
+      </div>
+    ) : undefined;
   return (
     <LoginPanel
       state={PANEL_STATE[view.state]}
@@ -199,17 +231,7 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
           <GuidedStepPanel step={view.step} screenshot={shot?.step === view.step.id ? shot.data : null} onAction={guidedAction} onCancel={cancel} busy={busy} timeLeft={formatLeft(expiresAt, now)} />
         ) : undefined
       }
-      notice={
-        manualHref && view.state === "idle" ? (
-          <>
-            Trouble signing in with Uni-ID?{" "}
-            <Link href={manualHref} className="font-medium text-accent hover:underline">
-              Sign in with a Moodle token link instead
-            </Link>
-            .
-          </>
-        ) : undefined
-      }
+      notice={alternatives}
     />
   );
 }

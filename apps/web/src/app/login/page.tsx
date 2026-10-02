@@ -8,8 +8,11 @@ import { safeNext } from "@/lib/auth/redirect";
 import { getCurrentUser, homeFor } from "@/lib/auth/server";
 import { loginMode } from "@/lib/auth/uniid/config";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
+import { microsoftErrorMessage } from "@/lib/auth/microsoft/messages";
+import { signInOptions } from "@/lib/auth/signin-options";
 import { getDb } from "@/lib/db/db";
 import { DevLoginForm } from "./DevLoginForm";
+import { MicrosoftOnly } from "./MicrosoftOnly";
 import { RelayLogin } from "./RelayLogin";
 
 export const metadata: Metadata = { title: "Sign in" };
@@ -24,7 +27,9 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const db = getDb();
   const preview = invite ? previewInvite(db, invite) : null;
   const devMode = devLoginEnabled();
-  const relay = loginMode() === "relay";
+  const options = signInOptions(db);
+  const relay = loginMode() === "relay" && options.password;
+  const msError = microsoftErrorMessage(params.ms_error);
   const query = new URLSearchParams({ ...(invite ? { invite } : {}), ...(next ? { next } : {}) }).toString();
   const manualHref = manualLoginEnabled(db) ? `/login/manual${query ? `?${query}` : ""}` : undefined;
   return (
@@ -40,8 +45,15 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           for the page to load, then try again.
         </p>
       )}
+      {msError && (
+        <p role="alert" data-testid="ms-error" className="mb-3 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
+          {msError}
+        </p>
+      )}
       {relay ? (
-        <RelayLogin invite={invite} next={next} manualHref={manualHref} />
+        <RelayLogin invite={invite} next={next} manualHref={manualHref} microsoft={options.microsoft} />
+      ) : options.microsoft ? (
+        <MicrosoftOnly invite={invite} next={next} manualHref={manualHref} />
       ) : (
         <LoginPanel
           state="credentials"

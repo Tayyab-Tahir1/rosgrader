@@ -161,6 +161,16 @@ describe("typed errors", () => {
     expect(errorOf(await waitFor(h.manager, id, settled))).toBe("interaction_required");
   });
 
+  it("passkey page (face, fingerprint, PIN or security key) → needs_browser, no page text, browser closed", async () => {
+    h = await harness();
+    const id = start(h.manager, "passkey@example.test");
+    const view = await waitFor(h.manager, id, settled);
+    expect(view.status).toEqual({ state: "error", code: "needs_browser", message: "Microsoft asked for a step that only the user's own browser can do." });
+    expect(JSON.stringify(view)).not.toMatch(/fingerprint|passkey|SYNTHETIC-CHALLENGE|passkey@example/i);
+    expect(h.logs.some((l) => l.includes('"detail":"passkey"'))).toBe(true);
+    await allBrowsersClosed(h);
+  });
+
   it("unexpected page → shown to the user as a guided step instead of failing", async () => {
     h = await harness();
     const id = start(h.manager, "unexpected@example.test");

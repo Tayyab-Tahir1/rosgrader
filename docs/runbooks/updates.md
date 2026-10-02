@@ -64,6 +64,10 @@ record of the last good update.
 rosgrader --rollback
 ```
 
+> **v0.9.3 → S14 (migration 0017) is one-way for Moodle access:** run `rosgrader backup` before `--update`. A rollback
+> to v0.9.3 restores the pre-update backup (Moodle connections made since are lost); plan on admins reconnecting Moodle
+> by signing in with Uni-ID again ([moodle-connection.md](moodle-connection.md)).
+
 Switches to the previous release. If that release expects an **older database schema** than the current database,
 the command reads `shared/restore-point` (and refuses if it is missing or belongs to other releases), prints
 "grades saved after *<time of the backup>* will be lost" and asks `y/N`. It keeps the current database first as

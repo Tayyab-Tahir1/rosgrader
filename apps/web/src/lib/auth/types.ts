@@ -33,7 +33,7 @@ export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 
 export type AdmitResult =
   | { ok: true; userId: number; via: "bootstrap" | "existing" | "invite" }
-  | { ok: false; reason: RefusalReason };
+  | { ok: false; reason: RefusalReason; useMicrosoft?: true };
 
 export class AccessDeniedError extends Error {
   constructor(message = "Admin role required") {

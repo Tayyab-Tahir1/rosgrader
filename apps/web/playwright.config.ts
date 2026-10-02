@@ -18,6 +18,14 @@ export const RELAY_STACK = { relay: 3291, moodle: 3292, idp: 3293 } as const;
 export const FAKE_CHECKER_PORT = 3294;
 /** Hermetic OpenAI-compatible server (e2e/support/fake-ai.ts) standing in for a grader's AI provider. */
 export const FAKE_AI_PORT = 3295; // keep in sync with e2e/support/ai-constants.ts
+/** Synthetic Microsoft Entra (e2e/support/fake-oidc.ts) for Sign in with Microsoft (S14). */
+export const FAKE_OIDC_PORT = 3296;
+/** Must match src/lib/auth/microsoft/fake-provider.ts (FAKE_TENANT, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET). */
+export const FAKE_MS = {
+  tenant: "11111111-2222-4333-8444-555555555555",
+  clientId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  clientSecret: "synthetic-client-secret-0123456789",
+} as const;
 process.env.E2E_AI_LOG ??= path.join(process.env.E2E_DATA_DIR!, "fake-ai-last-request.json");
 
 export default defineConfig({
@@ -69,6 +77,13 @@ export default defineConfig({
       env: { E2E_AI_PORT: String(FAKE_AI_PORT), E2E_AI_LOG: process.env.E2E_AI_LOG },
     },
     {
+      command: "npx tsx e2e/support/fake-oidc.ts",
+      url: `http://127.0.0.1:${FAKE_OIDC_PORT}/health`,
+      timeout: 60_000,
+      reuseExistingServer: false,
+      env: { E2E_OIDC_PORT: String(FAKE_OIDC_PORT) },
+    },
+    {
       // Dev server: the dev login stub is impossible under NODE_ENV=production (next start).
       command: `npx next dev -p ${PORT}`,
       url: `${BASE_URL}/login`,
@@ -85,6 +100,11 @@ export default defineConfig({
         MOODLE_URL: `http://127.0.0.1:${RELAY_STACK.moodle}`,
         RELAY_SHARED_SECRET: process.env.E2E_RELAY_SECRET,
         CHECKER_URL: `http://127.0.0.1:${FAKE_CHECKER_PORT}`,
+        // Sign in with Microsoft against the loopback fake (plain http is accepted only on loopback, never in production)
+        MS_TENANT_ID: FAKE_MS.tenant,
+        MS_CLIENT_ID: FAKE_MS.clientId,
+        MS_CLIENT_SECRET: FAKE_MS.clientSecret,
+        MS_AUTHORITY: `http://127.0.0.1:${FAKE_OIDC_PORT}/${FAKE_MS.tenant}/v2.0`,
         // in-memory responses sheet (app/(app)/_lib/sheets.ts), never in production
         // the "custom" AI provider may point at the loopback fake (an admin opt-in, like the HPC server)
         ROSGRADER_AI_ALLOWED_HOSTS: "127.0.0.1",

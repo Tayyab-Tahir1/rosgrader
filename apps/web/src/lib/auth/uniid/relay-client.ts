@@ -8,6 +8,7 @@ export type RelayErrorCode =
   | "mfa_timeout"
   | "unsupported_mfa"
   | "interaction_required"
+  | "needs_browser"
   | "moodle_error"
   | "timeout"
   | "cancelled"

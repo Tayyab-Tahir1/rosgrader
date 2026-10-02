@@ -56,5 +56,7 @@ describe("attempt cookie", () => {
     expect(openAttempt(sealed, now + ATTEMPT_COOKIE_MAX_AGE_S * 1000 + 1)).toBeNull();
     expect(openAttempt(`${sealed.slice(0, -2)}xx`, now)).toBeNull();
     expect(openAttempt(undefined, now)).toBeNull();
+    const connect = sealAttempt({ attemptId: "att2", email: "a@example.test", purpose: "connect", userId: 7 }, now);
+    expect(openAttempt(connect, now)).toEqual({ attemptId: "att2", email: "a@example.test", purpose: "connect", userId: 7 });
   });
 });

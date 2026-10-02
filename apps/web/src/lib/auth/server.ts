@@ -3,8 +3,9 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { getDb } from "@/lib/db/db";
-import type { User } from "@/lib/db/schema";
-import { secureCookies, sessionCookieName, sessionCookieOptions } from "./cookie";
+import type { AuthMethod, User } from "@/lib/db/schema";
+import { homeFor } from "./home";
+import { secureCookies, sessionCookieDeletion, sessionCookieName, sessionCookieOptions } from "./cookie";
 import { createSession, destroySession, lookupSession } from "./session";
 import type { Actor } from "./types";
 
@@ -33,14 +34,12 @@ export function actorOf(user: User): Actor {
   return { id: user.id, role: user.role };
 }
 
-export function homeFor(user: Pick<User, "role">): string {
-  return user.role === "admin" ? "/admin/overview" : "/queue";
-}
+export { homeFor };
 
 /** Server Functions only: create a session and set the rg_session cookie. */
-export async function startSession(userId: number): Promise<void> {
+export async function startSession(userId: number, authMethod: AuthMethod): Promise<void> {
   const userAgent = (await headers()).get("user-agent");
-  const { token, expiresAt } = createSession(getDb(), userId, { userAgent });
+  const { token, expiresAt } = createSession(getDb(), userId, { userAgent, authMethod });
   (await cookies()).set(sessionCookieName(), token, sessionCookieOptions(expiresAt, secureCookies()));
 }
 
@@ -49,6 +48,6 @@ export async function endSession(): Promise<void> {
   const store = await cookies();
   const token = store.get(sessionCookieName())?.value;
   if (token) destroySession(getDb(), token);
-  store.delete(sessionCookieName());
+  store.delete(sessionCookieDeletion());
 }
 

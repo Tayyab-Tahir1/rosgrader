@@ -31,6 +31,14 @@ describe("sessions", () => {
     expect(Buffer.from(token, "base64url")).toHaveLength(32);
   });
 
+  it("records how the user signed in (Microsoft sessions keep the same cookie and 7-day cap)", () => {
+    const u = insertUser(db, "grader");
+    const t0 = new Date("2026-10-01T08:00:00Z");
+    const { token } = createSession(db, u.id, { authMethod: "microsoft", now: t0 });
+    expect(db.select().from(sessions).get()?.authMethod).toBe("microsoft");
+    expect(lookupSession(db, token, new Date(t0.getTime() + SESSION_MAX_AGE_MS + 1))).toBeNull();
+  });
+
   it("looks up a live session and slides its expiry", () => {
     const u = insertUser(db, "grader");
     const t0 = new Date("2026-10-01T08:00:00Z");

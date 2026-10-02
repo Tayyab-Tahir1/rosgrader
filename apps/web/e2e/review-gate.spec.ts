@@ -4,11 +4,10 @@ import { type Browser, expect, type Locator, type Page, test } from "@playwright
 import { and, eq } from "drizzle-orm";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { makeUser } from "@/lib/allocation/testing/synthetic";
-import { encrypt } from "@/lib/crypto";
 import { courses, grades, publishLog, tasks, users } from "@/lib/db/schema";
 import { addAdjustment } from "@/lib/grades/adjustments";
 import { closeContexts, newContext } from "./support/contexts";
-import { e2eDb, gradeForScreens, prepareReview, seedCourse } from "./support/seed";
+import { connectMoodle, disconnectMoodle, e2eDb, gradeForScreens, prepareReview, seedCourse } from "./support/seed";
 
 /**
  * S9: a grader's Submit goes to the reviewing admin, who approves, returns or edits it. Runs in safe mode (the
@@ -19,6 +18,7 @@ test.describe.configure({ mode: "serial" });
 let demo: DemoCourse;
 let studentIndex: number;
 const SECOND_ADMIN = "admin.second@example.test";
+let admins: number[] = [];
 
 test.beforeAll(() => {
   demo = seedCourse();
@@ -28,9 +28,9 @@ test.beforeAll(() => {
   const boot = db.select().from(users).where(eq(users.id, demo.admin.id)).get()!;
   const bravo = makeUser(db, "admin", "Admin Second", SECOND_ADMIN, new Date((boot.adminSince ?? boot.createdAt).getTime() + 1));
   db.update(users).set({ graderCode: "900777" }).where(eq(users.id, bravo.id)).run();
-  // Publish reads the assignment through the admin's own Moodle token (the Moodle itself is faked in the app)
-  process.env.ROSGRADER_SECRET_KEY = process.env.E2E_SECRET_KEY;
-  for (const u of [demo.admin.id, bravo.id]) db.update(users).set({ encMoodleToken: encrypt("synthetic-moodle-token") }).where(eq(users.id, u)).run();
+  // Publish reads the assignment through the admin's own Moodle access (the Moodle itself is faked in the app)
+  admins = [demo.admin.id, bravo.id];
+  admins.forEach(connectMoodle);
   db.update(tasks).set({ assignId: 7_100_000 + demo.tasks.t2.id }).where(eq(tasks.id, demo.tasks.t2.id)).run();
   // the synthetic Task 2 sheet is worth more than the fake Moodle's default maximum of 10
   writeFileSync(path.join(process.env.E2E_DATA_DIR!, "e2e-publish-max.json"), "100");
@@ -39,12 +39,13 @@ test.beforeAll(() => {
 });
 
 test.afterEach(closeContexts);
+test.afterAll(() => disconnectMoodle(admins));
 
 async function signIn(browser: Browser, email: string): Promise<Page> {
   const page = await (await newContext(browser)).newPage();
   await page.goto("/login");
   await page.getByLabel("Or type any email").fill(email);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login/);
   return page;
 }
