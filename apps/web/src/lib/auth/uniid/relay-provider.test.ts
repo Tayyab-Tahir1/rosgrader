@@ -31,8 +31,8 @@ function fakeRelay(script: RelayStatus[]) {
   return { seen, client: new RelayClient("http://127.0.0.1:7790", SECRET, fetchImpl) };
 }
 
-const resolved = (email = "synth@example.test", id = 4242): ResolvedIdentity => ({
-  identity: { moodleUserId: id, username: "synth", email, fullName: "Synth", moodleToken: "moodle-token-abc" },
+const resolved = (email = "synth@example.test", id = 4242, username = "synth"): ResolvedIdentity => ({
+  identity: { moodleUserId: id, username, email, fullName: "Synth", moodleToken: "moodle-token-abc" },
   capabilities: capabilityReport(["core_webservice_get_site_info"], new Date("2026-10-01T00:00:00Z")),
   mobileService: true,
 });
@@ -136,5 +136,21 @@ describe("admitRelayIdentity (typed email must be the Moodle profile email)", ()
 
   it("admits when they match (case-insensitive)", () => {
     expect(admitRelayIdentity(db, resolved(BOOTSTRAP_EMAIL), ` ${BOOTSTRAP_EMAIL.toUpperCase()}`)).toMatchObject({ ok: true, via: "bootstrap" });
+  });
+
+  it("admits a typed login equal to the Moodle username when the profile email differs", () => {
+    const account = resolved("profile.mail@example.test", 11, "Uni.Id@Example.test");
+    expect(admitRelayIdentity(db, account, " uni.id@example.test ")).toEqual({ ok: false, reason: "not_invited" });
+    expect(db.select().from(users).all()).toHaveLength(0);
+  });
+
+  it("bootstraps the admin whose Microsoft login is the Moodle username, not the profile email", () => {
+    const account = resolved("profile.mail@example.test", 12, BOOTSTRAP_EMAIL.toUpperCase());
+    expect(admitRelayIdentity(db, account, BOOTSTRAP_EMAIL)).toMatchObject({ ok: true, via: "bootstrap" });
+  });
+
+  it("still refuses a typed login that is neither the profile email nor the username", () => {
+    const account = resolved("profile.mail@example.test", 13, "uni.id@example.test");
+    expect(admitRelayIdentity(db, account, BOOTSTRAP_EMAIL)).toEqual({ ok: false, reason: "typed_email_mismatch" });
   });
 });

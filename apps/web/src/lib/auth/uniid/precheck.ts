@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
 import { users } from "@/lib/db/schema";
 import { normalizeEmail } from "../authorize";
@@ -7,7 +7,8 @@ import { findInviteByToken, inviteStatus } from "../invites";
 /**
  * Could this typed email be admitted by the login gate? Checked **before** the relay is contacted, so the relay
  * never becomes an open oracle for arbitrary TalTech accounts (password spraying from our IP, Entra lockouts).
- * Mirrors gate.ts: active user · bootstrap email while no admin exists · valid invite (and its bound email).
+ * Mirrors gate.ts: active user (stored email or Moodle username) · bootstrap email while no admin exists · valid
+ * invite (and its bound email).
  * The final gate still runs on the Moodle identity; this is only a cheap front door.
  */
 export function mayStartUniId(db: Pick<Db, "select">, typedEmail: string, inviteToken?: string | null, now: Date = new Date()): boolean {
@@ -16,7 +17,7 @@ export function mayStartUniId(db: Pick<Db, "select">, typedEmail: string, invite
   const active = db
     .select({ id: users.id })
     .from(users)
-    .where(and(sql`lower(${users.email}) = ${email}`, eq(users.active, true)))
+    .where(and(or(sql`lower(${users.email}) = ${email}`, sql`lower(${users.username}) = ${email}`), eq(users.active, true)))
     .get();
   if (active) return true;
 

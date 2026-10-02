@@ -5,6 +5,7 @@ import type { Db } from "@/lib/db/db";
 import { invites, type Role, type User, users } from "@/lib/db/schema";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
+import { identityLogins } from "./uniid/moodle-identity";
 import type { AdmitResult, RefusalReason, VerifiedIdentity } from "./types";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -30,13 +31,18 @@ function identityConflict(tx: Tx, user: User | undefined, identity: VerifiedIden
   return owner !== undefined && owner.id !== user?.id;
 }
 
-function findByEmail(tx: Tx, email: string): User | undefined {
-  return tx.select().from(users).where(sql`lower(${users.email}) = ${email}`).get();
+/** A stored user whose email is one of the identity's logins (profile email first, then the Moodle username). */
+function findByLogin(tx: Tx, logins: readonly string[]): User | undefined {
+  for (const login of logins) {
+    const user = tx.select().from(users).where(sql`lower(${users.email}) = ${login}`).get();
+    if (user) return user;
+  }
+  return undefined;
 }
 
-function isBootstrapCandidate(tx: Tx, email: string): boolean {
+function isBootstrapCandidate(tx: Tx, logins: readonly string[]): boolean {
   const configured = process.env.ROSGRADER_BOOTSTRAP_ADMIN_EMAIL;
-  if (!configured || normalizeEmail(configured) !== email) return false;
+  if (!configured || !logins.includes(normalizeEmail(configured))) return false;
   return !tx.select({ id: users.id }).from(users).where(eq(users.role, "admin")).get();
 }
 
@@ -87,7 +93,7 @@ function admitExisting(tx: Tx, user: User, identity: VerifiedIdentity, email: st
   return { ok: true, userId: user.id, via: "existing" };
 }
 
-function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, now: Date): AdmitResult {
+function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {
   const invite = findInviteByToken(tx, token);
   if (!invite) return refuse(tx, email, "not_invited", now);
   const status = inviteStatus(invite, now);
@@ -99,7 +105,7 @@ function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: 
   if (!creator || !creator.active || creator.role !== "admin") {
     return refuse(tx, email, "invite_revoked", now, invite.id);
   }
-  if (invite.boundEmail && normalizeEmail(invite.boundEmail) !== email) {
+  if (invite.boundEmail && !logins.includes(normalizeEmail(invite.boundEmail))) {
     return refuse(tx, email, "email_mismatch", now, invite.id);
   }
   if (identityConflict(tx, undefined, identity)) return refuse(tx, email, "identity_mismatch", now, invite.id);
@@ -117,18 +123,20 @@ function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: 
 }
 
 /**
- * Login gate (PLAN §3 "Admins & access"): bootstrap admin → active user → valid invite → refuse.
+ * Login gate (PLAN §3 "Admins & access"): bootstrap admin → active user → valid invite → refuse. An account matches
+ * by its Moodle profile email or its Moodle username (Microsoft's login can differ from the profile email).
  * Runs in one IMMEDIATE transaction so an invite can be redeemed only once, even under concurrency.
  */
 export function admitIdentity(db: Db, identity: VerifiedIdentity, inviteToken?: string | null, now: Date = new Date()): AdmitResult {
   const email = normalizeEmail(identity.email);
+  const logins = identityLogins(identity);
   try {
     return db.transaction(
       (tx) => {
-        const existing = findByEmail(tx, email);
-        if (isBootstrapCandidate(tx, email)) return bootstrap(tx, existing, identity, email, now);
+        const existing = findByLogin(tx, logins);
+        if (isBootstrapCandidate(tx, logins)) return bootstrap(tx, existing, identity, email, now);
         if (existing) return admitExisting(tx, existing, identity, email, now);
-        if (inviteToken) return redeemInvite(tx, inviteToken, identity, email, now);
+        if (inviteToken) return redeemInvite(tx, inviteToken, identity, email, logins, now);
         return refuse(tx, email, "not_invited", now);
       },
       { behavior: "immediate" },
