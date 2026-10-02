@@ -15,7 +15,7 @@ describe("proxy", () => {
   });
 
   it("lets public pages through without a cookie", () => {
-    for (const path of ["/login", "/invite/abc", "/not-invited", "/about", "/mockup/queue", "/logout", "/"]) {
+    for (const path of ["/login", "/invite/abc", "/not-invited", "/about", "/mockup/queue", "/logout", "/healthz", "/"]) {
       expect(proxy(request(path)).headers.get("location")).toBeNull();
     }
   });

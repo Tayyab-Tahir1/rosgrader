@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Logo } from "@/components/brand/Logo";
 import { MakerCredit } from "@/components/brand/MakerCredit";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
+import { appVersion, formatVersion } from "@/lib/version";
 
 export const metadata: Metadata = { title: "About" };
 
@@ -14,6 +15,7 @@ const FACTS: [string, string][] = [
 ];
 
 export default function AboutPage() {
+  const facts: [string, string][] = [...FACTS, ["Version", formatVersion(appVersion(), { withSha: true })]];
   return (
     <div className="min-h-dvh bg-bg">
       <header className="flex h-[var(--bar-h)] items-center justify-between border-b border-rule bg-surface px-4">
@@ -28,10 +30,10 @@ export default function AboutPage() {
           One place to grade IAS0220: open a student, see what&apos;s wrong, confirm, save.
         </p>
         <dl className="mt-8 divide-y divide-rule border-y border-rule">
-          {FACTS.map(([term, text]) => (
+          {facts.map(([term, text]) => (
             <div key={term} className="grid gap-1 py-3 sm:grid-cols-[10rem_1fr] sm:gap-4">
               <dt className="text-[0.8125rem] font-medium text-ink-2">{term}</dt>
-              <dd className="text-[0.8125rem]">{text}</dd>
+              <dd className="text-[0.8125rem]" data-testid={term === "Version" ? "about-version" : undefined}>{text}</dd>
             </div>
           ))}
         </dl>

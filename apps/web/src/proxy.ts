@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { SESSION_TTL_MS, secureCookies, sessionCookieName, sessionCookieOptions } from "@/lib/auth/cookie";
 import { buildCsp, newNonce } from "@/lib/security/csp";
 
-const PUBLIC_PREFIXES = ["/login", "/invite/", "/not-invited", "/about", "/mockup", "/logout"];
+const PUBLIC_PREFIXES = ["/login", "/invite/", "/not-invited", "/about", "/mockup", "/logout", "/healthz"];
 
 function isPublic(pathname: string): boolean {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(p.endsWith("/") ? p : `${p}/`));
