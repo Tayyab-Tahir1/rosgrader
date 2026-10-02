@@ -27,7 +27,8 @@ Relay (`~/.config/rosgrader/relay.env`, mode 0600; template `services/relay/.env
 | `RELAY_MAX_CONCURRENT` | `2` | Running attempts at once (more → HTTP 429 `busy`). |
 | `RELAY_RATE_PER_EMAIL` / `RELAY_RATE_EMAIL_WINDOW_MS` | `5` / `300000` | Per-email sliding window (→ HTTP 429 `rate_limited` with `Retry-After`). |
 | `RELAY_RATE_GLOBAL` / `RELAY_RATE_WINDOW_MS` | `20` / `900000` | Global sliding window. |
-| `RELAY_WAIT_TIMEOUT_MS` | `60000` | Longest wait on one MFA page (number match, push, code entry) → `mfa_timeout (idle:<page>)`. Other pages: 20 s. |
+| `RELAY_WAIT_TIMEOUT_MS` | `60000` | Longest wait on one MFA page (number match, push, code entry, phone call, the method chooser) → `mfa_timeout (idle:<page>)`. Other pages: 20 s. |
+| `RELAY_TRACE_PROOFS` | `0` | `1` adds two log lines for live checks (S16): `driver.other_way_shape` (the links and buttons on a passkey page) and `driver.proofs_shape` (Microsoft's method list and its options). They hold only tag names, ids, roles and `data-value`s, **never text**. Turn it off again after the check. |
 | `RELAY_HUMAN_DELAY_MS` | `350-1100` | Random pause before each type/click. |
 | `DEBUG` | — | Must **not** contain `pw:` (Playwright API logs would print typed text); the relay refuses to start. |
 
@@ -104,7 +105,9 @@ it and the site, the token must belong to the `moodle_mobile_app` service (its s
 
 JSON lines on stdout. Events: `attempt.start` (attempt id + 12-hex **hash** of the email), `attempt.state`,
 `driver.page` (`kind` + `origin` of every page seen), `driver.launch`, `attempt.done`, `attempt.error` (`code`,
-`detail`), `attempt.rate_limited`, `attempt.busy`, `http.unauthorized`. Passwords, tokens, email addresses and
+`detail`), `attempt.rate_limited`, `attempt.busy`, `http.unauthorized`. S16 adds `driver.other_way` (the passkey
+page's other way was clicked), `driver.method` (`type` picked, by the relay or the user), `attempt.choose` (`type`)
+and `attempt.choose_refused` (an id that was not offered; nothing of it is logged). Passwords, tokens, email addresses and
 page URLs with query strings are never logged; a redactor also scrubs each attempt's password (plain and
 JSON-escaped, reference-counted, only secrets of ≥ 8 characters) from every line while it runs (tested:
 `test/driver.test.ts` › "the password never appears in logs or attempt state", `test/logger.test.ts`).
@@ -121,8 +124,33 @@ No tracing, video, HAR or screenshots are ever recorded.
    recognition; the first rule with a visible selector or matching text wins). Rules marked `?` are best guesses.
 4. Mirror the change in the synthetic replica under `test/pages/` (same ids/texts) and run
    `npm run lint && npm run typecheck && npm test`.
-5. Restart the unit. While it is broken, admins can turn on **Admin → Users & invites → Sign-in options → manual
-   sign-in** (or set `ROSGRADER_MANUAL_LOGIN=1`) so people can sign in with a pasted Moodle token link.
+5. Restart the unit. While it is broken, people can use Sign in with Microsoft where it is configured. (The manual
+   token sign-in still exists behind its admin switch, default off; the sign-in flow never points users to it.)
+
+## Passkeys and the method chooser (S16)
+
+Microsoft offers a passkey first when the account has one (system-preferred MFA). A passkey can't be relayed, so:
+
+1. On a passkey page the relay clicks the other way **once per attempt**: `#signInAnotherWay` first, otherwise a link
+   or button whose text is "Other ways to sign in", "Sign in another way", "I can't use my passkey", "Use another
+   method" or "Use your password". No such control → `needs_browser` / `passkey`; it leads back to a passkey page
+   → `needs_browser` / `passkey_loop`.
+2. On "Verify your identity" it reads the options as `{id, type, label}`: `id` = the option's `data-value`, `type` =
+   `push` (PhoneAppNotification), `app_code` (PhoneAppOTP, SoftwareTokenBasedTOTP), `sms` (OneWaySMS), `call`
+   (TwoWayVoice*). The label is Microsoft's own text, masked (digit runs, phone numbers, emails → •••) and cut to 80
+   characters. Passkey, FIDO, Windows Hello, security-key and unknown options are dropped.
+3. None left → `needs_browser` / `no_relayable_method`. One → picked automatically. Several → the state
+   `choose_method` until the user picks (`POST /attempts/:id/choose {id}`; ids that were not offered get 400 and an
+   `attempt.choose_refused` line), at most `RELAY_WAIT_TIMEOUT_MS`.
+4. The web app remembers the **type** last picked in the user's own browser (`rg_method`, httpOnly, SameSite=Lax, 180
+   days; nothing on the server) and sends it as `preferredMethod`: the relay picks that type when it is offered and
+   shows the chooser otherwise. "Use a different method next time" deletes the cookie.
+5. SMS ends on the code page (`totp_required` with `via: "sms"`), a call on `call_wait` until it is answered.
+
+When `needs_browser` remains and Sign in with Microsoft is configured, the web app hands over to Microsoft (S14).
+Otherwise it shows a self-help message: add or keep Microsoft Authenticator (notification) at
+mysignins.microsoft.com/security-info. The selectors and texts for all of this are marked `?` in `src/selectors.ts`
+until the live check (`RELAY_TRACE_PROOFS=1`, see the live-test runbook) confirms them.
 
 ## Known failure modes
 
@@ -131,7 +159,8 @@ No tracing, video, HAR or screenshots are ever recorded.
 | `bad_credentials` | Wrong password or unknown account (`#passwordError` / `#usernameError`). | User retries (5 per 15 min). |
 | `bad_credentials` right at the first Microsoft page, `driver.page` shows `kind=email` with `inputs` `i0116`, `i0118` | Microsoft's combined page (email and password boxes together). The driver fills both and clicks Next; if it ever logs `kind=password` for that page it typed only the password and Microsoft answered `#usernameError`. | Compare `inputs` in the `driver.page` log with the selectors in `src/selectors.ts`. |
 | `mfa_denied` / `mfa_timeout` | Denied in Authenticator, not answered (Microsoft's timeout, or ours after 60 s on one MFA page: detail `idle:<page>`), or 3 wrong codes. | User retries and approves. |
-| `unsupported_mfa` | Only FIDO key / Windows Hello / other methods offered. | Manual token sign-in. |
+| `needs_browser` + `passkey` / `passkey_loop` / `no_relayable_method` | A passkey page with no other way, an other way that leads back to a passkey, or a method list with only passkey / FIDO / Windows Hello / unknown options (S16). | Microsoft configured: the web app hands over to Microsoft. Otherwise the user adds or keeps Microsoft Authenticator at mysignins.microsoft.com/security-info. If the user has Authenticator and still sees this, run the live check with `RELAY_TRACE_PROOFS=1` and compare the shapes with `src/selectors.ts`. |
+| `mfa_timeout` + `idle:proof_choice` / `idle:call` | The method chooser was not answered, or a call was not answered, within `RELAY_WAIT_TIMEOUT_MS`. | User retries. |
 | `interaction_required` + `proof_up` | "More information required" (security-info registration). | User finishes it at moodle.taltech.ee in their browser. |
 | `interaction_required` + `blocked` / `ms_error` | Conditional access, locked account, AADSTS error. | User signs in normally once / contacts TalTech IT. |
 | `interaction_required` + `unexpected_page` or `stuck:*` | Only on a page whose origin is not in `RELAY_IDP_ORIGINS`. On allow-listed origins an unknown page (or a known page that does not go away) is shown to the user as a **guided step** instead: a viewport screenshot (password boxes painted over), masked texts and numbered controls; the user clicks a button/link or types into a text field, one action a second, and the attempt is extended when an action changes the page (4 min at most in total); a step nobody acts on for 60 s ends as `mfa_timeout` / `idle:guided`; a page whose frames hold inputs is not shown (`frame_input`). Main-frame navigations to origins outside the allow-list are blocked before any request (`untrusted_origin`). The log shows `driver.guided_step` (masked headings), `attempt.guided_action` (step, control kind) and, on every page change, `driver.page` with the masked title, headings, labels and input ids. The web app audits `login.guided_step` (masked headings only). | Read the masked headings in the log, then add the page to the selector table so it is handled without the user. |

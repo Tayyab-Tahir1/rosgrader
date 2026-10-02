@@ -83,7 +83,7 @@ describe("RelayLogin", () => {
   });
 
   it("submits a TOTP code, and cancel returns to the form", async () => {
-    const calls = mockServer([{ state: "totp_required", retry: false }]);
+    const calls = mockServer([{ state: "totp_required", retry: false, via: "app" }]);
     render(<RelayLogin />);
     await signIn();
     await act(() => vi.advanceTimersByTimeAsync(1100));
@@ -278,6 +278,89 @@ describe("RelayLogin", () => {
     mockServer([]);
     render(<RelayLogin manualHref="/login/manual" />);
     expect(screen.getByRole("link", { name: /Moodle token link/ })).toHaveAttribute("href", "/login/manual");
+  });
+});
+
+describe("choose a sign-in method (S16)", () => {
+  const options = [
+    { id: "PhoneAppNotification", type: "push" as const, label: "Approve a request on my Microsoft Authenticator app" },
+    { id: "OneWaySMS", type: "sms" as const, label: "Text •••" },
+    { id: "TwoWayVoiceMobile", type: "call" as const, label: "Call •••" },
+  ];
+
+  it("lists Microsoft's labels as buttons, sends only the id of the one picked (keyboard works), then shows the next step", async () => {
+    const calls = mockServer([{ state: "choose_method", options }, { state: "mfa_number", number: "62", remembered: true }]);
+    render(<RelayLogin />);
+    await signIn();
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    expect(await screen.findByRole("heading", { name: "Choose how to verify" })).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Verification methods" });
+    expect(Array.from(list.querySelectorAll("button")).map((b) => b.textContent)).toEqual(options.map((o) => o.label));
+    const push = screen.getByRole("button", { name: options[0].label });
+    push.focus();
+    expect(push).toHaveFocus();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(calls.some((c) => c.url === "/login/relay/choose" && c.body === JSON.stringify({ id: "PhoneAppNotification" }))).toBe(true));
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    expect(await screen.findByTestId("mfa-number")).toHaveTextContent("62");
+  });
+
+  it("says when the picked option is gone", async () => {
+    mockServer([{ state: "choose_method", options }]);
+    render(<RelayLogin />);
+    await signIn();
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    vi.mocked(fetch).mockImplementationOnce(async () => Response.json({ result: "invalid" }, { status: 400 }));
+    fireEvent.click(await screen.findByRole("button", { name: "Text •••" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("no longer offered");
+  });
+
+  it("the code view names where the code comes from", async () => {
+    mockServer([{ state: "totp_required", retry: false, via: "sms" }]);
+    render(<RelayLogin />);
+    await signIn();
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    expect(await screen.findByText("Enter the code we texted to you.")).toBeInTheDocument();
+    cleanup();
+    mockServer([{ state: "totp_required", retry: false, via: "app" }]);
+    render(<RelayLogin />);
+    await signIn();
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    expect(await screen.findByText("Enter the code from your authenticator app.")).toBeInTheDocument();
+  });
+
+  it("call wait: asks to answer the call and press #", async () => {
+    mockServer([{ state: "call_wait" }]);
+    render(<RelayLogin />);
+    await signIn();
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    expect(await screen.findByRole("heading", { name: "Answer the call" })).toBeInTheDocument();
+    expect(screen.getByText(/press # to approve/)).toBeInTheDocument();
+  });
+
+  it("'Use a different method next time' forgets the remembered method and hides itself", async () => {
+    const calls = mockServer([{ state: "push_wait", remembered: true }]);
+    render(<RelayLogin />);
+    await signIn();
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    fireEvent.click(await screen.findByRole("button", { name: "Use a different method next time" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/login/relay/method" && c.method === "DELETE")).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Use a different method next time" })).toBeNull());
+  });
+
+  it("nothing relayable left, no hand-off: the self-help message links to Security info (no manual sign-in)", async () => {
+    mockServer([{ state: "failed", code: "needs_browser", message: "x" }]);
+    render(<RelayLogin />);
+    await signIn();
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Your account only offers a passkey here, which can't be used through ROSGrader.");
+    expect(alert).toHaveTextContent("add or keep Microsoft Authenticator (notification), then try again.");
+    expect(alert).not.toHaveTextContent(/manual/i);
+    const link = screen.getByRole("link", { name: /mysignins\.microsoft\.com\/security-info/ });
+    expect(link).toHaveAttribute("href", "https://mysignins.microsoft.com/security-info");
+    expect(link).toHaveAttribute("rel", "noreferrer noopener");
   });
 });
 

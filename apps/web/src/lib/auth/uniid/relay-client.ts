@@ -1,4 +1,5 @@
-import type { GuidedStepView } from "./view";
+import type { MethodType } from "./method-cookie";
+import type { GuidedStepView, MethodOptionView } from "./view";
 
 /** Typed HTTP client for services/relay (loopback, shared-secret header). Uses fetch only. */
 
@@ -19,7 +20,9 @@ export type RelayStatus =
   | { state: "credentials_sent" }
   | { state: "mfa_number"; number: string }
   | { state: "push_wait" }
-  | { state: "totp_required"; retry: boolean }
+  | { state: "totp_required"; retry: boolean; via?: "sms" | "app" }
+  | { state: "choose_method"; options: MethodOptionView[] }
+  | { state: "call_wait" }
   | { state: "guided_step"; step: GuidedStepView }
   | { state: "done"; token: string; privateToken?: string }
   | { state: "done"; consumed: true }
@@ -62,10 +65,11 @@ export class RelayClient {
     });
   }
 
-  async create(email: string, password: string): Promise<CreateAttemptResult> {
+  /** `preferredMethod`: the type this browser picked last time (S16); the relay picks it again when offered. */
+  async create(email: string, password: string, preferredMethod?: MethodType): Promise<CreateAttemptResult> {
     let response: Response;
     try {
-      response = await this.call("/attempts", { method: "POST", json: { email, password } });
+      response = await this.call("/attempts", { method: "POST", json: { email, password, ...(preferredMethod ? { preferredMethod } : {}) } });
     } catch {
       return { ok: false, error: "unavailable" };
     }
@@ -106,6 +110,18 @@ export class RelayClient {
 
   guided(attemptId: string, action: GuidedActionRequest): Promise<CommandResult> {
     return this.command(`/attempts/${encodeURIComponent(attemptId)}/guided`, action);
+  }
+
+  /** Pick one of the offered methods; an accepted choice comes back with its type. */
+  async choose(attemptId: string, id: string): Promise<{ result: CommandResult; type?: string }> {
+    try {
+      const response = await this.call(`/attempts/${encodeURIComponent(attemptId)}/choose`, { method: "POST", json: { id } });
+      const body = (await response.json().catch(() => ({}))) as { result?: CommandResult; type?: unknown };
+      const result = body.result ?? (response.status === 404 ? "not_found" : "unavailable");
+      return typeof body.type === "string" ? { result, type: body.type } : { result };
+    } catch {
+      return { result: "unavailable" };
+    }
   }
 
   useCode(attemptId: string): Promise<CommandResult> {

@@ -14,6 +14,7 @@ import { auditGuidedStep } from "@/lib/auth/uniid/guided";
 import { finishUniIdLogin } from "@/lib/auth/uniid/finish";
 import { handoffIfNeeded } from "@/lib/auth/uniid/handoff";
 import { type LoginErrorCode, loginErrorMessage } from "@/lib/auth/uniid/messages";
+import { methodCookieName, readMethod } from "@/lib/auth/uniid/method-cookie";
 import { type ResolvedIdentity } from "@/lib/auth/uniid/moodle-identity";
 import { type UniIdProgress, UniIdRelayProvider } from "@/lib/auth/uniid/relay-provider";
 import { startUniIdAttempt } from "@/lib/auth/uniid/start";
@@ -88,7 +89,9 @@ export async function POST(request: Request) {
 
   const store = await cookies();
   const previous = openAttempt(store.get(attemptCookieName())?.value);
-  const outcome = await startUniIdAttempt(getDb(), UniIdRelayProvider.fromEnv(), { email, password, invite, next, ...(connect ? { connect } : {}) }, previous);
+  const preferredMethod = readMethod(store.get(methodCookieName())?.value);
+  const input = { email, password, invite, next, ...(connect ? { connect } : {}), ...(preferredMethod ? { preferredMethod } : {}) };
+  const outcome = await startUniIdAttempt(getDb(), UniIdRelayProvider.fromEnv(), input, previous);
   await settleAfter(started);
   switch (outcome.kind) {
     case "started":
@@ -141,6 +144,8 @@ export async function GET(request: Request) {
   const { progress, expiresAt } = await provider.progress(pending.attemptId, seenStep);
   const handedOff = await browserOnly(provider, pending, progress);
   if (handedOff) return handedOff;
+  // Only whether one is remembered goes to the page (to offer "Use a different method next time"), never which.
+  const remembered = readMethod(store.get(methodCookieName())?.value) ? { remembered: true } : {};
   switch (progress.state) {
     case "guided_step":
       // Audited once per (attempt, step) on this server, whatever step number the browser claims to have seen.
@@ -149,11 +154,15 @@ export async function GET(request: Request) {
     case "working":
       return view({ state: "working", expiresAt });
     case "mfa_number":
-      return view({ state: "mfa_number", number: progress.number, expiresAt });
+      return view({ state: "mfa_number", number: progress.number, expiresAt, ...remembered });
     case "push_wait":
-      return view({ state: "push_wait", expiresAt });
+      return view({ state: "push_wait", expiresAt, ...remembered });
     case "totp_required":
-      return view({ state: "totp_required", retry: progress.retry, expiresAt });
+      return view({ state: "totp_required", retry: progress.retry, via: progress.via, expiresAt, ...remembered });
+    case "choose_method":
+      return view({ state: "choose_method", options: progress.options, expiresAt, ...remembered });
+    case "call_wait":
+      return view({ state: "call_wait", expiresAt, ...remembered });
     case "failed":
       store.delete(attemptCookieDeletion());
       return failed(progress.code);

@@ -97,4 +97,19 @@ describe("relay HTTP API", () => {
     expect((await call(base, "/attempts/unknown/totp", { method: "POST", json: { code: "123456" } })).status).toBe(404);
     expect((await call(base, "/other")).status).toBe(404);
   });
+
+  it("passes preferredMethod through and routes the choice of method (S16)", async () => {
+    h = await harness();
+    const base = await serve(h.manager, h.logs);
+    const created = await call(base, "/attempts", { method: "POST", json: { email: "pk.choice@example.test", password: PASSWORD, preferredMethod: "call" } });
+    const { attemptId } = (await created.json()) as { attemptId: string };
+    for (let i = 0; i < 400; i++) {
+      const view = (await (await call(base, `/attempts/${attemptId}`)).json()) as { status: { state: string } };
+      if (view.status.state === "call_wait") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect((await (await call(base, `/attempts/${attemptId}`)).json()).status).toEqual({ state: "call_wait" });
+    expect((await call(base, `/attempts/${attemptId}/choose`, { method: "POST", json: { id: "OneWaySMS" } })).status).toBe(409);
+    expect((await call(base, "/attempts/unknown/choose", { method: "POST", json: { id: "OneWaySMS" } })).status).toBe(404);
+  });
 });

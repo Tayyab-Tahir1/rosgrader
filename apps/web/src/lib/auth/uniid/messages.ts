@@ -23,16 +23,24 @@ export type LoginErrorCode =
   | "password_disabled"
   | "use_microsoft";
 
+/** Where a TalTech user adds or keeps Microsoft Authenticator (S16 self-help, linked top-level from the message). */
+export const SECURITY_INFO_URL = "https://mysignins.microsoft.com/security-info";
+
+/** Nothing relayable is left (only a passkey) and Sign in with Microsoft is not configured: what the user can do. */
+const PASSKEY_ONLY =
+  "Your account only offers a passkey here, which can't be used through ROSGrader. Open mysignins.microsoft.com/security-info, add or keep Microsoft Authenticator (notification), then try again.";
+
+/** Codes that end with the self-help message above. */
+export const SELF_HELP_CODES: readonly string[] = ["needs_browser", "unsupported_mfa"];
+
 export const LOGIN_ERRORS: Record<LoginErrorCode, string> = {
   bad_credentials: "That Uni-ID email or password wasn't accepted. Check them and try again.",
   mfa_denied: "The sign-in request was denied in Microsoft Authenticator. If that wasn't you, tell an admin.",
   mfa_timeout: "The Authenticator request wasn't answered in time. Start again and approve it on your phone.",
-  unsupported_mfa:
-    "Your account asks for a verification method this page can't relay (for example a security key). Use the manual sign-in or ask an admin.",
+  unsupported_mfa: PASSKEY_ONLY,
   interaction_required:
     "Microsoft asked for an extra step (for example updating your security info). Finish it at moodle.taltech.ee in your own browser, then try again.",
-  needs_browser:
-    "Microsoft asked for a step this page can't do for you (for example a passkey or security key). Use the manual sign-in or ask an admin.",
+  needs_browser: PASSKEY_ONLY,
   moodle_error: "Moodle didn't complete the sign-in. Try again in a minute; if it keeps failing, ask an admin.",
   timeout: "The sign-in took too long and was stopped. Please try again.",
   cancelled: "Sign-in cancelled.",

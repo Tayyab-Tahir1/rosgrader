@@ -32,6 +32,12 @@ const users: Record<string, FakeUser> = {
   "relay.alias@example.test": account("none", 910004, "relay.alias", "Relay Alias", "relay.other@example.test"),
   // After the password Microsoft asks for a passkey: the relay can't, so the web app hands over to Microsoft (S14).
   "relay.passkey@example.test": account("passkey", 910006, "relay.passkey", "Relay Passkey", "relay.passkey@example.test"),
+  // S16: a passkey first, then "Other ways to sign in" → the method list the user picks from.
+  "relay.choose@example.test": {
+    ...account("passkey", 910007, "relay.choose", "Relay Choose", "relay.choose@example.test"),
+    otherWay: "proofs",
+    proofs: ["Passkey", "PhoneAppNotification", "PhoneAppOTP", "OneWaySMS", "TwoWayVoiceMobile"],
+  },
 };
 
 async function main(): Promise<void> {

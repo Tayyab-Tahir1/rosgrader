@@ -21,13 +21,14 @@ const manager = new AttemptManager(
     wwwroot: config.wwwroot,
     idpOrigins: config.idpOrigins,
     timing: config.timing,
+    traceProofs: config.traceProofs,
   }),
   log,
   config.limits,
 );
 const server = createRelayServer(manager, config.secret, log);
 server.listen(config.port, config.host, () => {
-  log.info("relay.listening", { host: config.host, port: config.port, moodle: config.wwwroot, channel: config.channel || "chromium" });
+  log.info("relay.listening", { host: config.host, port: config.port, moodle: config.wwwroot, channel: config.channel || "chromium", traceProofs: config.traceProofs });
 });
 
 function shutdown(signal: string): void {

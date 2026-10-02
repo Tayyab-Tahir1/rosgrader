@@ -35,6 +35,15 @@ export const USERS: Record<string, FakeUser> = {
   "guided@example.test": user("guided", 11),
   "guidedframe@example.test": user("guided_frame", 12),
   "passkey@example.test": user("passkey", 13),
+  // S16: the passkey page's other way, the method list and the methods behind it.
+  "pk.choice@example.test": user("passkey", 14, { otherWay: "proofs", proofs: ["Passkey", "PhoneAppNotification", "PhoneAppOTP", "OneWaySMS", "TwoWayVoiceMobile", "FidoKey"] }),
+  "pk.push@example.test": user("passkey", 15, { otherWay: "proofs", proofs: ["PhoneAppNotification", "FidoKey"] }),
+  "pk.text@example.test": user("passkey", 16, { otherWay: "text", proofs: ["PhoneAppNotification"] }),
+  "pk.loop@example.test": user("passkey", 17, { otherWay: "loop" }),
+  "pk.fido@example.test": user("passkey", 18, { otherWay: "proofs", proofs: ["FidoKey", "Passkey"] }),
+  "pk.sms@example.test": user("passkey", 19, { otherWay: "proofs", proofs: ["OneWaySMS"] }),
+  "pk.call@example.test": user("passkey", 20, { otherWay: "proofs", proofs: ["TwoWayVoiceMobile"] }),
+  "passwordless@example.test": user("passwordless", 21),
 };
 
 export interface Harness {
@@ -50,6 +59,7 @@ export async function harness(
   limits: Partial<AttemptLimits> = {},
   idp: "fake" | "untrusted" = "fake",
   timing: Partial<DriverTiming> = {},
+  traceProofs = false,
 ): Promise<Harness> {
   const fake = await new FakeSso({ users: USERS, ...options }).start();
   const logs: string[] = [];
@@ -61,6 +71,7 @@ export async function harness(
     wwwroot: fake.moodleUrl,
     idpOrigins: idp === "fake" ? [new URL(fake.idpUrl).origin] : ["https://login.microsoftonline.com"],
     timing: { ...FAST, ...timing },
+    traceProofs,
     launch: async (o) => {
       const browser = await chromium.launch({ channel: o.channel || undefined, headless: o.headless });
       browsers.push(browser);
@@ -101,8 +112,8 @@ export async function waitFor(
 export const isState = (state: string) => (view: AttemptView) => view.status.state === state;
 export const settled = (view: AttemptView) => view.status.state === "done" || view.status.state === "error";
 
-export function start(manager: AttemptManager, email: string, password = PASSWORD): string {
-  const result = manager.create(email, password);
+export function start(manager: AttemptManager, email: string, password = PASSWORD, preferredMethod?: string): string {
+  const result = manager.create(email, password, { preferredMethod });
   if (!result.ok) throw new Error(`create failed: ${result.code}`);
   return result.attemptId;
 }

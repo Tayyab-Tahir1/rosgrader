@@ -45,9 +45,9 @@ describe("rate limits and concurrency", () => {
   it("per-email window is shorter than the global one (5 per 5 min by default)", () => {
     expect(DEFAULT_LIMITS).toMatchObject({ perEmail: 5, emailWindowMs: 5 * 60_000, windowMs: 15 * 60_000 });
     const { m } = manager({ perEmail: 1, emailWindowMs: 1000, global: 100, maxConcurrent: 10 });
-    expect(m.create("a@example.test", "x", 0).ok).toBe(true);
-    expect(m.create("a@example.test", "x", 500)).toMatchObject({ ok: false, code: "rate_limited", retryAfterSec: 1 });
-    expect(m.create("a@example.test", "x", 1001).ok).toBe(true);
+    expect(m.create("a@example.test", "x", {}, 0).ok).toBe(true);
+    expect(m.create("a@example.test", "x", {}, 500)).toMatchObject({ ok: false, code: "rate_limited", retryAfterSec: 1 });
+    expect(m.create("a@example.test", "x", {}, 1001).ok).toBe(true);
     m.close();
   });
 
@@ -94,6 +94,12 @@ describe("config", () => {
     expect(c.idpOrigins).toEqual(["https://login.microsoftonline.com", "https://login.microsoft.com"]);
     expect(c.limits).toMatchObject({ attemptTimeoutMs: 180_000, maxConcurrent: 2, perEmail: 5, emailWindowMs: 300_000 });
     expect(c.timing.waitMs).toBe(60_000);
+    expect(c.traceProofs).toBe(false);
+  });
+
+  it("RELAY_TRACE_PROOFS=1 turns on the structure-only proof trace", () => {
+    expect(loadConfig({ ...base, RELAY_TRACE_PROOFS: "1" }).traceProofs).toBe(true);
+    expect(loadConfig({ ...base, RELAY_TRACE_PROOFS: "yes" }).traceProofs).toBe(false);
   });
 
   it("requires a long shared secret", () => {
