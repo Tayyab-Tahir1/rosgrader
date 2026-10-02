@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Logo } from "@/components/brand/Logo";
 import { MakerCredit } from "@/components/brand/MakerCredit";
+import { appVersion, formatVersion } from "@/lib/version";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import type { NavItem } from "./nav";
 import { SideNav } from "./SideNav";
@@ -54,7 +55,10 @@ export function AppShell(props: AppShellProps) {
       </div>
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-rule bg-surface px-4 py-1.5">
         <MakerCredit />
-        {footerNote && <span className="text-xs text-ink-3">{footerNote}</span>}
+        <span className="text-xs text-ink-3">
+          {footerNote && <>{footerNote} · </>}
+          <span data-testid="app-version">{formatVersion(appVersion())}</span>
+        </span>
       </footer>
     </div>
   );
