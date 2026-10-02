@@ -1,5 +1,8 @@
 # S13 brief — worker `rosgrader-s13-ops` (Sonnet high, local session; works on newpc over SSH) — portable deploy, stable address, short link, installable app, automatic cleanup
 
+> **Update 2026-10-03 (supervisor):** worker is `rosgrader-s13-portability` (Opus medium), branch **`s13-portability`** (worktree `/Volumes/PortableSSD/Projects/IAS0220_grading-s13`), not `s13-ops`. **No newpc access at all in this session** (it runs overnight without the user): build and test everything locally; write every newpc step (Tailscale short name, Funnel, first export/import) as exact commands in the runbook for the user to approve and run later. Start after S18 is merged (shared `lib/files/**`); the supervisor tells you when. `ROSGRADER_SAFE_*` and mail are configured on newpc now; S18 adds `.view.zip` caches and archive temp dirs under `DATA_DIR/tmp` — retention must cover those.
+
+
 **Goal (one line):** ROSGrader can move to another machine with one export and one import, keeps the same address,
 is easy to reach (short link, installable app), and cleans up its own files so the disk never fills up.
 
