@@ -21,9 +21,10 @@ UMask=0077
 LimitCORE=0
 # The sandbox (bubblewrap + systemd-run --user --scope) needs unprivileged user namespaces, so no
 # NoNewPrivileges here; student code only ever runs inside bwrap with --clearenv.
+# No PrivateTmp either: in a user manager it puts the service in its own user namespace, where bwrap fails with EPERM
+# (verified on newpc). The sandbox has its own tmpfs.
 MemoryMax=2G
 TasksMax=512
-PrivateTmp=yes
 
 [Install]
 WantedBy=rosgrader.target
