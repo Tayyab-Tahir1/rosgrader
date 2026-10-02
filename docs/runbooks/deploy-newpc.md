@@ -64,6 +64,7 @@ Run these on newpc (`ssh newpc`) from a checkout of the repo (any branch or tag;
 1. **Prerequisites** (once, needs sudo — run by the person at the keyboard):
    ```bash
    sudo apt install python3.12-venv                                   # the checker venv
+   sudo apt install libarchive-tools                                  # bsdtar: opens .rar / .7z submissions (S18)
    sudo cp deploy/apparmor/rosgrader-bwrap /etc/apparmor.d/rosgrader-bwrap
    sudo apparmor_parser -r /etc/apparmor.d/rosgrader-bwrap            # lets bwrap use user namespaces
    loginctl enable-linger "$USER"                                     # user services survive logout and start at boot
@@ -94,6 +95,24 @@ Run these on newpc (`ssh newpc`) from a checkout of the repo (any branch or tag;
 build as `skipped` with a reason. Verify after installing the profile: `GET http://127.0.0.1:7791/health` shows
 `build_available: true`, and an analysis with `build: true` on a fixture returns `build.status: "ok"`. Remove the
 profile with `sudo apparmor_parser -R /etc/apparmor.d/rosgrader-bwrap && sudo rm /etc/apparmor.d/rosgrader-bwrap`.
+
+## .rar and .7z submissions (bsdtar)
+
+The review page downloads a student's files as soon as the student is opened. A `.rar` or `.7z` is opened with
+`bsdtar` from **libarchive-tools** (`sudo apt install libarchive-tools`, approved for newpc on 2026-10-03): the web
+app lists it first and refuses unsafe archives (more than 5000 entries or 200 MB, `..` or absolute paths, symlinks,
+hard links or devices, password protection), then extracts it into a fresh `DATA_DIR/tmp/archive-*` dir and repacks it
+as `<file>.view.zip` next to the original. A refusal is remembered as `<file>.view-refused`.
+
+bsdtar runs inside the same bwrap as the checker's builds (`--unshare-all --clearenv --die-with-parent`, the archive
+bound read-only, only the temp dir writable) under `prlimit --fsize`; the AppArmor profile above covers it. In
+production it is never run without bwrap and prlimit. `deploy/install.sh` only **warns** when bsdtar is missing; it
+never installs anything. Without bsdtar an archive appears as one file with **Download original**, and admins see
+"Install libarchive-tools to open .rar/.7z".
+
+Check after installing: `bsdtar --version`, then open a student whose submission is a `.rar`: the tree lists its
+files and `ls ~/Projects/rosgrader/shared/data/submissions/<task>/<moodle-id>/<version>/` shows `<file>.view.zip`.
+To make the app retry an archive it refused (for example after a bsdtar upgrade), delete its `<file>.view-refused`.
 
 ### Trust and hardening notes
 

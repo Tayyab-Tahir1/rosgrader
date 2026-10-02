@@ -48,6 +48,10 @@ preflight() {
     || { echo "install.sh: Node >= 20.9 is required" >&2; exit 1; }
   python3 -c 'import ensurepip, venv' 2>/dev/null \
     || { echo "install.sh: python3 venv/ensurepip is missing (sudo apt install python3.12-venv)" >&2; exit 1; }
+  # .rar / .7z submissions are opened with bsdtar (S18). Optional: without it they stay "Download original".
+  # This only warns; it never installs anything (docs/runbooks/deploy-newpc.md has the apt line).
+  command -v "${RG_BSDTAR:-bsdtar}" >/dev/null 2>&1 \
+    || echo "install.sh: WARNING: bsdtar is not installed, so .rar/.7z submissions cannot be opened (sudo apt install libarchive-tools)" >&2
   # The units run `/usr/bin/env node` with PATH=/usr/local/bin:/usr/bin:/bin.
   env -i PATH=/usr/local/bin:/usr/bin:/bin node -v >/dev/null 2>&1 \
     || { echo "install.sh: node is not on the services' PATH (/usr/local/bin:/usr/bin:/bin); install it system-wide" >&2; exit 1; }
