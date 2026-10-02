@@ -1,9 +1,9 @@
-import { CalendarPlus, CircleCheckBig, FileUp, Gavel, Diff, ScrollText, UserCheck, UserMinus } from "lucide-react";
+import { CalendarPlus, CircleCheckBig, Diff, FileUp, Gavel, History, MessageSquareText, ScrollText, UserCheck, UserMinus } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/shell/AppShell";
 import { StatusChip } from "@/components/status/StatusChip";
-import { studentTimeline, type TimelineEvent } from "@/lib/allocation/timeline";
+import { describeEvent, studentTimeline, type TimelineEvent } from "@/lib/allocation/timeline";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { formatDelta, formatPoints } from "@/lib/grades/score";
@@ -60,11 +60,18 @@ function EventLine({ e }: { e: TimelineEvent }) {
           </span>
         </>
       );
-    case "done_mark":
+    case "mark":
       return (
         <>
-          <CircleCheckBig className="size-4 text-graded" aria-hidden />
-          <span>Marked done in the imported workbook</span>
+          {e.done ? <CircleCheckBig className="size-4 text-graded" aria-hidden /> : <MessageSquareText className="size-4 text-ink-3" aria-hidden />}
+          <span>{describeEvent(e)}</span>
+        </>
+      );
+    case "imported_grade":
+      return (
+        <>
+          <History className="size-4 text-ink-3" aria-hidden />
+          <span>{describeEvent(e)}</span>
         </>
       );
     case "adjustment":
