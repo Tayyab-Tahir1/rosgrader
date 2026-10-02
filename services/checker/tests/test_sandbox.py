@@ -131,3 +131,29 @@ def test_refuses_to_run_as_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     called: list[bool] = []
     out = run_build(tmp_path, "p", fake_cfg(tmp_path), lambda *a: called.append(True) or RunResult(0, ""))
     assert out.status == "skipped" and "root" in out.reason and not called
+
+
+def test_sandbox_forbids_nested_user_namespaces(tmp_path: Path) -> None:
+    argv = build_command(fake_cfg(tmp_path), tmp_path / "pkg", "ias0220_912345")
+    assert "--unshare-user" in argv and "--disable-userns" in argv
+    assert argv.index("--unshare-user") < argv.index("--disable-userns")  # bwrap requires the former first
+
+
+def test_nproc_defaults_to_64_and_reads_the_environment(monkeypatch) -> None:
+    monkeypatch.delenv("CHECKER_SANDBOX_NPROC", raising=False)
+    assert SandboxConfig().nproc == 64
+    monkeypatch.setenv("CHECKER_SANDBOX_NPROC", "4096")
+    assert SandboxConfig().nproc == 4096
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-5", "", "12.5", " "])
+def test_invalid_nproc_falls_back_to_64_with_a_warning(monkeypatch, caplog, raw: str) -> None:
+    monkeypatch.setenv("CHECKER_SANDBOX_NPROC", raw)
+    with caplog.at_level("WARNING"):
+        assert SandboxConfig().nproc == 64
+    assert "CHECKER_SANDBOX_NPROC" in caplog.text
+
+
+def test_an_explicit_nproc_wins_over_the_environment(monkeypatch) -> None:
+    monkeypatch.setenv("CHECKER_SANDBOX_NPROC", "4096")
+    assert SandboxConfig(nproc=10).nproc == 10
