@@ -37,6 +37,7 @@ test("creates the layout, the env file (0600) with generated secrets, units, CLI
   assert.equal(value(sb.envFile, "ROSGRADER_BASE_URL"), "https://newpc.tail7ead09.ts.net:8443");
   assert.equal(value(sb.envFile, "ROSGRADER_TRUSTED_PROXY_HOPS"), "1");
   assert.equal(value(sb.envFile, "ROSGRADER_LOGIN_MODE"), "relay");
+  assert.equal(value(sb.envFile, "RELAY_IDP_ORIGINS"), "https://login.microsoftonline.com,https://login.microsoft.com");
   assert.equal(value(sb.envFile, "CHECKER_URL"), "http://127.0.0.1:7791");
   assert.equal(value(sb.envFile, "CHECKER_PORT"), "7791");
   assert.equal(value(sb.envFile, "CHECKER_SANDBOX_NPROC"), "4096", "RLIMIT_NPROC counts the whole uid, not just the sandbox");
@@ -84,6 +85,14 @@ test("a later run fills in only the keys that are missing", () => {
   install(sb);
   assert.equal(value(sb.envFile, "CHECKER_PORT"), "7791");
   assert.equal(value(sb.envFile, "ROSGRADER_SECRET_KEY"), secret);
+});
+
+test("keeps a RELAY_IDP_ORIGINS the operator changed", () => {
+  const sb = sandbox();
+  install(sb);
+  writeFileSync(sb.envFile, readFileSync(sb.envFile, "utf8").replace(/^RELAY_IDP_ORIGINS=.*$/m, "RELAY_IDP_ORIGINS=https://login.microsoftonline.com,https://adfs.example.test"));
+  install(sb);
+  assert.equal(value(sb.envFile, "RELAY_IDP_ORIGINS"), "https://login.microsoftonline.com,https://adfs.example.test");
 });
 
 test("creates the deploy key and ssh alias once, and prints only the public key", () => {
