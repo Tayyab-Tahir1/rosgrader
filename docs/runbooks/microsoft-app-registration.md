@@ -78,9 +78,12 @@ into newpc's settings file, never into chat or the repository.
   Moodle connection: *"This Moodle account isn't yours: its username must be your TalTech username (…)"*). If this
   Moodle's usernames have no domain (`first.last`), set `ROSGRADER_MOODLE_USERNAME_LOCALPART=1` so the UPN's part
   before `@` matches; the Uni-ID live test (`uniid-live-test.md`, step 3.5) shows which applies.
-- **An existing user whose stored email is not their UPN:** in Admin → Users, open the user and set their **TalTech
-  username (UPN)** (only while they are not yet linked to a Microsoft account). Their next Microsoft sign-in then
-  links by that UPN. ROSGrader keeps no Microsoft access or refresh token, only the identity.
+- **An existing user whose stored email is not their UPN:** in Admin → Users, set their **TalTech username (UPN)**,
+  typed twice (only while they are not yet linked to a Microsoft account). Their next Microsoft sign-in then links by
+  that UPN (audited `auth.ms_bound` with `viaAdminSetUpn`). Admins set it for graders and for **themselves only**:
+  another admin's row has no control (`admin_upn_self_only`), so no admin can sign in as another. Every other active
+  admin gets an email (via the outbox, so Safe mode holds it like any mail): "<admin> set the TalTech username of
+  <user> to <upn>". ROSGrader keeps no Microsoft access or refresh token, only the identity.
 
 ## When sign-in with Microsoft fails
 | Message on the sign-in page | Meaning / what to do |
