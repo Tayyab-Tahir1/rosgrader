@@ -8,8 +8,10 @@ import { MAX_ARCHIVE_BYTES, MAX_ENTRIES, isJunkPath, safeEntryPath } from "@/lib
 
 /**
  * .rar and .7z submissions (S18): libarchive's `bsdtar` lists the archive first and refuses anything unsafe, then
- * extracts it into a fresh temp dir and the result is repacked as `<name>.view.zip` next to the original. The viewer
- * and the checker read that zip, so every JSZip limit of submission-view still applies.
+ * extracts it into a fresh temp dir and the result is repacked as `.rosgrader/<name>.view.zip` beside the original.
+ * The viewer and the checker read that zip, so every JSZip limit of submission-view still applies. Students cannot
+ * name a file `.rosgrader/…`: cached names never start with a dot (`safeSegment`), so a submitted `x.rar.view.zip`
+ * never stands in for our view or marker.
  *
  * bsdtar parses untrusted input: on Linux it runs inside bwrap (no network, empty environment, the archive bound
  * read-only, only the temp dir writable) under prlimit; unwrapped only outside production (macOS dev, tests).
@@ -17,10 +19,14 @@ import { MAX_ARCHIVE_BYTES, MAX_ENTRIES, isJunkPath, safeEntryPath } from "@/lib
 
 export const OTHER_ARCHIVE = /\.(rar|7z)$/i;
 export const VIEW_SUFFIX = ".view.zip";
+/** Per version dir: the app's own derived files (views, refusal markers); never a student's file, never checker input. */
+export const VIEW_DIR = ".rosgrader";
 const REFUSED_SUFFIX = ".view-refused";
 
 export const ENCRYPTED_MESSAGE = "This archive is password-protected — download the original instead";
 export const BSDTAR_MISSING_NOTE = "Install libarchive-tools to open .rar/.7z";
+/** A failure that may pass later (sandbox did not start, load, a corrupt read): shown, retried after a back-off. */
+export const TRANSIENT_MESSAGE = "Couldn't open this archive right now — download the original instead";
 
 const REFUSALS = {
   encrypted: ENCRYPTED_MESSAGE,
@@ -50,6 +56,10 @@ export interface ArchiveLimits {
   maxEntries?: number;
   maxBytes?: number;
   timeoutMs?: number;
+  /** Bytes the extraction may write before it is killed (default `maxBytes`). */
+  maxDiskBytes?: number;
+  /** How often that is measured (default 250 ms). */
+  pollMs?: number;
 }
 
 const BIN_DIRS = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"];
@@ -137,7 +147,7 @@ export function sandboxArgv(tools: ArchiveTools, run: { source: string; out?: st
 }
 
 /** The whole environment bsdtar (or prlimit / bwrap) starts with: none of the app's secrets. */
-const SPAWN_ENV = { LC_ALL: "C.UTF-8", PATH: "/usr/bin:/bin", LIBARCHIVE_PASSPHRASE: NO_PASSPHRASE } as unknown as NodeJS.ProcessEnv;
+export const SPAWN_ENV = { LC_ALL: "C.UTF-8", PATH: "/usr/bin:/bin", LIBARCHIVE_PASSPHRASE: NO_PASSPHRASE } as unknown as NodeJS.ProcessEnv;
 
 type RunResult = { ok: true; stdout: string; stderr: string } | { ok: false; reason: "missing" | "timeout" | "overflow" | "disk" | "failed"; stderr: string };
 
@@ -156,9 +166,10 @@ const DISK_POLL_MS = 250;
 
 /**
  * prlimit --fsize caps each file; the total written is watched here (the listing's sizes are the student's to
- * forge): past `diskCap` bytes in the output dir the run is killed.
+ * forge): past `diskCap` bytes in the output dir the run is killed. A SOFT cap: it is measured every `pollMs`, so a
+ * run can overshoot by what bsdtar writes in one interval (each file still stops at --fsize).
  */
-function runBsdtar(tools: ArchiveTools, run: { source: string; out?: string; args: string[]; fsize: number; diskCap?: number }, timeoutMs: number): Promise<RunResult> {
+function runBsdtar(tools: ArchiveTools, run: { source: string; out?: string; args: string[]; fsize: number; diskCap?: number; pollMs?: number }, timeoutMs: number): Promise<RunResult> {
   const [cmd, ...args] = sandboxArgv(tools, run);
   let overDisk = false;
   return new Promise((resolve) => {
@@ -189,7 +200,7 @@ function runBsdtar(tools: ArchiveTools, run: { source: string; out?: string; arg
             child.kill("SIGKILL");
           }
         });
-      }, DISK_POLL_MS);
+      }, run.pollMs ?? DISK_POLL_MS);
     }
   });
 }
@@ -331,11 +342,27 @@ export function hasEncryptedHeaders(file: string): Promise<boolean> {
   });
 }
 
-const viewPathOf = (file: string) => `${file}${VIEW_SUFFIX}`;
-const refusedPathOf = (file: string) => `${file}${REFUSED_SUFFIX}`;
+const derived = (file: string, suffix: string) => path.join(path.dirname(file), VIEW_DIR, `${path.basename(file)}${suffix}`);
+const viewPathOf = (file: string) => derived(file, VIEW_SUFFIX);
+const refusedPathOf = (file: string) => derived(file, REFUSED_SUFFIX);
+
+/**
+ * Refusals that depend only on the file are remembered on disk; the others (`too_slow` under load, `unreadable` — also
+ * a sandbox that did not start) are shown as transient and retried after `BACKOFF_MS`.
+ */
+const PERSISTENT: ReadonlySet<RefusalCode> = new Set(["encrypted", "not_archive", "unsafe_path", "links", "too_many", "too_large"]);
+const BACKOFF_MS = 5 * 60_000;
+const backoff = new Map<string, { code: RefusalCode; until: number }>();
 
 function refusal(code: RefusalCode): ArchiveView {
-  return { state: "refused", code, message: REFUSALS[code] };
+  return { state: "refused", code, message: PERSISTENT.has(code) ? REFUSALS[code] : TRANSIENT_MESSAGE };
+}
+
+function backingOff(file: string, now: number): { code: RefusalCode; until: number } | null {
+  const b = backoff.get(file);
+  if (b && b.until > now) return b;
+  if (b) backoff.delete(file);
+  return null;
 }
 
 /** What is already known about this archive (its view zip or a remembered refusal), without running anything. */
@@ -351,6 +378,9 @@ class Refused extends Error {
     super(code);
   }
 }
+
+/** bsdtar (or bwrap / prlimit) vanished between `findArchiveTools` and the run. */
+class ToolsMissing extends Error {}
 
 /** Every regular file under `root` (relative "/" paths), refusing links and special files; bounded. */
 async function walk(root: string, limits: Required<ArchiveLimits>): Promise<{ rel: string; abs: string }[]> {
@@ -387,26 +417,31 @@ function checkListing(entries: ListedEntry[], limits: Required<ArchiveLimits>): 
   if (entries.reduce((s, e) => s + e.size, 0) > limits.maxBytes) throw new Refused("too_large");
 }
 
-const ENCRYPTED_STDERR = /encrypt|passphrase|password/i;
+/**
+ * libarchive's own encryption errors, as bsdtar prints them: `bsdtar: [<entry>: ]<message>` with the message last on
+ * the line. Anchored there, so an entry merely *named* `password.py` or `x: Incorrect passphrase` never matches.
+ */
+const ENCRYPTION_ERRORS =
+  /(?:^bsdtar: |: )(?:Encrypted file is unsupported|The (?:archive header|file content) is encrypted, but currently not supported|Passphrase required for this entry|Incorrect passphrase|RAR encryption support unavailable|Encryption is not supported|Decryption is unsupported)\.?$/m;
 
-function failed(r: Extract<RunResult, { ok: false }>): Refused | "missing" {
+export function stderrSaysEncrypted(stderr: string): boolean {
+  return ENCRYPTION_ERRORS.test(stderr);
+}
+
+function failed(r: Extract<RunResult, { ok: false }>, archive: string, stage: string): Refused | "missing" {
   if (r.reason === "missing") return "missing";
-  if (ENCRYPTED_STDERR.test(r.stderr)) return new Refused("encrypted");
+  if (stderrSaysEncrypted(r.stderr)) return new Refused("encrypted");
+  // a sandbox that does not start (AppArmor, user namespaces, /proc) would otherwise stay invisible
+  console.error("archive view: bsdtar failed", { archive, stage, reason: r.reason, stderr: r.stderr.slice(0, 500) });
   return new Refused(r.reason === "timeout" ? "too_slow" : r.reason === "overflow" ? "too_many" : r.reason === "disk" ? "too_large" : "unreadable");
 }
 
-/**
- * Refusals that depend only on the file are remembered; `too_slow` (load) and `unreadable` (also a sandbox that did
- * not start) are retried on a later open.
- */
-const PERSISTENT: ReadonlySet<RefusalCode> = new Set(["encrypted", "not_archive", "unsafe_path", "links", "too_many", "too_large"]);
-
 const STALE_TMP_MS = 60 * 60_000;
 
-/** Temp dirs left by a crash or a killed server (the `finally` below cleans up every normal run). */
+/** Temp dirs (extractions, checker inputs) left by a crash or a killed server; normal runs clean up after themselves. */
 async function sweepStaleTmp(tmpRoot: string, now = Date.now()): Promise<void> {
   for (const name of await readdir(tmpRoot).catch(() => [] as string[])) {
-    if (!name.startsWith("archive-")) continue;
+    if (!/^(archive|checker)-/.test(name)) continue;
     const p = path.join(tmpRoot, name);
     const st = await lstat(p).catch(() => null);
     if (st?.isDirectory() && now - st.mtimeMs > STALE_TMP_MS) await forceRemove(p);
@@ -430,23 +465,23 @@ let queue: Promise<unknown> = Promise.resolve();
 const preparing = new Map<string, Promise<ArchiveView>>();
 
 /**
- * Turn a cached .rar / .7z into `<file>.view.zip` (once; refusals are remembered next to it). `siblings`: the
- * submission's own file names — a student file that happens to be called like the view is never overwritten.
+ * Turn a cached .rar / .7z into `.rosgrader/<file>.view.zip` (once; deterministic refusals are remembered beside it,
+ * transient ones back off for a few minutes).
  */
 export async function prepareArchiveView(
   file: { name: string; path: string },
-  opts: { dataDir: string; tools: ArchiveTools | null; limits?: ArchiveLimits; siblings?: string[] },
+  opts: { dataDir: string; tools: ArchiveTools | null; limits?: ArchiveLimits; now?: number },
 ): Promise<ArchiveView> {
-  // a student file named like our view / marker is never taken for one, nor overwritten
-  const base = path.basename(file.path).toLowerCase();
-  if (opts.siblings?.some((s) => [base + VIEW_SUFFIX, base + REFUSED_SUFFIX].includes(s.toLowerCase()))) return refusal("unreadable");
   const known = await archiveViewState(file);
   if (known) return known;
   if (!opts.tools) return { state: "unavailable" };
+  const now = opts.now ?? Date.now();
+  const waiting = backingOff(file.path, now);
+  if (waiting) return refusal(waiting.code);
   const running = preparing.get(file.path);
   if (running) return running;
   const tools = opts.tools;
-  const job = queue.then(() => extractAndRepack(file, opts.dataDir, tools, opts.limits));
+  const job = queue.then(() => extractAndRepack(file, opts.dataDir, tools, opts.limits, now));
   queue = job.catch(() => undefined);
   preparing.set(file.path, job);
   try {
@@ -456,13 +491,23 @@ export async function prepareArchiveView(
   }
 }
 
-async function extractAndRepack(file: { name: string; path: string }, dataDir: string, tools: ArchiveTools, opts: ArchiveLimits | undefined): Promise<ArchiveView> {
+async function extractAndRepack(file: { name: string; path: string }, dataDir: string, tools: ArchiveTools, opts: ArchiveLimits | undefined, now: number): Promise<ArchiveView> {
   const known = await archiveViewState(file);
   if (known) return known;
-  const limits: Required<ArchiveLimits> = { maxEntries: MAX_ENTRIES, maxBytes: MAX_ARCHIVE_BYTES, timeoutMs: TIMEOUT_MS, ...opts };
+  const maxBytes = opts?.maxBytes ?? MAX_ARCHIVE_BYTES;
+  const limits: Required<ArchiveLimits> = { maxEntries: MAX_ENTRIES, maxBytes, timeoutMs: TIMEOUT_MS, maxDiskBytes: maxBytes, pollMs: DISK_POLL_MS, ...opts };
   const remember = async (code: RefusalCode) => {
-    if (PERSISTENT.has(code)) await writeFile(refusedPathOf(file.path), code, { mode: 0o600 });
+    if (PERSISTENT.has(code)) {
+      await mkdir(path.dirname(refusedPathOf(file.path)), { recursive: true, mode: 0o700 });
+      await writeFile(refusedPathOf(file.path), code, { mode: 0o600 });
+    } else backoff.set(file.path, { code, until: now + BACKOFF_MS });
     return refusal(code);
+  };
+  const run = async (stage: string, r: { out?: string; args: string[]; diskCap?: number }) => {
+    const result = await runBsdtar(tools, { source: file.path, fsize: limits.maxBytes, pollMs: limits.pollMs, ...r }, limits.timeoutMs);
+    if (result.ok) return result;
+    const f = failed(result, file.name, stage);
+    throw f === "missing" ? new ToolsMissing() : f;
   };
 
   let tmp: string | null = null;
@@ -473,20 +518,9 @@ async function extractAndRepack(file: { name: string; path: string }, dataDir: s
     if (!format) throw new Refused("not_archive");
     if (await hasEncryptedHeaders(file.path)) throw new Refused("encrypted");
 
-    const fsize = limits.maxBytes;
-    const names = await runBsdtar(tools, { source: file.path, args: ["-tf", "@SRC"], fsize }, limits.timeoutMs);
-    if (!names.ok) {
-      const f = failed(names);
-      if (f === "missing") return { state: "unavailable" };
-      throw f;
-    }
-    const verbose = await runBsdtar(tools, { source: file.path, args: ["-tv", "--numeric-owner", "-f", "@SRC"], fsize }, limits.timeoutMs);
-    if (!verbose.ok) {
-      const f = failed(verbose);
-      if (f === "missing") return { state: "unavailable" };
-      throw f;
-    }
-    if (ENCRYPTED_STDERR.test(names.stderr + verbose.stderr)) throw new Refused("encrypted");
+    const names = await run("list", { args: ["-tf", "@SRC"] });
+    const verbose = await run("list", { args: ["-tv", "--numeric-owner", "-f", "@SRC"] });
+    if (stderrSaysEncrypted(names.stderr) || stderrSaysEncrypted(verbose.stderr)) throw new Refused("encrypted");
     const listed = parseListing(names.stdout, verbose.stdout);
     if (!listed) throw new Refused("unreadable");
     checkListing(listed, limits);
@@ -495,32 +529,29 @@ async function extractAndRepack(file: { name: string; path: string }, dataDir: s
     await mkdir(tmpRoot, { recursive: true, mode: 0o700 });
     await sweepStaleTmp(tmpRoot);
     tmp = await mkdtemp(path.join(tmpRoot, "archive-"));
-    const x = await runBsdtar(
-      tools,
-      { source: file.path, out: tmp, args: ["-x", "--no-same-owner", "--no-same-permissions", "--no-xattrs", "--no-acls", "--no-fflags", "-f", "@SRC", "-C", "@OUT"], fsize, diskCap: limits.maxBytes },
-      limits.timeoutMs,
-    );
-    if (!x.ok) {
-      const f = failed(x);
-      if (f === "missing") return { state: "unavailable" };
-      throw f;
-    }
-    if (ENCRYPTED_STDERR.test(x.stderr)) throw new Refused("encrypted");
+    const x = await run("extract", {
+      out: tmp,
+      args: ["-x", "--no-same-owner", "--no-same-permissions", "--no-xattrs", "--no-acls", "--no-fflags", "-f", "@SRC", "-C", "@OUT"],
+      diskCap: limits.maxDiskBytes,
+    });
+    if (stderrSaysEncrypted(x.stderr)) throw new Refused("encrypted");
 
     // the listing is the student's to forge: the real files decide
     const zip = new JSZip();
     for (const f of await walk(tmp, limits)) zip.file(f.rel, await readFile(f.abs));
     const bytes = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
     const viewPath = viewPathOf(file.path);
+    await mkdir(path.dirname(viewPath), { recursive: true, mode: 0o700 });
     const partial = `${viewPath}.${randomBytes(6).toString("hex")}.part`;
     await writeFile(partial, bytes, { mode: 0o600 });
     await rename(partial, viewPath);
     return { state: "ready", viewPath };
   } catch (error) {
+    if (error instanceof ToolsMissing) return { state: "unavailable" };
     if (error instanceof Refused) return remember(error.code);
-    // anything else (a header scan or the walk tripping over odd input): shown as unreadable, retried later
-    console.error("archive view", error instanceof Error ? error.name : "unknown");
-    return refusal("unreadable");
+    // anything else (a header scan or the walk tripping over odd input): shown as transient, retried later
+    console.error("archive view", { archive: file.name, error: error instanceof Error ? error.name : "unknown" });
+    return remember("unreadable");
   } finally {
     if (tmp) await forceRemove(tmp);
   }
@@ -538,7 +569,7 @@ export interface ViewSource {
 }
 
 /** The cached submission as the viewer should read it (nothing is extracted here). */
-export async function viewSource(files: { name: string; path: string }[], tools: ArchiveTools | null): Promise<ViewSource> {
+export async function viewSource(files: { name: string; path: string }[], tools: ArchiveTools | null, now = Date.now()): Promise<ViewSource> {
   const out: ViewSource = { source: { files: [] }, notes: [], pending: [], unavailable: false };
   for (const f of files) {
     if (!OTHER_ARCHIVE.test(f.name)) {
@@ -552,6 +583,7 @@ export async function viewSource(files: { name: string; path: string }[], tools:
     }
     out.source.files.push({ name: f.name, path: f.path, zip: false });
     if (known?.state === "refused") out.notes.push(`${f.name}: ${known.message}`);
+    else if (tools && backingOff(f.path, now)) out.notes.push(`${f.name}: ${TRANSIENT_MESSAGE}`);
     else if (tools) out.pending.push(f);
     else out.unavailable = true;
   }

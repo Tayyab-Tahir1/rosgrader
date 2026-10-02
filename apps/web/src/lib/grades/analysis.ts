@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { assertStudentAccess } from "@/lib/allocation/access";
@@ -163,10 +163,12 @@ export async function ensureAnalysis(
     return { state: "no_spec" };
   }
   const view = await viewSource(fetched.files, tools);
-  // a .rar / .7z goes to the checker as its repacked view zip
-  const submissionPath = view.source.files.length === 1 ? view.source.files[0].path : fetched.dir;
+  // a .rar / .7z goes to the checker as its repacked view zip; several files go as a clean dir of the student's own
+  // files (the version dir also holds `.rosgrader/` and download leftovers)
+  let input: string | null = null;
   const started = Date.now();
   try {
+    const submissionPath = view.source.files.length === 1 ? view.source.files[0].path : (input = await checkerInput(deps.dataDir, view.source.files));
     const peers = await preparePeers(deps.dataDir, taskId, await cachedPeers(deps.db, deps.dataDir, taskId, studentId));
     const report = await deps.checker.analyse({ taskId: task.specId, submissionPath, peerPaths: peers });
     const finishedAt = (deps.now ?? (() => new Date()))();
@@ -183,7 +185,24 @@ export async function ensureAnalysis(
     // file-system or internal errors: logged here, not shown (they carry paths)
     console.error("analysis failed", { taskId, studentId, runId: run.id }, error);
     return fail("The analysis failed (internal error) — try Re-analyse, or tell an admin if it keeps failing");
+  } finally {
+    if (input) await rm(input, { recursive: true, force: true });
   }
+}
+
+/**
+ * A fresh `DATA_DIR/tmp/checker-*` dir holding only the submission's files (hard links, else copies); a .rar / .7z
+ * appears as its view zip, named `<file>.zip` so the checker unpacks it.
+ */
+async function checkerInput(dataDir: string, files: { name: string; path: string; zip?: boolean }[]): Promise<string> {
+  const root = path.join(dataDir, "tmp");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const dir = await mkdtemp(path.join(root, "checker-"));
+  for (const f of files) {
+    const target = path.join(dir, f.zip && !/\.zip$/i.test(f.name) ? `${f.name}.zip` : f.name);
+    await link(f.path, target).catch(() => copyFile(f.path, target));
+  }
+  return dir;
 }
 
 /** The student's current submission files if they are completely cached (the review opened them before). */
@@ -232,10 +251,9 @@ function fetchOnce(deps: FilesDeps, actor: Actor, submissionId: number, token: s
 
 /** Repack every cached .rar / .7z into its view zip (once); a failure leaves the original downloadable. */
 async function prepareArchives(dataDir: string, tools: ArchiveTools | null, files: { name: string; path: string }[]): Promise<void> {
-  const siblings = files.map((f) => f.name);
   for (const f of files.filter((x) => OTHER_ARCHIVE.test(x.name))) {
     try {
-      await prepareArchiveView(f, { dataDir, tools, siblings });
+      await prepareArchiveView(f, { dataDir, tools });
     } catch (error) {
       console.error("archive view failed", error instanceof Error ? error.name : "unknown");
     }

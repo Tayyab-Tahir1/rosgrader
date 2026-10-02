@@ -4,14 +4,18 @@ import path from "node:path";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearSubmissionCache, listSubmission } from "@/lib/grades/submission-view";
+import { execFileSync } from "node:child_process";
 import {
   ENCRYPTED_MESSAGE,
+  SPAWN_ENV,
+  TRANSIENT_MESSAGE,
   archiveViewState,
   findArchiveTools,
   hasEncryptedHeaders,
   parseListing,
   prepareArchiveView,
   sandboxArgv,
+  stderrSaysEncrypted,
   viewSource,
 } from "./archive-extract";
 
@@ -95,9 +99,19 @@ describe("where bsdtar may run", () => {
     const has = (names: string[]) => (p: string) => names.some((n) => p.endsWith(`/${n}`));
     expect(findArchiveTools({ production: true, platform: "linux", exists: has(["bsdtar"]) })).toBeNull();
     expect(findArchiveTools({ production: true, platform: "linux", exists: has(["bsdtar", "bwrap", "prlimit"]) })).toMatchObject({ bsdtar: "/usr/bin/bsdtar", bwrap: "/usr/bin/bwrap", prlimit: "/usr/bin/prlimit" });
+    // each half of the sandbox is required on its own
+    expect(findArchiveTools({ production: true, platform: "linux", exists: has(["bsdtar", "prlimit"]) })).toBeNull();
+    expect(findArchiveTools({ production: true, platform: "linux", exists: has(["bsdtar", "bwrap"]) })).toBeNull();
     expect(findArchiveTools({ production: true, platform: "darwin", exists: has(["bsdtar", "prlimit"]) })).toBeNull();
     expect(findArchiveTools({ production: false, platform: "darwin", exists: has(["bsdtar"]) })).toEqual({ bsdtar: "/usr/bin/bsdtar", bwrap: null, prlimit: null });
     expect(findArchiveTools({ production: false, exists: () => false })).toBeNull();
+  });
+
+  it("bsdtar (and prlimit / bwrap) start with only the locale, PATH and a dummy passphrase — none of the app's environment", () => {
+    process.env.ROSGRADER_SECRET_KEY ??= "synthetic-secret";
+    expect(Object.keys(SPAWN_ENV).sort()).toEqual(["LC_ALL", "LIBARCHIVE_PASSPHRASE", "PATH"]);
+    expect(SPAWN_ENV).toMatchObject({ LC_ALL: "C.UTF-8", PATH: "/usr/bin:/bin" });
+    expect(Object.values(SPAWN_ENV)).not.toContain(process.env.ROSGRADER_SECRET_KEY);
   });
 
   it("inside bwrap: no network, empty environment, the source read-only, only the fresh temp dir writable, a file-size cap", () => {
@@ -118,12 +132,27 @@ describe("where bsdtar may run", () => {
   });
 });
 
+describe("encryption errors in bsdtar's stderr", () => {
+  it("matches libarchive's own messages only, never an entry that is merely named like a password", () => {
+    expect(stderrSaysEncrypted("bsdtar: pkg/a.py: Passphrase required for this entry\n")).toBe(true);
+    expect(stderrSaysEncrypted("bsdtar: The archive header is encrypted, but currently not supported\n")).toBe(true);
+    expect(stderrSaysEncrypted("bsdtar: x: Incorrect passphrase\n")).toBe(true);
+    expect(stderrSaysEncrypted("bsdtar: pkg/password.py: Truncated input file (needed 4096 bytes, only 11 available)\n")).toBe(false);
+    expect(stderrSaysEncrypted("bsdtar: encrypted_passphrase.py: Damaged archive\n")).toBe(false);
+    expect(stderrSaysEncrypted("bsdtar: x: Incorrect passphrase: Truncated input file\n")).toBe(false);
+  });
+});
+
+const viewOf = (p: string) => path.join(path.dirname(p), ".rosgrader", `${path.basename(p)}.view.zip`);
+/** No extraction happened: the temp root is created only right before bsdtar -x. */
+const extracted = () => existsSync(path.join(dataDir, "tmp"));
+
 describe(`.rar / .7z → .view.zip${needsBsdtar}`, () => {
-  it.skipIf(!tools)("repacks a .rar and a .7z into zips the viewer reads, next to the originals", async () => {
+  it.skipIf(!tools)("repacks a .rar and a .7z into zips the viewer reads, in the app's own .rosgrader dir", async () => {
     const rar = cache("ok.rar", "ias0220_900001.rar");
     const r = await prepareArchiveView(rar, { dataDir, tools });
-    expect(r).toEqual({ state: "ready", viewPath: `${rar.path}.view.zip` });
-    const zip = await JSZip.loadAsync(readFileSync(`${rar.path}.view.zip`));
+    expect(r).toEqual({ state: "ready", viewPath: viewOf(rar.path) });
+    const zip = await JSZip.loadAsync(readFileSync(viewOf(rar.path)));
     expect(Object.keys(zip.files).filter((n) => !zip.files[n].dir).sort()).toEqual(["ias0220_900001/ias0220_900001/walker.py", "ias0220_900001/package.xml"]);
     const seven = cache("ok.7z", "pkg.7z");
     expect(await prepareArchiveView(seven, { dataDir, tools })).toMatchObject({ state: "ready" });
@@ -136,33 +165,62 @@ describe(`.rar / .7z → .view.zip${needsBsdtar}`, () => {
       "pkg.7z/pkg_900002/setup.py",
     ]);
     // the temp extraction dirs are gone
-    expect(existsSync(path.join(dataDir, "tmp")) ? readdirSync(path.join(dataDir, "tmp")) : []).toEqual([]);
+    expect(readdirSync(path.join(dataDir, "tmp"))).toEqual([]);
   });
 
-  const refusals: [string, string, RegExp, { maxEntries?: number; maxBytes?: number }?][] = [
+  const refusals: [string, string, RegExp, { maxEntries?: number }?][] = [
     ["zip-slip", "slip.rar", /unsafe path/],
     ["a symlink (.rar)", "symlink.rar", /links or special files/],
     ["a symlink (.7z)", "symlink.7z", /links or special files/],
+    ["a hard link (RAR 5)", "hardlink.rar", /links or special files/],
     ["too many entries", "ok.rar", /too many files/, { maxEntries: 2 }],
-    ["too many bytes", "ok.rar", /too large/, { maxBytes: 50 }],
+    ["a 300 MB listing in a tiny file", "bomb.rar", /too large/],
   ];
   for (const [what, fixture, message, limits] of refusals) {
-    it.skipIf(!tools)(`refuses ${what} before extracting anything, and remembers it`, async () => {
+    it.skipIf(!tools)(`refuses ${what} from the listing, before extracting anything, and remembers it`, async () => {
       const f = cache(fixture);
       const r = await prepareArchiveView(f, { dataDir, tools, limits });
       expect(r).toMatchObject({ state: "refused", message: expect.stringMatching(message) });
       expect((r as { message: string }).message).toMatch(/download the original instead/);
-      expect(existsSync(`${f.path}.view.zip`)).toBe(false);
+      expect(extracted()).toBe(false);
+      expect(existsSync(viewOf(f.path))).toBe(false);
       expect(existsSync(path.join(dataDir, "escape.py")) || existsSync(path.join(dir, "..", "escape.py"))).toBe(false);
       // later opens read the remembered refusal without running bsdtar again
       expect(await archiveViewState(f)).toMatchObject({ state: "refused", message: expect.stringMatching(message) });
     });
   }
 
+  it.skipIf(!tools)("kills an extraction that writes past the disk cap (the listing told the truth, the total is too much)", async () => {
+    const work = mkdtempSync(path.join(tmpdir(), "rg-big-"));
+    try {
+      writeFileSync(path.join(work, "zeros.bin"), Buffer.alloc(32 * 1024 * 1024));
+      execFileSync("bsdtar", ["--format", "7zip", "-cf", path.join(dir, "big.7z"), "zeros.bin"], { cwd: work });
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+    const f = { name: "big.7z", path: path.join(dir, "big.7z") };
+    // 32 MB is under the 200 MB listing limit: only the watcher can refuse it
+    expect(await prepareArchiveView(f, { dataDir, tools, limits: { maxDiskBytes: 1024 * 1024, pollMs: 2 } })).toMatchObject({ state: "refused", code: "too_large" });
+    expect(existsSync(viewOf(f.path))).toBe(false);
+    expect(readdirSync(path.join(dataDir, "tmp"))).toEqual([]);
+  }, 30_000);
+
   it.skipIf(!tools)("refuses a password-protected archive with its own message", async () => {
     const f = cache("encrypted.rar");
     expect(await prepareArchiveView(f, { dataDir, tools })).toEqual({ state: "refused", code: "encrypted", message: ENCRYPTED_MESSAGE });
     expect(ENCRYPTED_MESSAGE).toBe("This archive is password-protected — download the original instead");
+    expect(extracted()).toBe(false);
+  });
+
+  it.skipIf(!tools)("a broken archive with an entry named password.py is unreadable, not password-protected", async () => {
+    const f = cache("truncated.rar");
+    expect(await prepareArchiveView(f, { dataDir, tools })).toEqual({ state: "refused", code: "unreadable", message: TRANSIENT_MESSAGE });
+  });
+
+  it.skipIf(!tools)("refuses a file that is not really a RAR or 7z archive", async () => {
+    const f = { name: "renamed.rar", path: path.join(dir, "renamed.rar") };
+    writeFileSync(f.path, "PK\u0003\u0004 not a rar");
+    expect(await prepareArchiveView(f, { dataDir, tools })).toMatchObject({ state: "refused", code: "not_archive" });
   });
 
   it.skipIf(!tools)("keeps non-ASCII (Estonian) file names", async () => {
@@ -171,31 +229,33 @@ describe(`.rar / .7z → .view.zip${needsBsdtar}`, () => {
     expect((await listSubmission((await viewSource([f], tools)).source)).map((e) => e.path.normalize("NFC"))).toEqual(["sõlm/jälg_ü.py"]);
   });
 
-  it.skipIf(!tools)("does not remember a refusal that may pass next time (too slow under load)", async () => {
+  it.skipIf(!tools)("a transient failure is shown, not remembered on disk, and backs off before the next try", async () => {
     const f = cache("ok.rar");
-    expect(await prepareArchiveView(f, { dataDir, tools, limits: { timeoutMs: 1 } })).toMatchObject({ state: "refused", code: "too_slow" });
+    const at = Date.now();
+    expect(await prepareArchiveView(f, { dataDir, tools, limits: { timeoutMs: 1 }, now: at })).toEqual({ state: "refused", code: "too_slow", message: TRANSIENT_MESSAGE });
     expect(await archiveViewState(f)).toBeNull();
-    expect(await prepareArchiveView(f, { dataDir, tools })).toMatchObject({ state: "ready" });
+    // within the back-off: no new bsdtar run (a working one would succeed), the viewer shows the note
+    expect(await prepareArchiveView(f, { dataDir, tools, now: at + 60_000 })).toMatchObject({ state: "refused", code: "too_slow" });
+    expect(await viewSource([f], tools, at + 60_000)).toMatchObject({ notes: [`ok.rar: ${TRANSIENT_MESSAGE}`], pending: [] });
+    expect(await prepareArchiveView(f, { dataDir, tools, now: at + 6 * 60_000 })).toMatchObject({ state: "ready" });
   });
 
   it.skipIf(!tools)("opens one archive once when two requests ask at the same time", async () => {
     const f = cache("ok.rar");
     const [a, b] = await Promise.all([prepareArchiveView(f, { dataDir, tools }), prepareArchiveView(f, { dataDir, tools })]);
     expect(a).toEqual(b);
-    expect(readdirSync(dir).sort()).toEqual(["ok.rar", "ok.rar.view.zip"]);
+    expect(readdirSync(dir).sort()).toEqual([".rosgrader", "ok.rar"]);
+    expect(readdirSync(path.join(dir, ".rosgrader"))).toEqual(["ok.rar.view.zip"]);
   });
 
-  it("never takes (or overwrites) a student's own file named like the view or the marker", async () => {
+  it.skipIf(!tools)("a student's own file named like a view or marker never stands in for one, and is never overwritten", async () => {
     const f = cache("ok.rar");
     writeFileSync(`${f.path}.view.zip`, "the student's own file");
-    expect(await prepareArchiveView(f, { dataDir, tools, siblings: ["ok.rar", "OK.RAR.view.zip"] })).toMatchObject({ state: "refused", code: "unreadable" });
+    writeFileSync(`${f.path}.view-refused`, "encrypted");
+    expect(await archiveViewState(f)).toBeNull();
+    expect((await viewSource([f], tools)).pending).toEqual([f]);
+    expect(await prepareArchiveView(f, { dataDir, tools })).toEqual({ state: "ready", viewPath: viewOf(f.path) });
     expect(readFileSync(`${f.path}.view.zip`, "utf8")).toBe("the student's own file");
-  });
-
-  it.skipIf(!tools)("refuses a file that is not really a RAR or 7z archive", async () => {
-    const f = { name: "renamed.rar", path: path.join(dir, "renamed.rar") };
-    writeFileSync(f.path, "PK\u0003\u0004 not a rar");
-    expect(await prepareArchiveView(f, { dataDir, tools })).toMatchObject({ state: "refused", code: "not_archive" });
   });
 });
 
@@ -213,7 +273,8 @@ describe("without bsdtar", () => {
 
   it("a cached view or refusal is still used", async () => {
     const f = cache("ok.rar");
-    writeFileSync(`${f.path}.view-refused`, "encrypted");
+    mkdirSync(path.join(dir, ".rosgrader"));
+    writeFileSync(path.join(dir, ".rosgrader", "ok.rar.view-refused"), "encrypted");
     expect(await viewSource([f], null)).toMatchObject({ notes: [`ok.rar: ${ENCRYPTED_MESSAGE}`], unavailable: false });
   });
 });

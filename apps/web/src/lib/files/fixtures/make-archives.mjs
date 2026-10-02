@@ -43,11 +43,11 @@ const FHD_DIRECTORY = 0xe0;
 const LONG_BLOCK = 0x8000;
 
 /** A stored (uncompressed) file entry; `mode` is the Unix st_mode (a symlink stores its target as the data). */
-function fileBlock({ name, data = Buffer.alloc(0), mode = 0o100644, flags = 0 }) {
+function fileBlock({ name, data = Buffer.alloc(0), mode = 0o100644, flags = 0, unpSize = data.length, packSize = data.length }) {
   const nameBuf = Buffer.from(name, "utf8");
   const body = Buffer.alloc(25);
-  body.writeUInt32LE(data.length, 0); // PACK_SIZE
-  body.writeUInt32LE(data.length, 4); // UNP_SIZE
+  body.writeUInt32LE(packSize, 0); // PACK_SIZE
+  body.writeUInt32LE(unpSize, 4); // UNP_SIZE
   body.writeUInt8(3, 8); // HOST_OS: Unix
   body.writeUInt32LE(crc32(data), 9); // FILE_CRC
   body.writeUInt32LE(DOS_TIME, 13);
@@ -58,11 +58,50 @@ function fileBlock({ name, data = Buffer.alloc(0), mode = 0o100644, flags = 0 })
   return Buffer.concat([block(0x74, LONG_BLOCK | flags, Buffer.concat([body, nameBuf])), data]);
 }
 
-function rar(entries) {
+function rar(entries, { end: withEnd = true } = {}) {
   const marker = Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]);
   const main = block(0x73, 0, Buffer.alloc(6));
   const end = block(0x7b, 0x4000, Buffer.alloc(0));
-  return Buffer.concat([marker, main, ...entries.map(fileBlock), end]);
+  return Buffer.concat([marker, main, ...entries.map(fileBlock), ...(withEnd ? [end] : [])]);
+}
+
+// ── RAR 5 (vints, CRC32 over header size + header): only what a hard link needs
+function vint(n) {
+  const out = [];
+  do {
+    let b = n % 128;
+    n = Math.floor(n / 128);
+    if (n > 0) b |= 0x80;
+    out.push(b);
+  } while (n > 0);
+  return Buffer.from(out);
+}
+function block5(type, fields, { extra = Buffer.alloc(0), dataSize } = {}) {
+  const hasData = dataSize !== undefined;
+  const flags = (extra.length ? 0x01 : 0) | (hasData ? 0x02 : 0);
+  const header = Buffer.concat([vint(type), vint(flags), ...(extra.length ? [vint(extra.length)] : []), ...(hasData ? [vint(dataSize)] : []), fields, extra]);
+  const sized = Buffer.concat([vint(header.length), header]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32LE(crc32(sized), 0);
+  return Buffer.concat([crc, sized]);
+}
+function file5({ name, data = Buffer.alloc(0), hardlinkTo }) {
+  const nameBuf = Buffer.from(name, "utf8");
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32LE(crc32(data), 0);
+  // file flags 0x4 (CRC32 present), unpacked size, attributes (Unix mode), CRC, compression 0 (store), host OS 1 (Unix)
+  const fields = Buffer.concat([vint(0x04), vint(data.length), vint(0o100644), crc, vint(0), vint(1), vint(nameBuf.length), nameBuf]);
+  let extra = Buffer.alloc(0);
+  if (hardlinkTo) {
+    const target = Buffer.from(hardlinkTo, "utf8");
+    const rec = Buffer.concat([vint(0x05), vint(0x04), vint(0), vint(target.length), target]); // redirection: hard link
+    extra = Buffer.concat([vint(rec.length), rec]);
+  }
+  return Buffer.concat([block5(0x02, fields, { extra, dataSize: data.length }), data]);
+}
+function rar5(entries) {
+  const sig = Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00]);
+  return Buffer.concat([sig, block5(0x01, vint(0)), ...entries.map(file5), block5(0x05, vint(0))]);
 }
 
 const py = (s) => Buffer.from(`${s}\n`, "utf8");
@@ -79,9 +118,17 @@ const RARS = {
     { name: "pkg/link", data: Buffer.from("/etc/passwd"), mode: 0o120777 },
   ],
   "encrypted.rar": [{ name: "pkg/secret.py", data: py("print('locked')"), flags: FHD_PASSWORD }],
+  // a tiny file whose listing claims 300 MB: refused from the listing alone
+  "bomb.rar": [{ name: "pkg/huge.bin", data: Buffer.alloc(16), unpSize: 300 * 1024 * 1024, packSize: 16 }],
 };
 
 for (const [name, entries] of Object.entries(RARS)) writeFileSync(path.join(HERE, name), rar(entries));
+// cut off mid-entry, with an entry merely NAMED like a password: unreadable, never "password-protected"
+writeFileSync(path.join(HERE, "truncated.rar"), rar([{ name: "pkg/password.py", data: py("print('x')"), packSize: 4096, unpSize: 4096 }], { end: false }));
+writeFileSync(
+  path.join(HERE, "hardlink.rar"),
+  rar5([{ name: "pkg/a.py", data: py("print(1)") }, { name: "pkg/h.py", hardlinkTo: "pkg/a.py" }]),
+);
 
 const work = mkdtempSync(path.join(tmpdir(), "rg-fixtures-"));
 try {

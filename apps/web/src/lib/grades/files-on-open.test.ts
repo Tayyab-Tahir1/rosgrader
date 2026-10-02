@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { confirmRotation } from "@/lib/allocation/drops";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
@@ -157,11 +158,55 @@ describe("solution files on open (S18)", () => {
     expect(r).toMatchObject({ state: "ready", notes: [] });
     expect(db.select().from(students).where(eq(students.id, w.s[0].id)).get()).toMatchObject({ codeSource: "moodle" });
     // the viewer reads the view zip; "Download original" still gets the student's .rar
-    expect((await viewableSubmission(db, dataDir, w.t.id, w.s[0].id, tools))?.source.files).toEqual([{ name: w.subs[0].files[0].name, path: `${cachedFile(w, 0)}.view.zip`, zip: true }]);
+    const view = path.join(path.dirname(cachedFile(w, 0)), ".rosgrader", `${w.subs[0].files[0].name}.view.zip`);
+    expect((await viewableSubmission(db, dataDir, w.t.id, w.s[0].id, tools))?.source.files).toEqual([{ name: w.subs[0].files[0].name, path: view, zip: true }]);
     expect((await cachedSubmission(db, dataDir, w.t.id, w.s[0].id))?.files[0].path).toBe(cachedFile(w, 0));
     db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
     await ensureAnalysis(deps(), w.g, w.t.id, w.s[0].id, "synthetic-token");
-    expect(checks[0].submissionPath).toBe(`${cachedFile(w, 0)}.view.zip`);
+    expect(checks[0].submissionPath).toBe(view);
+  });
+
+  it.skipIf(!tools)("several files reach the checker as a clean dir of the student's own files, a .rar as its view zip", async () => {
+    const w = await world();
+    const rar = readFileSync(path.join(FIXTURES, "ok.rar"));
+    const notes = Buffer.from("synthetic notes\n");
+    // the student also submitted a file named like our view: it is theirs, and goes to the checker as such
+    const own = Buffer.from("student's own file\n");
+    const files = [
+      { name: "solution.rar", body: rar },
+      { name: "notes.txt", body: notes },
+      { name: "solution.rar.view.zip", body: own },
+    ];
+    for (const f of files) served.set(f.name, f.body);
+    db.update(submissions)
+      .set({ files: files.map((f) => ({ name: f.name, size: f.body.length, mime: "application/octet-stream", url: `${BASE}/webservice/pluginfile.php/1/x/${f.name}` })) })
+      .where(eq(submissions.id, w.subs[0].id))
+      .run();
+    db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
+    let seen: string[] = [];
+    checker = {
+      analyse: async (req) => {
+        checks.push(req);
+        seen = readdirSync(req.submissionPath).sort();
+        return REPORT as never;
+      },
+    };
+    expect(await ensureAnalysis(deps(), w.g, w.t.id, w.s[0].id, "synthetic-token")).toMatchObject({ state: "done" });
+    expect(seen).toEqual(["notes.txt", "solution.rar.view.zip", "solution.rar.zip"]);
+    expect(path.relative(dataDir, checks[0].submissionPath)).toMatch(/^tmp\/checker-/);
+    expect(existsSync(checks[0].submissionPath)).toBe(false);
+    // the student's own solution.rar.view.zip is not the view: the checker's solution.rar.zip is our repack
+    expect(readFileSync(path.join(path.dirname(cachedFile(w, 0)), "solution.rar.view.zip"), "utf8")).toBe("student's own file\n");
+  });
+
+  it("a grader who graded this student before must confirm before anything is downloaded", async () => {
+    const w = await world();
+    const t1 = makeTask(db, w.t.courseId!, "Task 1", 1, null);
+    makeGrade(db, t1.id, w.s[0].id, w.g.id, 6);
+    await expect(ensureSubmissionFiles(deps(), w.g, w.t.id, w.s[0].id)).rejects.toThrow(/graded this student before/);
+    expect(moodleCalls).toBe(0);
+    confirmRotation(db, w.g, w.t.id, w.s[0].id);
+    expect(await ensureSubmissionFiles(deps(), w.g, w.t.id, w.s[0].id)).toMatchObject({ state: "ready" });
   });
 
   it("an unreadable package name or archive does not stop the files from showing", async () => {
