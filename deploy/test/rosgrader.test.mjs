@@ -298,7 +298,7 @@ describe("--rollback", () => {
     await twoReleases({ oldLevel: 3, newLevel: 4 });
     const res = await sb.run(["--rollback"], { input: "n\n" });
     assert.notEqual(res.code, 0);
-    assert.match(res.out, /grades saved since/i);
+    assert.match(res.out, /grades saved after/i);
     assert.match(res.out, /y\/N/);
     assert.equal(sb.current(), "v0.10.0");
     assert.equal(sb.db(), "level=4");
@@ -332,10 +332,10 @@ describe("--rollback", () => {
 });
 
 describe("backup and pruning", () => {
-  test("`backup` writes a timestamped copy of the DB", async () => {
+  test("`backup --daily` writes a timestamped copy of the DB", async () => {
     sb.tag("v0.9.0");
     sb.deploy("v0.9.0");
-    const res = await sb.run(["backup"]);
+    const res = await sb.run(["backup", "--daily"]);
     assert.equal(res.code, 0, res.out);
     const made = backups().filter((f) => f.startsWith("daily-"));
     assert.equal(made.length, 1);
@@ -352,7 +352,7 @@ describe("backup and pruning", () => {
       utimesSync(f, new Date(2026, 8, day), new Date(2026, 8, day));
     }
     writeFileSync(path.join(dir, "pre-update-v0.8.0-to-v0.9.0-20260901-000000.sqlite"), "x");
-    const res = await sb.run(["backup"]);
+    const res = await sb.run(["backup", "--daily"]);
     assert.equal(res.code, 0, res.out);
     const files = backups();
     assert.equal(files.filter((f) => f.startsWith("daily-")).length, 14);

@@ -53,8 +53,8 @@ test("units carry no secrets and never turn safe mode off", () => {
   }
 });
 
-test("the backup runs rosgrader backup daily at 03:00 and catches up after downtime", () => {
-  assert.match(unit("rosgrader-backup.service"), /^ExecStart=%h\/\.local\/bin\/rosgrader backup$/m);
+test("the backup runs rosgrader backup --daily at 03:00 and catches up after downtime", () => {
+  assert.match(unit("rosgrader-backup.service"), /^ExecStart=%h\/\.local\/bin\/rosgrader backup --daily$/m);
   const t = unit("rosgrader-backup.timer");
   assert.match(t, /^OnCalendar=\*-\*-\* 03:00:00$/m);
   assert.match(t, /^Persistent=true$/m);
@@ -88,4 +88,16 @@ test("relay and checker keep user namespaces available (no NoNewPrivileges / sys
 
 test("the checker unit has no PrivateTmp: in a user manager it moves the service into its own user namespace and bwrap then fails with EPERM", () => {
   assert.doesNotMatch(directives("rosgrader-checker.service"), /PrivateTmp|PrivateUsers|ProtectSystem|ProtectHome|RestrictNamespaces/);
+});
+
+test("a failing backup leaves a marker that `rosgrader status` shows", () => {
+  assert.match(unit("rosgrader-backup.service"), /^OnFailure=rosgrader-backup-failed\.service$/m);
+  const failed = unit("rosgrader-backup-failed.service");
+  assert.match(failed, /^Type=oneshot$/m);
+  assert.match(failed, /ExecStart=.*%h\/Projects\/rosgrader\/shared\/backup-failed/);
+});
+
+test("the checker needs none of the relay's or the web app's secrets", () => {
+  const line = unit("rosgrader-checker.service").match(/^UnsetEnvironment=(.*)$/m)?.[1] ?? "";
+  assert.ok(line.split(/\s+/).includes("RELAY_SHARED_SECRET"));
 });

@@ -134,3 +134,22 @@ test("pins GitHub's published ed25519 host key and refuses unknown hosts", () =>
   install(sb);
   assert.equal(readFileSync(hosts, "utf8").match(/^github\.com ssh-ed25519 /gm).length, 1, "pinned once");
 });
+
+test("re-running on a deployed host exits 0, says so, runs no update and never overwrites units or the CLI", () => {
+  const sb = sandbox();
+  install(sb);
+  execFileSync("mkdir", ["-p", path.join(sb.root, "releases/v0.9.0")]);
+  execFileSync("ln", ["-sfn", "releases/v0.9.0", path.join(sb.root, "current")]);
+  const unitFile = path.join(sb.home, ".config/systemd/user/rosgrader-web.service");
+  const cli = path.join(sb.home, ".local/bin/rosgrader");
+  writeFileSync(unitFile, "newer unit from a later release\n");
+  writeFileSync(cli, "#!/bin/sh\necho newer cli\n");
+  chmodSync(cli, 0o755);
+  writeFileSync(sb.envFile, readFileSync(sb.envFile, "utf8").replace(/^CHECKER_SANDBOX_NPROC=.*\n/m, ""));
+  const res = spawnSync(INSTALL, [], { env: sb.env, encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.match(res.stdout, /already installed, v0\.9\.0 running/);
+  assert.equal(readFileSync(unitFile, "utf8"), "newer unit from a later release\n");
+  assert.match(readFileSync(cli, "utf8"), /newer cli/);
+  assert.equal(value(sb.envFile, "CHECKER_SANDBOX_NPROC"), "4096", "but missing env keys are still filled in");
+});

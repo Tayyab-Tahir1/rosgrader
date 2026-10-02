@@ -35,16 +35,22 @@ rosgrader --update               # latest tag; or: rosgrader --update v0.10.0
 
 `--update` does, in order, logging to `shared/update.log`:
 
-1. takes the lock `shared/update.lock` (refuses if a previous update is half-done);
+1. takes the lock `shared/update.lock` (refuses if a previous update is half-done); refuses a target **older** than
+   the running version or whose database schema is older than the database (use `--rollback` to go back);
 2. checks out the tag into `releases/<v>/`;
 3. `npm ci` for web and relay, the web build, the checker venv and its `requirements.txt` — **old version still
    serving**;
-4. backs up the database to `pre-update-<old>-to-<new>-*.sqlite` (still serving);
-5. stops web, runs the migrations, switches `current`, installs the release's unit files and CLI, restarts
-   `rosgrader.target`;
+4. **stops web** (aborting with nothing changed if the stop fails), then backs up the database to
+   `pre-update-<old>-to-<new>-*.sqlite` and records it in `shared/restore-point`. Taking the backup after the stop
+   means it holds every grade the old release saved;
+5. runs the migrations, switches `current`, installs the release's unit files and CLI, restarts `rosgrader.target`;
 6. waits (up to 90 s) for web `/healthz`, relay `/healthz` and checker `/health`;
-7. **if anything fails after step 5 starts** (including a failed `systemctl` call, or Ctrl-C / a dropped ssh session): switches `current` back, restores the pre-update backup *only if
-   migrations ran*, restarts, and prints what happened. A build or backup failure changes nothing at all.
+7. **if anything fails after step 4 starts** (including a failed `systemctl` call, Ctrl-C, SIGTERM or a dropped ssh
+   session): first saves the live database as `failed-update-<old>-to-<new>-*.sqlite` (so grades the new release saved
+   during its short life are never lost), then switches `current` back, restores the restore point *only if
+   migrations ran*, restarts and prints what happened. If saving or restoring fails it stops, keeps the lock and the
+   services stopped, and says so — it never reports a restore that did not happen. A build or stop failure changes
+   nothing at all.
 
 Then it prunes to the last 3 releases (always keeping `current` and `previous`).
 
@@ -55,15 +61,18 @@ rosgrader --rollback
 ```
 
 Switches to the previous release. If that release expects an **older database schema** than the current database,
-the command says so, states that **grades saved since the update are lost** (the pre-update backup is restored; the
-current database is kept first as `pre-rollback-*.sqlite`) and asks `y/N`. Without a schema difference nothing is
-restored and no data is lost. Rolling back twice rolls forward again.
+the command reads `shared/restore-point` (and refuses if it is missing or belongs to other releases), prints
+"grades saved after *<time of the backup>* will be lost" and asks `y/N`. It keeps the current database first as
+`pre-rollback-*.sqlite` (taken after the services stop) and restores the recorded backup. Without a schema difference
+nothing is restored and no data is lost; going forward again migrates the database for the newer release. Each
+switch records a new restore point, so rolling back and forward repeatedly never restores a stale backup.
 
 ## 4. When something is stuck
 
 | Symptom | Fix |
 |---|---|
-| "a previous update did not finish" | The machine or the session died mid-update. Read `shared/update.log`, run `rosgrader status`, decide which release should be live (`--rollback` or `--update`), then `rosgrader unlock` (it refuses while the process is alive). |
+| "a previous update did not finish" | The machine or the session died mid-update (SIGKILL, power loss). Run `rosgrader recover`: it reads target, previous and phase from the lock, saves the live database as `failed-update-*`, restores the restore point if migrations ran, returns to the previous release and clears the lock. If the interruption happened before anything was stopped it just clears the lock (`recover` or `unlock`). `rosgrader unlock` alone never undoes anything; use it only after checking by hand. Both refuse while the update's process is alive. |
+| "RESTORE FAILED" / "RESTORE ABORTED" | The live database was not touched (or could not be saved first). The services stay stopped and the lock stays. Fix the cause (disk space, permissions on `shared/backups`), then `rosgrader recover`. |
 | "cannot fetch tags … would clobber existing tag" | A release tag was moved on GitHub after newpc saw it. Do not deploy it. Find out who moved it; tags are immutable, so publish a new patch release instead. |
 | "build failed" | Nothing changed. The log's last lines are printed; the full output is in `shared/update.log`. Fix, tag a new patch release, update again. |
 | Rolled back, but health also fails | The lock stays. `rosgrader logs web`, `rosgrader status`; the env file or a unit may be wrong. |

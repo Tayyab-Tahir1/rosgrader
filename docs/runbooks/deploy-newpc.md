@@ -32,7 +32,7 @@ Port 443 of the same Funnel (`/` → `http://127.0.0.1:7788`) belongs to another
 | `rosgrader-relay` | `127.0.0.1:7790` | `tsx src/main.ts` with system Google Chrome, headless; health `GET /healthz` |
 | `rosgrader-checker` | `127.0.0.1:7791` (`CHECKER_PORT`; its default 7790 is the relay's) | venv `python -m checker`; health `GET /health` |
 | `rosgrader.target` | — | Groups the three; `systemctl --user restart rosgrader.target` restarts all. |
-| `rosgrader-backup.timer` | 03:00 daily | `rosgrader backup` |
+| `rosgrader-backup.timer` | 03:00 daily | `rosgrader backup --daily` |
 
 Nothing binds beyond loopback; the only way in from outside is the Funnel.
 
@@ -48,6 +48,7 @@ Nothing binds beyond loopback; the only way in from outside is the Funnel.
 | `ROSGRADER_BOOTSTRAP_ADMIN_EMAIL` | you (`--admin-email`, or edit the file) | Your TalTech email; signing in with it while no admin exists creates the first admin. |
 | `ROSGRADER_BASE_URL` | install | `https://newpc.tail7ead09.ts.net:8443` |
 | `ROSGRADER_TRUSTED_PROXY_HOPS` | install | `1` (Funnel is one proxy hop). |
+| `CHECKER_SANDBOX_NPROC` | install | `4096`. `RLIMIT_NPROC` counts every task of the user, so the checker's default 64 makes bwrap fail on a host that also runs a desktop session; the sandbox scope's `TasksMax=128` is the real cap. |
 | `ROSGRADER_LOGIN_MODE` | install | `relay` (real Uni-ID sign-in). |
 | `ROSGRADER_RELAY_URL`, `CHECKER_URL`, `CHECKER_PORT`, `MOODLE_URL` | install | See [relay-ops.md](relay-ops.md). |
 | `SMTP_USER`, `SMTP_APP_PASSWORD` | you, later | [gmail-noreply.md](gmail-noreply.md). |
@@ -110,24 +111,33 @@ profile with `sudo apparmor_parser -R /etc/apparmor.d/rosgrader-bwrap && sudo rm
 
 ## Backups and restore
 
-- `rosgrader-backup.timer` runs `rosgrader backup` at 03:00 (`systemctl --user list-timers | grep rosgrader`).
-  Backups use SQLite's online backup, so they are consistent while the app runs.
-- Every update takes a `pre-update-<old>-to-<new>-<time>.sqlite` backup before migrating.
+- `rosgrader-backup.timer` runs `rosgrader backup --daily` at 03:00 (`systemctl --user list-timers | grep rosgrader`).
+  Backups use SQLite's online backup, so they are consistent while the app runs. If one fails,
+  `rosgrader-backup-failed.service` leaves `shared/backup-failed` and `rosgrader status` prints a **WARNING**; it
+  also warns when the newest backup is older than 36 hours.
+- File names in `shared/backups/`: `daily-*` (newest 14 kept), `manual-*` (`rosgrader backup`, never pruned),
+  `pre-update-<old>-to-<new>-*` (the restore point of an update), `pre-rollback-*` and `failed-update-*` (the
+  database as it was when an update failed or a rollback replaced it). Everything except `daily-*` is kept forever.
+- Every update stops web first, then takes `pre-update-*`, so the restore point holds every grade the old release
+  saved. `shared/restore-point` records which backup undoes the last switch; `rosgrader --rollback` uses that record,
+  not a file name.
 - Submissions and media in `shared/data/` are **not** in these backups (they are re-fetchable from Moodle). Copy
   `~/.config/rosgrader/env` somewhere safe yourself.
 
-Restore a database by hand (loses everything saved after the backup):
+Restore a database by hand (loses everything saved after the backup). Always keep what you are replacing with the
+online backup tool, never by copying the live file (its newest writes sit in the `-wal` file):
 
 ```bash
 systemctl --user stop rosgrader.target
-cd ~/Projects/rosgrader/shared
-cp data/rosgrader.sqlite backups/before-manual-restore-$(date +%Y%m%d-%H%M%S).sqlite   # keep what you are replacing
-rm -f data/rosgrader.sqlite-wal data/rosgrader.sqlite-shm
-cp backups/<the-file>.sqlite data/rosgrader.sqlite
+cd ~/Projects/rosgrader
+node current/deploy/dbtool.cjs current backup shared/data/rosgrader.sqlite shared/backups/before-manual-restore-$(date +%Y%m%d-%H%M%S).sqlite
+rm -f shared/data/rosgrader.sqlite-wal shared/data/rosgrader.sqlite-shm
+cp shared/backups/<the-file>.sqlite shared/data/rosgrader.sqlite
 systemctl --user start rosgrader.target && rosgrader status
 ```
 
 ## Everyday commands
 
-`rosgrader status` · `rosgrader logs [web|relay|checker] [-f]` · `rosgrader backup` · `rosgrader --version`.
+`rosgrader status` · `rosgrader logs [web|relay|checker] [-f]` · `rosgrader backup` · `rosgrader --version` ·
+`rosgrader recover` / `unlock` (after a crashed update, see [updates.md](updates.md)).
 Never run `playwright install`, never put secrets in unit files, never expose the service ports directly.

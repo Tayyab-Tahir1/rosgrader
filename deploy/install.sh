@@ -142,6 +142,14 @@ install_files() {
 preflight
 ensure_dirs
 ensure_env
+
+# Already deployed: only the env keys above were (re)checked. The release itself owns the units and the CLI (the
+# updater installs them), so running an older bootstrap checkout must never overwrite those.
+if [ -L "$ROOT/current" ]; then
+  say "already installed, $(basename "$(readlink "$ROOT/current")") running; update with: rosgrader --update"
+  exit 0
+fi
+
 ensure_deploy_key
 install_files
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "NOTE: add $BIN_DIR to your PATH to use the 'rosgrader' command." ;; esac
