@@ -24,4 +24,11 @@ SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts   # refresh docs/mocku
 The database (`$DATA_DIR/rosgrader.sqlite`) is created and migrated on first request; `npm run db:generate`
 creates a new migration after editing `src/lib/db/schema.ts`.
 
+## Deploy and releases
+Runs on newpc as systemd user services behind Tailscale Funnel, in safe mode. Install, updates, rollback, Google
+service account and the go-live checklist: [`docs/runbooks/deploy-newpc.md`](docs/runbooks/deploy-newpc.md),
+[`updates.md`](docs/runbooks/updates.md), [`google-service-account.md`](docs/runbooks/google-service-account.md),
+[`go-live.md`](docs/runbooks/go-live.md). Make a release: `npm run release -- minor` (then push the printed command).
+Deploy tests: `npm run test:deploy` · `npm run test:release`.
+
 Designed & built by **Tayyab Tahir** · e.tayyab1024@gmail.com · [github.com/Tayyab-Tahir1](https://github.com/Tayyab-Tahir1)
