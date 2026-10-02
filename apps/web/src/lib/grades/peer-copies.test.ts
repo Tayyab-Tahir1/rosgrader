@@ -11,7 +11,7 @@ import type { Db } from "@/lib/db/db";
 import { analysisRuns, submissions } from "@/lib/db/schema";
 import { submissionDir } from "@/lib/files/paths";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { copyBadges, peerCopies, similarityPairs } from "./similarity";
+import { copyBadges, peerCopies, peerSharedFile, similarityPairs } from "./similarity";
 
 interface Region {
   file: string;
@@ -158,5 +158,43 @@ describe("peer copies: which peer file is served", () => {
       const admin = makeUser(db, "admin", "Admin", "a@example.test");
       expect(similarityPairs(db, { id: admin.id, role: "admin" }, w.task.id).groups).toHaveLength(1);
     });
+  });
+  describe("the checker's own report for same-named files (shared_files holds the subject's base names)", () => {
+    const mine = { "a/main.py": "decoy", "pkg/main.py": "copied", "pkg/other.py": "o" };
+    const theirs = { "pkg/helper.py": "B helper (copied)", "pkg/main.py": "B private main" };
+    // what the checker emits for: A's pkg/main.py = B's pkg/helper.py
+    const hits = [{ index: 0, shared: ["main.py"], regions: [region("pkg/main.py", [1, 6], "pkg/helper.py", [1, 6], 40)] }];
+
+    it("does not serve a peer file that no region names because it shares a base name with a listed file", async () => {
+      const w = await world(mine, [theirs], hits);
+      const id = w.people[1].id;
+      // the decoy a/main.py has no region: nothing of B's is served for it
+      await expect(peerCopies(db, dataDir, w.actor, w.task.id, w.people[0].id, [id], "a/main.py")).rejects.toThrow(AccessDeniedError);
+      const r = await peerCopies(db, dataDir, w.actor, w.task.id, w.people[0].id, [id], "pkg/main.py");
+      expect(r.peers.map((p) => [p.entryPath, p.text])).toEqual([["pkg/helper.py", "B helper (copied)"]]);
+      expect(r.peers[0].options).toEqual(["pkg/helper.py"]);
+    });
+
+    it("keeps the single-peer panel to the same files", async () => {
+      const w = await world(mine, [theirs], hits);
+      const id = w.people[1].id;
+      const served = await peerSharedFile(db, dataDir, w.actor, w.task.id, w.people[0].id, id, "main.py");
+      expect(served.entryPath).toBe("pkg/helper.py");
+      expect(served.text).toBe("B helper (copied)");
+      await expect(peerSharedFile(db, dataDir, w.actor, w.task.id, w.people[0].id, id, "a/main.py")).rejects.toThrow(AccessDeniedError);
+      await expect(peerSharedFile(db, dataDir, w.actor, w.task.id, w.people[0].id, id, "other.py")).rejects.toThrow(AccessDeniedError);
+    });
+
+    it("keeps the base-name fallback for reports that have no regions at all", async () => {
+      const w = await world({ "pkg/main.py": "mine" }, [{ "pkg/main.py": "theirs" }], [{ index: 0, shared: ["main.py"] }]);
+      const served = await peerSharedFile(db, dataDir, w.actor, w.task.id, w.people[0].id, w.people[1].id, "main.py");
+      expect(served.text).toBe("theirs");
+    });
+  });
+
+  it("refuses the single-peer panel's file for a peer who resubmitted", async () => {
+    const w = await world({ "pkg/main.py": "mine" }, [{ "pkg/main.py": "theirs" }], [{ index: 0, shared: ["main.py"], regions: [region("pkg/main.py", [1, 2], "pkg/main.py", [1, 2], 40)] }]);
+    db.update(submissions).set({ versionHash: "resubmitted" }).where(eq(submissions.id, w.subs[1].id)).run();
+    await expect(peerSharedFile(db, dataDir, w.actor, w.task.id, w.people[0].id, w.people[1].id, "main.py")).rejects.toThrow(/resubmitted — re-analyse/);
   });
 });

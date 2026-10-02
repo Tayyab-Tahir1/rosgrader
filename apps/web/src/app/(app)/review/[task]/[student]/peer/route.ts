@@ -1,7 +1,7 @@
 import { actorOf } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
 import { dataDir, getDb } from "@/lib/db/db";
-import { peerCopies, peerSharedFile, serialPerUser } from "@/lib/grades/similarity";
+import { JobAbortedError, JobTimeoutError, peerCopies, peerSharedFile, serialPerUser } from "@/lib/grades/similarity";
 import { errorResponse, userFromRequest } from "../../../../_lib/admin-route";
 
 const NO_STORE = { "cache-control": "private, no-store" };
@@ -46,12 +46,15 @@ export async function GET(request: Request, ctx: RouteContext<"/review/[task]/[s
     if (sp.has("peers")) {
       const peers = peerIdsParam(sp.get("peers") ?? "");
       const options = { line: lineParam(sp.get("line")), peerFiles: peerFilesParam(sp.getAll("pf")) };
-      const r = await serialPerUser(actor.id, () => peerCopies(getDb(), dataDir(), actor, Number(task), Number(student), peers, file, options));
+      const r = await serialPerUser(actor.id, () => peerCopies(getDb(), dataDir(), actor, Number(task), Number(student), peers, file, options), { signal: request.signal });
       return Response.json(r, { headers: NO_STORE });
     }
     const r = await peerSharedFile(getDb(), dataDir(), actor, Number(task), Number(student), Number(sp.get("peer")), file);
     return Response.json(r, { headers: NO_STORE });
   } catch (error) {
+    // the client left while the comparison waited for its turn: nobody is listening
+    if (error instanceof JobAbortedError) return new Response(null, { status: 499 });
+    if (error instanceof JobTimeoutError) return Response.json({ error: error.message }, { status: 504, headers: NO_STORE });
     return errorResponse(error);
   }
 }

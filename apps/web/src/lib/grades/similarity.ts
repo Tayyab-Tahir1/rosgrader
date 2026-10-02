@@ -278,11 +278,14 @@ export async function peerSharedFile(
   if (current.state !== "done") throw new DomainError("not_analysed", "Open the student first");
   const flag = taskSettingsOf(db, taskId).similarity.flag;
   const hit = similarityHits(current.report).find((h) => h.studentId === peerStudentId && h.score >= flag);
-  if (!hit || !hit.sharedFiles.includes(fileName)) throw new AccessDeniedError("That file is not part of a flagged similarity");
+  if (!hit || !hitCovers(hit, fileName)) throw new AccessDeniedError("That file is not part of a flagged similarity");
+  if (stalePeerIds(db, taskId, [hit]).size > 0) throw new DomainError("peer_stale", "Peer resubmitted — re-analyse to compare");
   const peerFiles = await cachedSubmission(db, dataDir, taskId, peerStudentId);
   if (!peerFiles) throw new DomainError("peer_not_cached", "The other submission is no longer cached");
   const tree = await listSubmission(peerFiles);
-  const entry = tree.find((e) => e.kind === "text" && (e.path === fileName || e.path.endsWith(`/${fileName}`)));
+  // the peer files the hit names for this file (most matched tokens first); a report without regions names it by plain name
+  const named = [...tokensByPeerFile(hit.regions.filter((r) => sameFile(r.file, fileName))).entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([f]) => f);
+  const entry = (hit.regions.length > 0 ? named : [fileName]).map((f) => findText(tree, f)).find(Boolean);
   if (!entry) throw new DomainError("entry_not_found", "The shared file was not found in the other submission");
   const { bytes } = await readSubmissionEntry(peerFiles, entry.path);
   const person = db.select({ name: students.fullName, code: students.code }).from(students).where(eq(students.id, peerStudentId)).get();
@@ -291,12 +294,51 @@ export async function peerSharedFile(
 
 const inFlight = new Map<number, Promise<unknown>>();
 
+/** A queued comparison whose request was cancelled (the client left) before its turn came. */
+export class JobAbortedError extends Error {
+  constructor() {
+    super("The request was cancelled");
+  }
+}
+
+/** A comparison that did not finish within its time limit. */
+export class JobTimeoutError extends Error {
+  constructor() {
+    super("The comparison took too long — try again");
+  }
+}
+
+/** One comparison may take this long; after it the user's queue moves on. */
+export const COMPARE_JOB_TIMEOUT_MS = 30_000;
+
+function withTimeout<T>(job: () => Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new JobTimeoutError()), ms);
+    job().then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
  * Runs `job` after the user's previous job has finished (success or not): reading several archives in memory is
- * expensive, so one user never has more than one comparison being built at a time.
+ * expensive, so one user never has more than one comparison being built at a time. A job whose request was aborted
+ * while it waited is skipped (`JobAbortedError`), and a job that runs past `timeoutMs` is given up on
+ * (`JobTimeoutError`) so a hung one cannot hold up the user's later requests.
  */
-export function serialPerUser<T>(userId: number, job: () => Promise<T>): Promise<T> {
-  const run = (inFlight.get(userId) ?? Promise.resolve()).catch(() => undefined).then(job);
+export function serialPerUser<T>(userId: number, job: () => Promise<T>, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
+  const { signal, timeoutMs = COMPARE_JOB_TIMEOUT_MS } = opts;
+  const run = (inFlight.get(userId) ?? Promise.resolve()).catch(() => undefined).then(() => {
+    if (signal?.aborted) throw new JobAbortedError();
+    return withTimeout(job, timeoutMs);
+  });
   const tail = run.catch(() => undefined);
   inFlight.set(userId, tail);
   void tail.then(() => inFlight.get(userId) === tail && inFlight.delete(userId));
@@ -337,6 +379,14 @@ export interface PeerCopiesOptions {
 }
 
 const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+
+/**
+ * Does the hit name `file` (a path of this student's, or a bare name)? By its regions when it has any; only a report
+ * without regions (before checker 0.2.0) names files by the plain `shared_files` base name.
+ */
+function hitCovers(hit: SimilarityHit, file: string): boolean {
+  return hit.regions.length > 0 ? hit.regions.some((r) => sameFile(r.file, file)) : hit.sharedFiles.includes(baseName(file));
+}
 
 /** The entry of `tree` at `wanted` (exact path first, then a path-suffix match); text files only. */
 function findText(tree: TreeEntry[], wanted: string): TreeEntry | undefined {
@@ -388,7 +438,7 @@ export async function peerCopies(
   const stale = stalePeerIds(db, taskId, chosen);
   if (stale.size > 0) throw new DomainError("peer_stale", "Peer resubmitted — re-analyse to compare");
   // a peer that matches only other files is left out (and reported), not a reason to refuse the others
-  const covers = (h: SimilarityHit) => h.sharedFiles.includes(baseName(wanted)) || h.regions.some((r) => sameFile(r.file, wanted));
+  const covers = (h: SimilarityHit) => hitCovers(h, wanted);
   const matching = chosen.filter(covers);
   if (matching.length === 0) throw refused;
 
@@ -409,9 +459,10 @@ export async function peerCopies(
     const peerFiles = await cachedSubmission(db, dataDir, taskId, hit.studentId);
     if (!peerFiles) throw new DomainError("peer_not_cached", "The other submission is no longer cached");
     const peerTree = await listSubmission(peerFiles);
-    // the peer files this hit names for this file: its regions' peer files, else (older reports) the shared plain name
+    // the peer files this hit names for this file: its regions' peer files; only a report without regions (before 0.2.0)
+    // falls back to the peer's file of the same plain name
     const named = [...tokensByPeerFile(pairRegions).entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([f]) => f);
-    const candidates = named.length > 0 ? named : hit.sharedFiles.includes(baseName(mine.path)) ? [baseName(mine.path)] : [];
+    const candidates = named.length > 0 || hit.regions.length > 0 ? named : hit.sharedFiles.includes(baseName(mine.path)) ? [baseName(mine.path)] : [];
     const entries = candidates.map((c) => ({ checkerPath: c, entry: findText(peerTree, c) })).filter((x): x is { checkerPath: string; entry: TreeEntry } => Boolean(x.entry));
     let pick = entries[0];
     const asked = options.peerFiles?.[hit.studentId];
@@ -444,7 +495,7 @@ export async function peerCopies(
     });
   }
   const files = myTree
-    .filter((e) => e.kind === "text" && chosen.some((h) => h.sharedFiles.includes(baseName(e.path)) || h.regions.some((r) => sameFile(r.file, e.path))))
+    .filter((e) => e.kind === "text" && chosen.some((h) => hitCovers(h, e.path)))
     .map((e) => e.path)
     .sort();
   return { mine, peers, files, skipped: left };

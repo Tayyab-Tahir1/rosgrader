@@ -73,7 +73,8 @@ describe("peer shared file", () => {
         { studentId: d.id, score: 0.2, files: ["random_walker.py"] },
       ]);
       const report = run.report as { similarity: Record<string, unknown>[] };
-      report.similarity[0].regions = [REGION("pkg/random_walker.py", [2, 4], [2, 4])];
+      // every shared file of a hit that has regions has a region of its own: the checker's report is shaped that way
+      report.similarity[0].regions = [REGION("pkg/random_walker.py", [2, 4], [2, 4]), { file: "pkg/extra.py", lines: [1, 1], peer_file: "pkg/extra.py", peer_lines: [1, 1], tokens: 12 }];
       report.similarity[1].regions = [REGION("other/random_walker.py", [1, 2], [1, 2])];
       db.update(analysisRuns).set({ report }).where(eq(analysisRuns.id, run.id)).run();
       makeAllocation(db, t.id, a.id, g.id);

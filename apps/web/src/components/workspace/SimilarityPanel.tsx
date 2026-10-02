@@ -112,13 +112,19 @@ export function SimilarityPanel({ base, hits, below, entries }: { base: string; 
                   </span>
                   <StatusChip status={h.level === "strong" ? "fail" : "warn"} label={`${Math.round(h.score * 100)}%`} />
                 </div>
+                {h.stale && (
+                  <p className="mt-1 text-xs text-warn" data-testid="similar-stale">
+                    Peer resubmitted — re-analyse to compare
+                  </p>
+                )}
                 <p className="mt-1 flex flex-wrap gap-1.5">
                   {h.sharedFiles.map((f) => (
                     <button
                       key={f}
                       type="button"
+                      disabled={h.stale}
                       onClick={() => open({ peer: h, file: f })}
-                      className="inline-flex items-center gap-1 rounded-[var(--p-radius-1)] border border-rule px-1.5 py-0.5 font-mono text-[0.6875rem] text-accent hover:border-accent/50 hover:bg-accent-soft"
+                      className="inline-flex items-center gap-1 rounded-[var(--p-radius-1)] border border-rule px-1.5 py-0.5 font-mono text-[0.6875rem] text-accent hover:border-accent/50 hover:bg-accent-soft disabled:cursor-not-allowed disabled:border-rule disabled:text-ink-3 disabled:hover:bg-transparent"
                     >
                       <GitCompareArrows className="size-3" aria-hidden /> {f}
                     </button>
