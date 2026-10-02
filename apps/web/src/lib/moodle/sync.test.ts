@@ -92,9 +92,9 @@ describe("addOrUpdateCourseFromMoodle + syncCourse", () => {
     const { sync } = await addOrUpdateCourseFromMoodle(deps(fake), admin, 37892, GOOD_TOKEN);
     expect(student(1001)).toMatchObject({ code: "900001", codeSource: "moodle", codeConflict: null });
     expect(student(1005)).toMatchObject({ code: null, codeSource: null });
-    expect(student(1006).code).toBeNull();
-    expect(student(1006).codeConflict).toMatch(/not a 6-digit code/);
-    expect(sync.codeConflicts).toBe(1);
+    // an idnumber that is not six digits is ignored entirely (S19): no code, no conflict
+    expect(student(1006)).toMatchObject({ code: null, codeConflict: null });
+    expect(sync.codeConflicts).toBe(0);
   });
 
   it("is idempotent: a second sync changes nothing", async () => {

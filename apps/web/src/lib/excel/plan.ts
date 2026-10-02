@@ -139,8 +139,9 @@ export function codeOfPackage(cell: string): string | null {
 
 function findStudent(ctx: Context, row: GradingRow, code: string | null): Student | "ambiguous" | null {
   if (code) {
+    // a code held only through a submission's package name is untrusted (anyone can name a zip): match by name instead
     const byCode = ctx.byCode.get(code);
-    if (byCode?.length === 1) return byCode[0];
+    if (byCode?.length === 1 && byCode[0].codeSource !== "package") return byCode[0];
   }
   const hits = ctx.byName.get(foldName(`${row.firstName} ${row.lastName}`));
   if (!hits) return null;
@@ -238,7 +239,9 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
       if (code && !codeSeen.has(student.id)) {
         codeSeen.add(student.id);
         const cur = db.select().from(students).where(eq(students.id, student.id)).get()!;
-        const next = previewStudentCode(cur, { excel: code }, (c) => ctx.byCode.get(c)?.some((s) => s.id !== student.id) ?? false);
+        // same rule as applyStudentCode: an Excel code takes over one a classmate holds only through a package name
+        const blocked = (c: string) => ctx.byCode.get(c)?.some((s) => s.id !== student.id && s.codeSource !== "package") ?? false;
+        const next = previewStudentCode(cur, { excel: code }, blocked);
         if (next.changed) {
           plan.codeChanges.push({ student: ref, from: cur.code, to: next.code, source: next.source, conflict: next.conflict, incoming: code });
         }

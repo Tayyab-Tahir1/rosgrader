@@ -139,4 +139,14 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     const plan = planImport(db, admin, courseId, wb);
     expect(plan.graderMatches.find((g) => g.excelName === "Dimitris")).toMatchObject({ status: "matched", userId: claimer });
   });
+
+  it("the dry run and apply agree: an Excel code takes over one a classmate holds only through a package name", async () => {
+    db.update(students).set({ code: "900005", codeSource: "package" }).where(eq(students.moodleUserId, 1006)).run(); // Zeta squats Epsilon's
+    const wb = await workbook();
+    expect(planImport(db, admin, courseId, wb).codeChanges.find((c) => c.student.studentId === sid(1005))).toMatchObject({ to: "900005", source: "excel" });
+    applyImport(db, admin, courseId, wb);
+    expect(db.select().from(students).where(eq(students.moodleUserId, 1005)).get()).toMatchObject({ code: "900005", codeSource: "excel" });
+    expect(db.select().from(students).where(eq(students.moodleUserId, 1006)).get()).toMatchObject({ code: null });
+  });
 });
+
