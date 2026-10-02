@@ -134,3 +134,31 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   cloud session for this project.
 - **Decision**: in safe mode, review actions on real grades are refused (test grades go through the full flow).
 - **Next**: S10 fix round (local), then the live Uni-ID test and S7 deploy (with the `rosgrader` update command).
+
+## 2026-10-02 — S10 Copy review — ACCEPTED, merged (PR #9)
+- **Evidence (supervisor, fresh checkout `23dca1a`)**: checker 285 passed / 1 skipped · lint ✓ · typecheck ✓ · 94 files /
+  **1031 tests** ✓ · build ✓ · **96 e2e** ✓. Reviewer stress scripts: 40–80 files per student `compare` ≤ 0.14 s (was
+  171 s); real copies still found (moved function, insertions, next to starter code).
+- **Built**: checker matched `regions` + `peer_versions` (additive, checker 0.2.0), copy groups, pop-up, file notice
+  bar, highlighted sections + popover, compare view (2–4 columns), chips in queue / review list / admin similarity.
+- **Review (Opus)**: round 0 — 5 MEDIUM (access widening via same-name files, quadratic regions, starter code
+  highlighted, wrong peer file, stale peers), 3 LOW → round 1; re-verification found item 3 not closed + multi-file
+  cost → round 2 closed both.
+- **Note**: first local worker session (Mac worktree, local checker venv with Python 3.14, approved by the user).
+
+## 2026-10-02 — S7 Deploy, updater, runbooks — ACCEPTED, merged (PR #11, supersedes #10)
+- **Evidence (supervisor, fresh checkout `13cf9ae`)**: test:release 22/22 · test:deploy 107/107 · checker 282/1 · web
+  982 tests ✓ · build ✓ · 86 e2e ✓; reviewer's rt2 data-safety scenarios all safe. newpc rehearsal (local file://
+  origin): update, auto-rollback, failed update with grade written during health window kept in `failed-update-*`,
+  SIGKILL mid-migration + `rosgrader recover`, sandbox build ok, 500-process bomb capped at 122.
+- **Built**: `rosgrader` CLI (--version/--check/--update/--rollback/recover/status/logs/backup), systemd user units +
+  target + 03:00 backup timer, install.sh, AppArmor bwrap profile, release script + CHANGELOG, version in footer/About,
+  `/healthz`, runbooks (deploy-newpc, updates, google-service-account, go-live). newpc: python3.12-venv + AppArmor
+  profile installed by the user; linger on; read-only deploy key.
+- **Review (Opus, data safety)**: round 0 — 2 HIGH (auto-recovery and rollback could drop grades), 2 MEDIUM, 6 LOW;
+  re-verification — 1 HIGH (lock left after a healthy update) + 5 MEDIUM from shared root causes → round 2 fixed all.
+- **Found during merge check**: a clock time bomb in tests (first admin created with the real clock, the second with
+  a fixed 2026-10-02T10:00Z) fails 6 publish tests after that hour on every commit since S9 — test-only fix in
+  progress (`fix-test-clock`) before tagging v0.9.0.
+- **Next**: test-clock fix → `npm run release -- 0.9.0` → deploy on newpc + Funnel :8443 → live Uni-ID login test
+  (safe mode) → S11 passkeys ∥ S12 notifications → go-live (v1.0.0).
