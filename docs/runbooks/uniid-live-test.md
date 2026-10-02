@@ -93,9 +93,9 @@ whose Security info lists a passkey and Microsoft Authenticator (the user's own)
   - `login.microsoftonline.com` showed the **new-UI "Approve sign in"** page, with the action "Sign in another way" and the same footer.
   - The relay did not know that page and showed it as a guided step. The user approved on the phone, then came `kmsi` (`#KmsiCheckboxField`, `#idBtn_Back`, `#idSIButton9` ✔), then `moodle_home` ✔.
   - Since then:
-    - A heading of exactly "Approve sign in" is recognised as `push`. It becomes `number_match` when a 1–3 digit number is visible: `#idRichContext_DisplaySign` / `.displaySign` first, otherwise any visible element whose own text is only 1–3 digits, outside the footer, links and buttons.
+    - A heading of exactly "Approve sign in" is recognised as `push`. It becomes `number_match` when a 1–3 digit number is visible: `#idRichContext_DisplaySign` / `.displaySign` first, otherwise exactly one element inside the heading's card (`main` / `form` / `[role=main]`) whose own text is only 1–3 digits and stands alone. Elements that are hidden, screen-reader only, or inside links, buttons, labels, timers, live regions or alerts are skipped. With none or several candidates the page stays `push`, never a guess. Switching between `push` and `number_match` on one page keeps the 60 s idle limit running.
     - "Sign in another way" is found by its text (no known id), also for **Use a verification code instead**.
-    - With `RELAY_TRACE_PROOFS=1` the page adds one `driver.approve_shape` line. It holds the tag, id, classes and role of the digit element(s) and of the "Sign in another way" control, never the digits or texts.
+    - With `RELAY_TRACE_PROOFS=1` the page adds one `driver.approve_shape` line. It holds the tag, id, classes and role of the card, of the number candidates and the one picked, and of the "Sign in another way" control, never the digits or texts.
 
 For the next live check: confirm `driver.after_other_way` after Back, and the `driver.approve_shape` line. Then set the
 number's real selector in `MS.numberDisplay` and turn the `// ? (live 2026-10-02: seen)` marks into `// ✔`.
