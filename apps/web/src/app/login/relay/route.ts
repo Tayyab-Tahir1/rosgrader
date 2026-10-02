@@ -92,8 +92,8 @@ export async function GET(request: Request) {
   const { progress, expiresAt } = await UniIdRelayProvider.fromEnv().progress(pending.attemptId, seenStep);
   switch (progress.state) {
     case "guided_step":
-      // The screenshot comes only with a step the browser has not seen: that is also when the step is audited.
-      if (progress.step.screenshot !== null) auditGuidedStep(getDb(), progress.step);
+      // A step is audited (and its screenshot sent) once: when the browser says it has not seen it yet.
+      if (progress.step.id !== seenStep) auditGuidedStep(getDb(), progress.step);
       return view({ state: "guided_step", step: progress.step, expiresAt });
     case "working":
       return view({ state: "working", expiresAt });

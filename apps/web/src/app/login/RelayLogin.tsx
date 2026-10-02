@@ -92,8 +92,8 @@ export function RelayLogin({ invite, next, manualHref }: { invite?: string; next
   }, [apply]);
 
   const active = ACTIVE.has(view.state);
-  // The step whose screenshot this page already holds: the server then leaves it out of the poll answer.
-  const haveStep = shot?.step;
+  // The step this page already has (with its screenshot, when one could be taken): the server leaves it out of the answer.
+  const haveStep = view.state === "guided_step" ? view.step.id : undefined;
 
   useEffect(() => {
     if (!active) return;
