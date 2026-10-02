@@ -171,6 +171,13 @@ dbtool() {
 
 sctl() { "$SYSTEMCTL" --user "$@"; }
 
+# Restarts we ask for must not count towards the units' crash-loop StartLimit (several in a few minutes is normal
+# during an update plus its recovery), so clear that state first.
+restart_target() {
+  sctl reset-failed rosgrader-web rosgrader-relay rosgrader-checker 2>/dev/null || true
+  sctl restart rosgrader.target
+}
+
 restore_db() {
   rm -f -- "$DB-wal" "$DB-shm"
   cp -- "$1" "$DB.restore.tmp" && mv -f -- "$DB.restore.tmp" "$DB"
@@ -292,7 +299,7 @@ recover() {
     info "no migrations ran: database left as is"
   fi
   sync_units "$RELEASES/$PREV"
-  sctl restart rosgrader.target
+  restart_target
   if wait_healthy; then
     info "rolled back to $PREV and it is healthy; the update to $TARGET failed. See: rosgrader logs"
     rm -rf -- "${RELEASES:?}/$TARGET"
@@ -325,7 +332,7 @@ cmd_update() {
   if [ "$(cat "$rel/.rg-complete" 2>/dev/null || true)" != "$(git --git-dir="$MIRROR" rev-parse "refs/tags/$target^{commit}")" ]; then
     rm -rf -- "$rel"
     PARTIAL_DIR=$rel
-    git clone --quiet --branch "$target" "$MIRROR" "$rel" || die "cannot check out $target"
+    git -c advice.detachedHead=false clone --quiet --branch "$target" "$MIRROR" "$rel" || die "cannot check out $target"
     git -C "$rel" remote set-url origin "$REPO"
     set_phase building
     info "building $target while ${PREV:-nothing} keeps serving (output: $LOG)"
@@ -362,7 +369,7 @@ cmd_update() {
   point_link "$CURRENT" "$target"
   if [ -n "$PREV" ]; then point_link "$PREVIOUS" "$PREV"; fi
   sync_units "$rel"
-  sctl restart rosgrader.target
+  restart_target
   set_phase health-check
   wait_healthy || fail_update "health check of $target failed"
 
@@ -411,7 +418,7 @@ cmd_rollback() {
   point_link "$CURRENT" "$prev"
   point_link "$PREVIOUS" "$cur"
   sync_units "$RELEASES/$prev"
-  sctl restart rosgrader.target
+  restart_target
   if wait_healthy; then
     KEEP_LOCK=0
     info "rolled back to $prev"
