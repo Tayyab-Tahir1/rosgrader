@@ -85,3 +85,7 @@ test("relay and checker keep user namespaces available (no NoNewPrivileges / sys
     assert.doesNotMatch(directives(f), /NoNewPrivileges|SystemCallFilter|RestrictAddressFamilies|RestrictNamespaces/, f);
   }
 });
+
+test("the checker unit has no PrivateTmp: in a user manager it moves the service into its own user namespace and bwrap then fails with EPERM", () => {
+  assert.doesNotMatch(directives("rosgrader-checker.service"), /PrivateTmp|PrivateUsers|ProtectSystem|ProtectHome|RestrictNamespaces/);
+});
