@@ -51,7 +51,7 @@ def test_rejected_submission_still_returns_a_full_report() -> None:
 
 def test_report_fields() -> None:
     report = analyse("task-2", FIXTURES / "task-2" / "good.zip", sorted(PEERS.glob("*.zip")))
-    assert report.checker_version == "0.1.0" and report.task_id == "task-2"
+    assert report.checker_version == "0.2.0" and report.task_id == "task-2"
     sub = report.submission
     assert (sub.package_name, sub.detected_student_code, sub.archive_name) == ("ias0220_912345", "912345", "good.zip")
     assert sub.files_count == len(sub.tree) == 9

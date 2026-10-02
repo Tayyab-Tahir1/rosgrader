@@ -50,7 +50,7 @@ if it is stale). Keep it stable: the web app consumes it.
   "schema_version": "1",
   "status": "ok",                       // "error" = rejected / timed out / crashed (then `reason` says why)
   "reason": "",
-  "checker_version": "0.1.0",
+  "checker_version": "0.2.0",
   "task_id": "task-2",
   "submission": { "sha256": "…", "archive_name": "good.zip", "files_count": 9, "total_bytes": 4500,
                   "package_name": "ias0220_912345", "detected_student_code": "912345",
@@ -69,7 +69,9 @@ if it is stale). Keep it stable: the web app consumes it.
                 "check_ids": ["task2.walker.topic_velocity"], "explanation": "…" } ],
   "build": { "status": "ok|failed|timeout|skipped|error", "reason": "", "duration_s": 0.0, "log_tail": "",
              "details": { "cgroup": true } },
-  "similarity": [ { "peer_id": "peer-01", "score": 0.8, "shared_files": ["random_walker.py"] } ],
+  "similarity": [ { "peer_id": "peer-01", "score": 0.8, "shared_files": ["random_walker.py"],
+                   "regions": [ { "file": "random_walker.py", "lines": [12, 41],
+                                  "peer_file": "random_walker.py", "peer_lines": [10, 39], "tokens": 118 } ] } ],
   "summary_markdown": "## Task 2 — auto-analysis\n…",
   "durations": { "unpack_s": 0.0, "static_s": 0.0, "build_s": 0.0, "similarity_s": 0.0 }
 }
@@ -214,6 +216,13 @@ file renamed to `V`, docstrings collapsed; XML/YAML: comments stripped, lower-ca
 winnowing (window 4). Fingerprints from `_`-prefixed template peers, or present in > 60 % of peers (≥ 3 peers),
 are removed. Score = Jaccard of the fingerprint sets; the top 5 peers with score ≥ 0.5 are returned with the
 files that individually match (≥ 0.5). Deterministic.
+
+**Matched regions (since 0.2.0, additive).** Each match carries `regions`: `{file, lines:[start,end], peer_file,
+peer_lines:[start,end], tokens}` (1-based, inclusive). They are built from the surviving fingerprints (template and
+common fingerprints never count): hits that are adjacent or overlapping on both sides merge into one range, ranges
+with fewer than `K + WINDOW − 1 = 8` matched tokens (the shortest copy winnowing is guaranteed to catch) are dropped,
+at most 50 ranges are kept per peer (the largest), sorted by `file`, then start line. Reports without `regions`
+still validate; consumers must treat a missing list as empty.
 
 ## Fixtures
 

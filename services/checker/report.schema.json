@@ -244,6 +244,14 @@
           },
           "title": "Shared Files",
           "type": "array"
+        },
+        "regions": {
+          "description": "Matched line ranges, sorted by file and start line, at most 50 per peer (additive, since 0.2.0)",
+          "items": {
+            "$ref": "#/$defs/SimilarityRegion"
+          },
+          "title": "Regions",
+          "type": "array"
         }
       },
       "required": [
@@ -251,6 +259,65 @@
         "score"
       ],
       "title": "SimilarityMatch",
+      "type": "object"
+    },
+    "SimilarityRegion": {
+      "properties": {
+        "file": {
+          "description": "This submission's file (path relative to the submission root)",
+          "title": "File",
+          "type": "string"
+        },
+        "lines": {
+          "description": "1-based inclusive [start, end] line range in `file`",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Lines",
+          "type": "array"
+        },
+        "peer_file": {
+          "description": "The peer's file holding the same code",
+          "title": "Peer File",
+          "type": "string"
+        },
+        "peer_lines": {
+          "description": "1-based inclusive [start, end] line range in `peer_file`",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Peer Lines",
+          "type": "array"
+        },
+        "tokens": {
+          "description": "Matched normalised tokens in the range",
+          "minimum": 1,
+          "title": "Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "lines",
+        "peer_file",
+        "peer_lines",
+        "tokens"
+      ],
+      "title": "SimilarityRegion",
       "type": "object"
     },
     "SubmissionInfo": {

@@ -26,7 +26,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 def test_health(client: TestClient) -> None:
     body = client.get("/health").json()
-    assert body["version"] == "0.1.0" and set(body) >= {"bwrap", "ros", "build_available"}
+    assert body["version"] == "0.2.0" and set(body) >= {"bwrap", "ros", "build_available"}
 
 
 def test_tasks(client: TestClient) -> None:
