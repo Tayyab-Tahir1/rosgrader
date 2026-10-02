@@ -155,6 +155,14 @@ describe("copy badges for the lists", () => {
     expect(asGrader.get(ids[1])?.members.map((m) => m.name)).toEqual(["Student 01", "Student 03"]);
   });
 
+  it("names only the students that the viewed student's own result lists (what the compare view would open)", () => {
+    const { db, t, grader, ids } = chain();
+    // Student 03's result lists Student 02 only, so Student 03 learns Student 02 but not Student 01
+    expect(copyBadges(db, { id: grader.id, role: "grader" }, t.id).get(ids[2])?.members.map((m) => m.name)).toEqual(["Student 02"]);
+    // and Student 01 does not learn Student 02's other match: 02 lists 01, but 01's own result is what counts
+    expect(copyBadges(db, { id: grader.id, role: "grader" }, t.id).get(ids[0])?.members.map((m) => m.name)).toEqual(["Student 02"]);
+  });
+
   it("refuses an inactive user", () => {
     const { db, t, grader } = chain();
     expect(() => copyBadges(db, { id: grader.id + 999, role: "grader" }, t.id)).toThrow(AccessDeniedError);

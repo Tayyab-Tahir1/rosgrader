@@ -215,3 +215,16 @@ test("the API refuses peers and files outside the student's flagged matches, and
   expect((await page.request.get(`${base}?peers=${[1, 2, 3, 4].join(",")}&file=random_walker.py`)).status()).toBeGreaterThanOrEqual(400);
   expect((await page.request.get(`${base}?peers=x&file=random_walker.py`)).status()).toBe(400);
 });
+
+test("with the keyboard alone: ] to a section, Enter into its popover, Enter on Compare this section", async ({ browser }) => {
+  const page = await openGroupStudent(browser);
+  await openCopiedFile(page);
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("]");
+  await expect(page.getByTestId("section-popover")).toContainText("Lines 35–40");
+  await page.keyboard.press("Enter"); // on the marker: moves into the popover
+  await expect(page.getByTestId("compare-section")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("compare-dialog").getByTestId("compare-column")).toHaveCount(3);
+  await expect(page.getByTestId("compare-section-state")).toContainText("Section 2 of 2");
+});

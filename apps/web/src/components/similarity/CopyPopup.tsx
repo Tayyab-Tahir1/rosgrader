@@ -1,9 +1,8 @@
 "use client";
 
-import { Copy } from "lucide-react";
+import { Copy, X } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 /** Remembers, per browser session and student, which results the pop-up already announced (new results show it again). */
 const key = (base: string) => `copy-popup:${base}`;
@@ -60,29 +59,37 @@ export function CopyPopup({
     close(false);
     action();
   };
+  if (!open) return null;
+  // Not a modal dialog: it must never block the sheet or the file underneath (graders can ignore it).
   return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-w-md" data-testid="copy-popup">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Copy className="size-4 text-warn" aria-hidden /> Possible copying
-          </DialogTitle>
-          <DialogDescription>
-            Possible copying with {students} student{students === 1 ? "" : "s"} in {files} file{files === 1 ? "" : "s"}. The checker only points at matching code — it never changes a grade; you decide.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => close(false)}>
-            Dismiss
-          </Button>
-          <Button variant="outline" onClick={act(onShowFirst)} data-testid="copy-popup-first">
-            Show first match
-          </Button>
-          <Button onClick={act(onCompareAll)} data-testid="copy-popup-compare">
-            Compare all
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <section
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby="copy-popup-title"
+      data-testid="copy-popup"
+      onKeyDown={(e) => e.key === "Escape" && close(false)}
+      className="fixed bottom-4 left-4 z-40 grid w-[22rem] max-w-[calc(100vw-2rem)] gap-3 rounded-[var(--dialog-radius)] border border-warn/40 bg-raised p-4 text-ink shadow-[0_12px_32px_rgb(0_0_0/0.18)]"
+    >
+      <button type="button" onClick={() => close(false)} aria-label="Close" className="absolute top-2.5 right-2.5 rounded-[var(--p-radius-1)] p-1 text-ink-3 hover:bg-sunken hover:text-ink">
+        <X className="size-4" aria-hidden />
+      </button>
+      <h2 id="copy-popup-title" className="flex items-center gap-2 pr-6 text-sm font-semibold">
+        <Copy className="size-4 text-warn" aria-hidden /> Possible copying
+      </h2>
+      <p className="text-[0.8125rem] text-ink-2">
+        Possible copying with {students} student{students === 1 ? "" : "s"} in {files} file{files === 1 ? "" : "s"}. The checker only points at matching code — it never changes a grade; you decide.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={act(onShowFirst)} data-testid="copy-popup-first">
+          Show first match
+        </Button>
+        <Button size="sm" onClick={act(onCompareAll)} data-testid="copy-popup-compare">
+          Compare all
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => close(false)}>
+          Dismiss
+        </Button>
+      </div>
+    </section>
   );
 }

@@ -147,10 +147,10 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
         data.peers.map((p, i) => ({ studentId: p.studentId, regions: regions[i] })),
         data.mine.path,
       ),
-      mine: marksFor(data.peers.flatMap((p, i) => p.regions.map((r) => ({ lines: r.lines, peer: i })))),
-      theirs: data.peers.map((p, i) => marksFor(p.regions.map((r) => ({ lines: r.peerLines, peer: i })))),
+      mine: marksFor(data.peers.flatMap((p) => p.regions.map((r) => ({ lines: r.lines, peer: peerIds.indexOf(p.studentId) })))),
+      theirs: data.peers.map((p) => marksFor(p.regions.map((r) => ({ lines: r.peerLines, peer: peerIds.indexOf(p.studentId) })))),
     };
-  }, [data]);
+  }, [data, peerIds]);
 
   // ── synchronised scrolling: column 0 is this student; every other column is mapped through the matched ranges
   const boxes = useRef<(HTMLDivElement | null)[]>([]);
@@ -162,10 +162,11 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
         if (!box || c === except) return;
         const line = c === 0 ? pivot : mapLine(model.anchors[c - 1] ?? [], pivot);
         const next = Math.round(scrollTopFor(line));
-        if (Math.abs(box.scrollTop - next) < 1) return;
-        expected.current[c] = next;
+        const before = box.scrollTop;
+        if (Math.abs(before - next) < 1) return;
         box.scrollTop = next;
-        expected.current[c] = box.scrollTop; // the browser may clamp the value
+        // only a real move fires a scroll event to swallow (the browser may clamp the value back to where it was)
+        expected.current[c] = Math.abs(box.scrollTop - before) < 1 ? null : box.scrollTop;
       });
     },
     [model],
@@ -215,7 +216,7 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.key !== "]" && e.key !== "[") || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.target instanceof HTMLElement && (e.target.isContentEditable || ["INPUT", "TEXTAREA"].includes(e.target.tagName))) return;
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName))) return;
       e.preventDefault();
       step(e.key === "]" ? 1 : -1);
     };
@@ -285,6 +286,11 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
           </Button>
         </div>
       </div>
+      {data && data.skipped.length > 0 && (
+        <p role="note" data-testid="compare-skipped" className="border-b border-rule bg-sunken px-4 py-1.5 text-xs text-ink-2">
+          No copy of this file to show for {data.skipped.map((id) => candidates.find((c) => c.studentId === id)?.name ?? `Student #${id}`).join(", ")} — their match is in another file.
+        </p>
+      )}
       {peerIds.length === 0 || loaded.state === "loading" ? (
         <p className="p-6 text-[0.8125rem] text-ink-3">Opening the files…</p>
       ) : loaded.state === "error" ? (
@@ -313,7 +319,7 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
                 path={p.entryPath}
                 text={p.text}
                 marks={model.theirs[i]}
-                swatch={peerColor(i)}
+                swatch={peerColor(peerIds.indexOf(p.studentId))}
                 studentId={p.studentId}
                 scrollRef={(el) => {
                   boxes.current[i + 1] = el;

@@ -63,12 +63,12 @@ describe("peer shared file", () => {
       const t = makeTask(db, course.id, "Task 2", 2, null);
       const [a, b, c, d] = makeStudents(db, course.id, 4, 0);
       const subs = [a, b, c, d].map((s) => makeSubmission(db, t.id, s.id));
-      await cache(t.id, a, subs[0], { "pkg/random_walker.py": "l1\nl2\nl3\nl4\nl5" });
-      await cache(t.id, b, subs[1], { "pkg/random_walker.py": "x\nl2\nl3\nl4", "pkg/secret.py": "no" });
+      await cache(t.id, a, subs[0], { "pkg/random_walker.py": "l1\nl2\nl3\nl4\nl5", "pkg/extra.py": "e1" });
+      await cache(t.id, b, subs[1], { "pkg/random_walker.py": "x\nl2\nl3\nl4", "pkg/secret.py": "no", "pkg/extra.py": "e2" });
       await cache(t.id, c, subs[2], { "other/random_walker.py": "l1\nl2\ny" });
       await cache(t.id, d, subs[3], { "pkg/random_walker.py": "unrelated" });
       const run = makeAnalysis(db, subs[0], { pass: 1, fail: 0, needsHuman: 0 }, [
-        { studentId: b.id, score: 0.82, files: ["random_walker.py"] },
+        { studentId: b.id, score: 0.82, files: ["random_walker.py", "extra.py"] },
         { studentId: c.id, score: 0.7, files: ["random_walker.py"] },
         { studentId: d.id, score: 0.2, files: ["random_walker.py"] },
       ]);
@@ -89,7 +89,8 @@ describe("peer shared file", () => {
         ["Student 03", "other/random_walker.py", "l1\nl2\ny"],
       ]);
       expect(r.peers[0]).toMatchObject({ score: 0.82, regions: [{ lines: [2, 4], peerLines: [2, 4] }] });
-      expect(r.files).toEqual(["pkg/random_walker.py"]);
+      expect(r.files).toEqual(["pkg/extra.py", "pkg/random_walker.py"]);
+      expect(r.skipped).toEqual([]);
     });
 
     it("accepts the shared file by its plain name", async () => {
@@ -104,6 +105,16 @@ describe("peer shared file", () => {
       await expect(peerCopies(db, dataDir, grader, t.id, a.id, [d.id], "random_walker.py")).rejects.toThrow(AccessDeniedError); // below threshold
       await expect(peerCopies(db, dataDir, grader, t.id, a.id, [b.id, 9999], "random_walker.py")).rejects.toThrow(AccessDeniedError); // unknown
       await expect(peerCopies(db, dataDir, grader, t.id, a.id, [a.id], "random_walker.py")).rejects.toThrow(AccessDeniedError); // themself
+    });
+
+    it("leaves out a chosen peer that has no match in the requested file, and says so", async () => {
+      const { g, t, a, b, c } = await group();
+      const r = await peerCopies(db, dataDir, { id: g.id, role: "grader" }, t.id, a.id, [b.id, c.id], "extra.py");
+      expect(r.peers.map((p) => [p.studentId, p.text])).toEqual([[b.id, "e2"]]);
+      expect(r.skipped).toEqual([c.id]);
+      expect(r.mine.path).toBe("pkg/extra.py");
+      // a file none of the chosen peers shares is still refused outright
+      await expect(peerCopies(db, dataDir, { id: g.id, role: "grader" }, t.id, a.id, [c.id], "extra.py")).rejects.toThrow(AccessDeniedError);
     });
 
     it("refuses files outside the flagged similarity and path traversal attempts", async () => {

@@ -50,6 +50,7 @@ export function CopyCodeViewer({
   const [focusContent, setFocusContent] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cursor = useRef<number | null>(null);
+  const content = useRef<HTMLDivElement>(null);
 
   const owner = useMemo(() => {
     const map: number[] = new Array(lines.length + 2).fill(-1);
@@ -80,6 +81,7 @@ export function CopyCodeViewer({
   useEffect(() => {
     if (highlightLine) scrollToLine(highlightLine);
     else if (scroller.current && !scrollTo) scroller.current.scrollTop = 0;
+    // a requested jump is applied by the next effect
   }, [highlightLine, path, scrollToLine, scrollTo]);
   useEffect(() => {
     if (scrollTo) {
@@ -108,7 +110,10 @@ export function CopyCodeViewer({
     if (sections.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.key !== "]" && e.key !== "[") || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
-      if (document.querySelector('[data-slot="dialog-content"]')) return; // a dialog (e.g. the compare view) owns the keys
+      // the compare view owns the keys while it is open; another dialog does too, unless this viewer sits inside it (the evidence drawer)
+      if (document.querySelector('[data-testid="compare-dialog"]')) return;
+      const dialog = document.querySelector('[data-slot="dialog-content"]');
+      if (dialog && !dialog.contains(scroller.current)) return;
       e.preventDefault();
       jump(e.key === "]" ? 1 : -1);
     };
@@ -116,7 +121,11 @@ export function CopyCodeViewer({
     return () => window.removeEventListener("keydown", onKey);
   }, [sections.length, jump]);
 
-  const section = active ? sections[active.section] : null;
+  const section = active ? (sections[active.section] ?? null) : null;
+  // Enter or a click on a marker moves the keyboard into the popover (its buttons live in a portal)
+  useEffect(() => {
+    if (focusContent && section) content.current?.querySelector<HTMLElement>("button")?.focus();
+  }, [focusContent, section]);
   const filePeers = [...peers.values()];
   return (
     <PopoverPrimitive.Root
@@ -162,7 +171,11 @@ export function CopyCodeViewer({
                       data-testid="copy-marker"
                       aria-label={`Copied lines ${copied.start} to ${copied.end}: matches ${new Set(copied.peers.map((p) => p.studentId)).size} student${new Set(copied.peers.map((p) => p.studentId)).size === 1 ? "" : "s"}`}
                       onFocus={() => schedule({ section: index, line: n }, 0)}
-                      onBlur={() => schedule(null, HOVER_CLOSE_MS)}
+                      onBlur={(e) => {
+                        // moving into the popover (or clicking in it) is not leaving
+                        if (content.current?.contains(e.relatedTarget as Node | null)) return;
+                        schedule(null, HOVER_CLOSE_MS);
+                      }}
                       onClick={() => {
                         if (timer.current) clearTimeout(timer.current);
                         setFocusContent(true);
@@ -194,6 +207,7 @@ export function CopyCodeViewer({
           sideOffset={4}
           collisionPadding={12}
           data-testid="section-popover"
+          ref={content}
           onOpenAutoFocus={(e) => {
             if (!focusContent) e.preventDefault();
           }}

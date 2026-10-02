@@ -27,6 +27,7 @@ BOILERPLATE = {"package.xml", "setup.py", "setup.cfg", "test_copyright.py", "tes
 K, WINDOW = 5, 4
 COMMON_SHARE = 0.6
 MAX_REGIONS = 50
+MAX_PAIRS = 64  # occurrence pairs per fingerprint; beyond it (boilerplate) the n-th occurrences pair with each other
 MIN_REGION_TOKENS = K + WINDOW - 1  # shortest copy winnowing is guaranteed to fingerprint
 _BUILTINS = set(dir(builtins))
 
@@ -169,42 +170,63 @@ def _excluded(peers: list[Fingerprinted], templates: list[Fingerprinted]) -> set
 
 @dataclass
 class _Run:
-    """Matched k-grams that are contiguous on both sides, grown one hit at a time."""
+    """Matched k-grams that are contiguous on both sides, grown one chain at a time."""
     file: str
     peer_file: str
     lines: list[int]
     peer_lines: list[int]
     tokens: set[int] = field(default_factory=set)
 
-    def accepts(self, hit: tuple[int, int, int, int, int]) -> bool:
-        _, first, last, peer_first, peer_last = hit
-        return first <= self.lines[1] + 1 and peer_first <= self.peer_lines[1] + 1 \
-            and peer_last >= self.peer_lines[0] - 1 and last >= self.lines[0] - 1
+    def touches(self, other: "_Run") -> bool:
+        """Overlapping or adjacent lines on both sides."""
+        return other.lines[0] <= self.lines[1] + 1 and other.lines[1] >= self.lines[0] - 1 \
+            and other.peer_lines[0] <= self.peer_lines[1] + 1 and other.peer_lines[1] >= self.peer_lines[0] - 1
 
-    def add(self, hit: tuple[int, int, int, int, int]) -> None:
-        index, first, last, peer_first, peer_last = hit
-        self.lines = [min(self.lines[0], first), max(self.lines[1], last)]
-        self.peer_lines = [min(self.peer_lines[0], peer_first), max(self.peer_lines[1], peer_last)]
-        self.tokens.update(range(index, index + K))
+    def absorb(self, other: "_Run") -> None:
+        self.lines = [min(self.lines[0], other.lines[0]), max(self.lines[1], other.lines[1])]
+        self.peer_lines = [min(self.peer_lines[0], other.peer_lines[0]), max(self.peer_lines[1], other.peer_lines[1])]
+        self.tokens |= other.tokens
+
+
+CHAIN_GAP = 2 * K  # tokens between two fingerprint hits of one alignment before it counts as two copies
 
 
 def _file_runs(subject: Fingerprinted, peer: Fingerprinted, file: str, peer_file: str,
                excluded: set[int]) -> list[_Run]:
     shared = (subject.files[file] & peer.files[peer_file]) - excluded
-    hits: list[tuple[int, int, int, int, int]] = []
+    by_diagonal: dict[int, list[tuple[int, int, int, int, int]]] = {}
     for digest in shared:
         mine = sorted(subject.positions.get(file, {}).get(digest, []))
         theirs = sorted(peer.positions.get(peer_file, {}).get(digest, []))
-        hits.extend((a[0], a[1], a[2], b[1], b[2]) for a, b in zip(mine, theirs))
+        # a repeated statement pairs with several places: each pairing is its own alignment
+        pairs = [(a, b) for a in mine for b in theirs] if len(mine) * len(theirs) <= MAX_PAIRS else list(zip(mine, theirs))
+        for a, b in pairs:
+            by_diagonal.setdefault(b[0] - a[0], []).append((a[0], a[1], a[2], b[1], b[2]))
+    chains: list[_Run] = []
+    for hits in by_diagonal.values():
+        current: _Run | None = None
+        last_end = 0
+        for index, first, last, peer_first, peer_last in sorted(hits):
+            if current is None or index - last_end > CHAIN_GAP:
+                current = _Run(file, peer_file, [first, last], [peer_first, peer_last])
+                chains.append(current)
+            current.absorb(_Run(file, peer_file, [first, last], [peer_first, peer_last], set(range(index, index + K))))
+            last_end = index + K
+    # small edits shift the alignment: chains that continue each other on both sides are one copy
     runs: list[_Run] = []
-    for hit in sorted(hits):
-        if runs and runs[-1].accepts(hit):
-            runs[-1].add(hit)
-            continue
-        run = _Run(file, peer_file, [hit[1], hit[2]], [hit[3], hit[4]])
-        run.add(hit)
-        runs.append(run)
+    for chain in sorted(chains, key=lambda c: (-len(c.tokens), c.lines[0], c.peer_lines[0])):
+        target = next((run for run in runs if run.touches(chain)), None)
+        if target is None:
+            runs.append(chain)
+        else:
+            target.absorb(chain)
     return runs
+
+
+def _contained(run: _Run, others: list[_Run]) -> bool:
+    """True if a bigger run of the same file pair already covers every line of `run`."""
+    return any(o is not run and o.file == run.file and o.peer_file == run.peer_file and len(o.tokens) > len(run.tokens)
+               and o.lines[0] <= run.lines[0] and run.lines[1] <= o.lines[1] for o in others)
 
 
 def _regions(subject: Fingerprinted, peer: Fingerprinted, excluded: set[int]) -> list[SimilarityRegion]:
@@ -212,6 +234,7 @@ def _regions(subject: Fingerprinted, peer: Fingerprinted, excluded: set[int]) ->
     runs = [run for file in subject.files for peer_file in peer.files
             for run in _file_runs(subject, peer, file, peer_file, excluded)]
     kept = [run for run in runs if len(run.tokens) >= MIN_REGION_TOKENS]
+    kept = [run for run in kept if not _contained(run, kept)]
     kept.sort(key=lambda run: (-len(run.tokens), run.file, run.lines[0], run.peer_file))
     regions = [SimilarityRegion(file=run.file, lines=(run.lines[0], run.lines[1]), peer_file=run.peer_file,
                                 peer_lines=(run.peer_lines[0], run.peer_lines[1]), tokens=len(run.tokens))
@@ -226,6 +249,7 @@ def compare(subject: Fingerprinted, peers: list[Fingerprinted], templates: list[
     mine = {f: p - excluded for f, p in subject.files.items()}
     mine_all = set().union(*mine.values()) if mine else set()
     matches: list[SimilarityMatch] = []
+    by_ident: dict[str, Fingerprinted] = {}
     for peer in peers:
         theirs = {f: p - excluded for f, p in peer.files.items()}
         score = _jaccard(mine_all, set().union(*theirs.values()) if theirs else set())
@@ -233,7 +257,10 @@ def compare(subject: Fingerprinted, peers: list[Fingerprinted], templates: list[
             continue
         shared = sorted(PurePosixPath(f).name for f, prints in mine.items()
                         if prints and any(_jaccard(prints, other) >= threshold for other in theirs.values()))
-        matches.append(SimilarityMatch(peer_id=peer.ident, score=round(score, 3), shared_files=shared,
-                                       regions=_regions(subject, peer, excluded)))
+        matches.append(SimilarityMatch(peer_id=peer.ident, score=round(score, 3), shared_files=shared))
+        by_ident[peer.ident] = peer
     matches.sort(key=lambda m: (-m.score, m.peer_id))
-    return matches[:top]
+    top_matches = matches[:top]
+    for match in top_matches:  # regions only for the matches that are returned
+        match.regions = _regions(subject, by_ident[match.peer_id], excluded)
+    return top_matches

@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 import type { AiHostConfig } from "@/components/ai/types";
 import type { Answers, Rubric } from "@/lib/rubrics/model";
 import type { AutoAnswers } from "@/lib/rubrics/sheet";
@@ -41,10 +41,10 @@ export function ReviewClient({ shell, sheet, panelExtra }: { shell: Omit<ReviewS
   const [focus, setFocus] = useState<{ path: string; line: number | null; seq: number } | null>(null);
   const [compare, setCompare] = useState<(CompareRequest & { seq: number }) | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
-  const onCompare = (request: CompareRequest) => {
+  const onCompare = useCallback((request: CompareRequest) => {
     setCompare((c) => ({ ...request, seq: (c?.seq ?? 0) + 1 }));
     setCompareOpen(true);
-  };
+  }, []);
 
   const similar = useMemo(() => shell.analysis.similarity.filter((s) => s.level !== "none"), [shell.analysis.similarity]);
   const copyChip =

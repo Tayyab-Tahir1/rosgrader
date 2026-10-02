@@ -122,3 +122,15 @@ def test_old_reports_without_regions_still_validate() -> None:
     assert set(region["required"]) >= {"file", "lines", "peer_file", "peer_lines", "tokens"}
     assert "regions" not in generate()["$defs"]["SimilarityMatch"].get("required", [])
     assert Report.model_fields["similarity"] is not None
+
+
+def test_a_statement_repeated_elsewhere_does_not_fragment_the_region(tmp_path: Path) -> None:
+    """The same line occurs several times in both files: pairing the n-th occurrences must not split one copy."""
+    line = "    legs.append((index, length, length / speed))\n"
+    body = "def plan(waypoints, speed):\n    legs = []\n" + line * 6 + SHARED.split("\n", 1)[1]
+    early = "def other(waypoints, speed):\n    legs = []\n" + line * 2 + "    return legs\n"
+    subject = tree(tmp_path, "subject", {"nav.py": unique("a", 2) + body})
+    peer = tree(tmp_path, "peer", {"nav.py": unique("c", 1) + early + body})
+    (match,) = compare(subject, [peer], [])
+    (region,) = match.regions  # the early look-alike lies inside the big range and adds nothing
+    assert region.lines[0] <= 5 and region.lines[1] >= 24

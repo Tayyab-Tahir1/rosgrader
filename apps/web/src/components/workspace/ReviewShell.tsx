@@ -40,7 +40,7 @@ export interface ReviewShellProps {
 
 /** The review workspace: file tree · code / screenshots / build log / similarity · report + grading sheet. */
 export function ReviewShell(props: ReviewShellProps) {
-  const { entries, analysis } = props;
+  const { entries, analysis, onCompare } = props;
   const firstFile = useMemo(() => entries.find((e) => e.flag === "fail") ?? entries.find((e) => /\.py$/.test(e.path)) ?? entries.find((e) => e.kind === "text") ?? null, [entries]);
   const [file, setFile] = useState<WsEntry | null>(firstFile);
   const [picked, setPicked] = useState(false);
@@ -52,7 +52,7 @@ export function ReviewShell(props: ReviewShellProps) {
   }
   const [line, setLine] = useState<number | undefined>();
   const [tab, setTab] = useState("code");
-  const [jump, setJump] = useState<{ line: number; seq: number } | null>(null);
+  const [jump, setJump] = useState<{ path: string; line: number; seq: number } | null>(null);
   const images = entries.filter((e) => e.kind === "image");
   const similar = useMemo(() => analysis.similarity.filter((s) => s.level !== "none"), [analysis.similarity]);
   const flagged = similar.length;
@@ -69,10 +69,9 @@ export function ReviewShell(props: ReviewShellProps) {
     return {
       peers: similar.filter((s) => ids.has(s.studentId)),
       sections: sectionsForFile(matches, path),
-      onCompare: (peers, at) => props.onCompare({ peers, file: path, line: at }),
+      onCompare: (peers, at) => onCompare({ peers, file: path, line: at }),
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- props.onCompare is a stable state setter wrapper
-  }, [file, matches, similar, props.onCompare]);
+  }, [file, matches, similar, onCompare]);
   const showMatch = (path: string, at: number | null) => {
     const hit = entryFor(entries, path);
     if (!hit) return;
@@ -80,13 +79,13 @@ export function ReviewShell(props: ReviewShellProps) {
     setFile(hit);
     setLine(undefined);
     setTab("code");
-    if (at) setJump((j) => ({ line: at, seq: (j?.seq ?? 0) + 1 }));
+    setJump(at ? (j) => ({ path: hit.path, line: at, seq: (j?.seq ?? 0) + 1 }) : null);
     if (props.fullSheet) setDrawer(true);
   };
   const compareAll = () => {
     const wanted = bestFile(matches);
     const hit = wanted ? entryFor(entries, wanted) : undefined;
-    if (wanted) props.onCompare({ peers: strongestPeers(similar, MAX_COLUMNS_PEERS).map((s) => s.studentId), file: hit?.path ?? wanted, line: null });
+    if (wanted) onCompare({ peers: strongestPeers(similar, MAX_COLUMNS_PEERS).map((s) => s.studentId), file: hit?.path ?? wanted, line: null });
   };
   const popupFiles = copyCounts.size || new Set(similar.flatMap((s) => s.sharedFiles)).size;
 
@@ -97,6 +96,7 @@ export function ReviewShell(props: ReviewShellProps) {
     setSeen(props.focus.seq);
     const hit = entryFor(entries, props.focus.path);
     if (hit) {
+      setJump(null);
       setFile(hit);
       setLine(props.focus.line ?? undefined);
       setTab(hit.kind === "image" ? "screens" : "code");
@@ -108,12 +108,14 @@ export function ReviewShell(props: ReviewShellProps) {
   const openEvidence = (e: WsEvidence) => {
     const hit = entryFor(entries, e.path);
     if (!hit) return;
+    setJump(null);
     setPicked(true);
     setFile(hit);
     setLine(e.line ?? undefined);
     setTab(hit.kind === "image" ? "screens" : "code");
   };
   const select = (e: WsEntry) => {
+    setJump(null);
     setPicked(true);
     setFile(e);
     setLine(undefined);
@@ -179,7 +181,7 @@ export function ReviewShell(props: ReviewShellProps) {
                   // eslint-disable-next-line @next/next/no-img-element -- same-origin, auth-checked route
                   <img src={`${props.base}/file?path=${encodeURIComponent(file.path)}`} alt={`Screenshot ${file.path}`} className="w-full object-contain p-4" />
                 ) : (
-                  <SourcePane base={props.base} entry={file} line={line} copy={fileCopy} scrollTo={jump} />
+                  <SourcePane base={props.base} entry={file} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
                 )}
               </div>
             </DialogContent>
@@ -208,7 +210,7 @@ export function ReviewShell(props: ReviewShellProps) {
               <span className="ml-auto min-w-0 self-center truncate px-2 font-mono text-xs text-ink-3 max-lg:hidden">{tab === "code" ? file?.path : ""}</span>
             </TabsList>
             <TabsContent value="code" className="min-h-0 overflow-hidden">
-              <SourcePane base={props.base} entry={file && file.kind !== "image" ? file : null} line={line} copy={fileCopy} scrollTo={jump} />
+              <SourcePane base={props.base} entry={file && file.kind !== "image" ? file : null} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
             </TabsContent>
             <TabsContent value="screens" className="relative min-h-0 overflow-auto p-4">
               {images.length === 0 ? (

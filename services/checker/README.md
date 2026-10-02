@@ -222,7 +222,8 @@ peer_lines:[start,end], tokens}` (1-based, inclusive). They are built from the s
 common fingerprints never count): hits that are adjacent or overlapping on both sides merge into one range, ranges
 with fewer than `K + WINDOW − 1 = 8` matched tokens (the shortest copy winnowing is guaranteed to catch) are dropped,
 at most 50 ranges are kept per peer (the largest), sorted by `file`, then start line. Reports without `regions`
-still validate; consumers must treat a missing list as empty.
+still validate; consumers must treat a missing list as empty. (0.2.0 keeps comment line breaks while tokenising XML so
+line numbers stay true; the only token change is a `#` line followed by a multi-line `<!-- … -->`, whose tail now counts.)
 
 ## Fixtures
 

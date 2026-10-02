@@ -110,10 +110,12 @@ function taskMatches(db: Reader, taskId: number) {
   const runs = ids.length
     ? db.select().from(analysisRuns).where(and(inArray(analysisRuns.submissionId, ids), eq(analysisRuns.status, "done"))).orderBy(desc(analysisRuns.id)).all()
     : [];
+  const latest = new Map<string, (typeof runs)[number]>(); // runs are newest first: the first per version wins
+  for (const run of runs) if (!latest.has(`${run.submissionId}:${run.versionHash}`)) latest.set(`${run.submissionId}:${run.versionHash}`, run);
   const reports = new Map<number, NonNullable<ReturnType<typeof parseReport>>>();
   const results: StudentMatches[] = [];
   for (const sub of subs) {
-    const run = runs.find((r) => r.submissionId === sub.id && r.versionHash === sub.versionHash);
+    const run = latest.get(`${sub.id}:${sub.versionHash}`);
     const report = run ? parseReport(run.report) : null;
     if (!report) continue;
     reports.set(sub.id, report);
@@ -204,8 +206,8 @@ export function copyBadges(db: Reader, actor: Actor, taskId: number): Map<number
   for (const result of results) {
     for (const hit of result.hits) {
       if (hit.studentId === result.studentId || hit.score < thresholds.flag) continue;
+      // only what the student's own result lists: that is all the compare view would open for them
       direct.set(result.studentId, (direct.get(result.studentId) ?? new Set()).add(hit.studentId));
-      direct.set(hit.studentId, (direct.get(hit.studentId) ?? new Set()).add(result.studentId));
     }
   }
   const memberIds = groups.flatMap((g) => g.members);
@@ -277,6 +279,8 @@ export interface PeerCopies {
   peers: PeerCopy[];
   /** This student's files that match at least one of the chosen peers (the compare view's file switcher). */
   files: string[];
+  /** Chosen peers left out because their match does not cover this file. */
+  skipped: number[];
 }
 
 const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
@@ -316,9 +320,12 @@ export async function peerCopies(
   const chosen = ids.map((id) => {
     const hit = hits.find((h) => h.studentId === id);
     if (!hit) throw new AccessDeniedError("That student is not among this student's similar submissions");
-    if (!hit.sharedFiles.includes(baseName(wanted)) && !hit.regions.some((r) => sameFile(r.file, wanted))) throw refused;
     return hit;
   });
+  // a peer that matches only other files is left out (and reported), not a reason to refuse the others
+  const covers = (h: (typeof chosen)[number]) => h.sharedFiles.includes(baseName(wanted)) || h.regions.some((r) => sameFile(r.file, wanted));
+  const matching = chosen.filter(covers);
+  if (matching.length === 0) throw refused;
 
   const myFiles = await cachedSubmission(db, dataDir, taskId, studentId);
   if (!myFiles) throw new DomainError("submission_not_cached", "This submission is not cached yet — open the student first");
@@ -328,7 +335,7 @@ export async function peerCopies(
   const mine = { path: mineEntry.path, text: new TextDecoder().decode((await readSubmissionEntry(myFiles, mineEntry.path)).bytes) };
 
   const peers: PeerCopy[] = [];
-  for (const hit of chosen) {
+  for (const hit of matching) {
     const pairRegions = hit.regions.filter((r) => sameFile(r.file, mine.path));
     const tokensBy = new Map<string, number>();
     for (const r of pairRegions) tokensBy.set(r.peerFile, (tokensBy.get(r.peerFile) ?? 0) + r.tokens);
@@ -354,5 +361,5 @@ export async function peerCopies(
     .filter((e) => e.kind === "text" && chosen.some((h) => h.sharedFiles.includes(baseName(e.path)) || h.regions.some((r) => sameFile(r.file, e.path))))
     .map((e) => e.path)
     .sort();
-  return { mine, peers, files };
+  return { mine, peers, files, skipped: chosen.filter((h) => !covers(h)).map((h) => h.studentId) };
 }
