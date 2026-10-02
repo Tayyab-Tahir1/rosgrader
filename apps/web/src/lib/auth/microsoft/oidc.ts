@@ -120,16 +120,20 @@ function mapGrantError(error: unknown): MicrosoftErrorCode {
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
 /**
- * The callback: check `state`, redeem the code (PKCE, client secret) and verify the ID token with openid-client
- * (signature against the tenant's keys, issuer, audience, nonce, expiry), then require the tenant id. Only the
- * identity leaves this function.
+ * Not a member of the tenant: the optional `acct` claim says so (0 = member), or Entra names a guest's home identity
+ * provider (`idp`) or gives it a `#EXT#` UPN.
  */
-/** A guest account: Entra names its home identity provider (`idp`) or gives it a `#EXT#` UPN. */
 function isGuest(claims: Record<string, unknown>, issuer: string, upn: string): boolean {
+  if (claims.acct !== undefined && String(claims.acct) !== "0") return true;
   const idp = text(claims.idp);
   return (idp !== "" && idp !== issuer) || upn.includes("#ext#");
 }
 
+/**
+ * The callback: check `state`, redeem the code (PKCE, client secret) and verify the ID token with openid-client
+ * (signature against the tenant's keys, issuer, audience, nonce, expiry), then require the tenant id. Only the
+ * identity leaves this function.
+ */
 export async function completeSignIn(cfg: MicrosoftConfig, params: URLSearchParams, flow: FlowState): Promise<CompleteResult> {
   const error = params.get("error");
   if (error) return { ok: false, code: mapAuthorizationError(error, params.get("error_description") ?? "") };
@@ -159,7 +163,7 @@ export async function completeSignIn(cfg: MicrosoftConfig, params: URLSearchPara
   const oid = text(claims.oid);
   const upn = (text(claims.preferred_username) || text(claims.upn)).toLowerCase();
   if (!oid || !upn) return { ok: false, code: "invalid_token" };
-  // B2B guests carry addresses their home tenant chose, so they never match an invite or account here.
+  // Guests carry addresses chosen outside the tenant, so they never match an invite or account here.
   if (isGuest(claims, cfg.issuer, upn)) return { ok: false, code: "wrong_tenant" };
   const email = text(claims.email).toLowerCase() || null;
   return { ok: true, identity: { oid, tid: cfg.tenantId, upn, email, name: text(claims.name) || upn } };

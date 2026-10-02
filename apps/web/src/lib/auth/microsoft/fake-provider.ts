@@ -23,6 +23,8 @@ export interface FakeAccount {
   noEmail?: boolean;
   /** A B2B guest: Entra adds the home identity provider as `idp`. */
   idp?: string;
+  /** The optional `acct` claim: 0 = tenant member, 1 = guest. */
+  acct?: number;
 }
 
 /** Per-test tampering with the next ID token(s). */
@@ -242,6 +244,7 @@ export class FakeOidcProvider {
       ver: "2.0",
       ...(a.noEmail ? {} : { email: a.email }),
       ...(a.idp ? { idp: a.idp } : {}),
+      ...(a.acct !== undefined ? { acct: a.acct } : {}),
     };
     const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: this.kid }));
     const payload = b64url(JSON.stringify(claims));

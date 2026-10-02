@@ -44,10 +44,22 @@ describe("admitMicrosoftIdentity (the invite-only gate for Microsoft sign-in)", 
     expect(msAudits(db)[0].meta).toMatchObject({ result: "success", via: "bootstrap" });
   });
 
-  it("bootstraps by the email claim too, but never once an admin exists", () => {
+  it("bootstraps by the email claim too", () => {
     expect(admitMicrosoftIdentity(db, ms({ email: BOOTSTRAP_EMAIL }), null)).toMatchObject({ ok: true, via: "bootstrap" });
-    const again = ms({ upn: "x@example.test", email: BOOTSTRAP_EMAIL.toUpperCase() });
-    expect(admitMicrosoftIdentity(db, again, null)).toEqual({ ok: false, reason: "identity_mismatch" });
+  });
+
+  it("never bootstraps once another admin exists, by UPN or email claim", () => {
+    admin({ email: "someone.else@example.test" });
+    expect(admitMicrosoftIdentity(db, ms({ upn: "x@example.test", email: BOOTSTRAP_EMAIL.toUpperCase() }), null)).toEqual({ ok: false, reason: "not_invited" });
+    expect(admitMicrosoftIdentity(db, ms({ upn: BOOTSTRAP_EMAIL }), null)).toEqual({ ok: false, reason: "not_invited" });
+    expect(db.select().from(users).all()).toHaveLength(1);
+  });
+
+  it("never links an existing user by the email claim alone (only the UPN links)", () => {
+    const user = insertUser(db, "admin", { email: "target.admin@example.test", username: "target.admin", adminSince: new Date(1000) });
+    const result = admitMicrosoftIdentity(db, ms({ upn: "attacker@example.test", email: "Target.Admin@example.test" }), null);
+    expect(result).toEqual({ ok: false, reason: "not_invited" });
+    expect(db.select().from(users).where(eq(users.id, user.id)).get()?.msOid).toBeNull();
   });
 
   it("matches an existing user by stored email = UPN, binds the object id (audited), then by the object id first", () => {

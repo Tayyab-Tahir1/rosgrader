@@ -67,6 +67,11 @@ describe("completeSignIn", () => {
     expect(JSON.stringify(result)).not.toMatch(/synthetic-(access|refresh)/);
   });
 
+  it("a member with acct = 0 signs in", async () => {
+    provider.accounts.set("acct.member@example.test", { email: "acct.member@example.test", acct: 0 });
+    expect((await roundTrip("acct.member@example.test")).result).toMatchObject({ ok: true });
+  });
+
   it("an account without an email claim still signs in by its UPN", async () => {
     provider.accounts.set("upn.only@example.test", { email: "upn.only@example.test", noEmail: true });
     const { result } = await roundTrip("upn.only@example.test");
@@ -76,6 +81,7 @@ describe("completeSignIn", () => {
   it.each([
     ["a guest whose home account is elsewhere (idp)", { email: "admin.bootstrap@example.test", idp: "https://sts.windows.net/99999999-2222-4333-8444-555555555555/" }],
     ["a guest by UPN (#EXT#)", { email: "outside@example.test", upn: "outside_example.test#ext#@tenant.example.test" }],
+    ["a guest by the acct claim (1)", { email: "acct.guest@example.test", acct: 1 }],
   ])("refuses %s as another tenant's account, whatever email it carries", async (_label, account) => {
     provider.accounts.set(account.email, account);
     const { result } = await roundTrip(account.email);

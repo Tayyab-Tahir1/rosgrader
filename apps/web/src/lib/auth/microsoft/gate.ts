@@ -35,20 +35,23 @@ function admitted(tx: Tx, ctx: Context, userId: number, via: "bootstrap" | "exis
   return { ok: true, userId, via };
 }
 
-/** The user whose bound object id this is, else one whose stored email or username is one of the logins. */
+/**
+ * The user whose bound object id this is, else one whose stored email or username is the UPN. Never the `email` claim:
+ * it is not verified for linking (it only counts where an admin chose the address — invites and the bootstrap admin).
+ */
 function findUser(tx: Tx, ctx: Context): User | undefined {
   const bound = tx.select().from(users).where(eq(users.msOid, ctx.identity.oid)).get();
   if (bound) return bound;
-  for (const login of ctx.logins) {
-    const user = tx.select().from(users).where(or(sql`lower(${users.email}) = ${login}`, sql`lower(${users.username}) = ${login}`)).get();
-    if (user) return user;
-  }
-  return undefined;
+  const upn = normalizeEmail(ctx.identity.upn);
+  return tx.select().from(users).where(or(sql`lower(${users.email}) = ${upn}`, sql`lower(${users.username}) = ${upn}`)).get();
 }
 
-/** Refresh the profile and bind the object id on the first Microsoft sign-in (audited); it is never overwritten. */
+/**
+ * Refresh the profile and bind the object id on the first Microsoft sign-in (audited); it is never overwritten. A user
+ * without a Moodle account also keeps the UPN as username: a later Moodle binding must match it (moodle-binding.ts).
+ */
 function touch(tx: Tx, ctx: Context, user: User, extra: Partial<typeof users.$inferInsert> = {}): void {
-  const bind = user.msOid === null ? { msOid: ctx.identity.oid } : {};
+  const bind = user.msOid === null ? { msOid: ctx.identity.oid, ...(user.moodleUserId === null ? { username: ctx.identity.upn } : {}) } : {};
   tx.update(users).set({ fullName: ctx.identity.name, lastLoginAt: ctx.now, ...bind, ...extra }).where(eq(users.id, user.id)).run();
   if (user.msOid === null) audit(tx, { actorId: user.id, action: "auth.ms_bound", target: `user:${user.id}`, meta: { via: "microsoft" } }, ctx.now);
 }
@@ -97,8 +100,8 @@ function decide(tx: Tx, ctx: Context, inviteToken: string | null): AdmitResult {
 
 /**
  * Login gate for a verified Microsoft identity (PLAN §3 "Admins & access", "Sign in with Microsoft"): the user bound to
- * this object id → a user whose email or username is the UPN or email (then the object id is bound) → the bootstrap
- * admin while no admin exists → a valid invite → refused. One IMMEDIATE transaction, like the Uni-ID gate.
+ * this object id → a user whose email or username is the UPN (then the object id is bound) → the bootstrap admin
+ * (UPN or email) while no admin exists → a valid invite (UPN or email) → refused. One IMMEDIATE transaction, like the Uni-ID gate.
  */
 export function admitMicrosoftIdentity(
   db: Db,
