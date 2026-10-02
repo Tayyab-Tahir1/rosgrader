@@ -2,7 +2,8 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, students } from "@/lib/db/schema";
+import { auditLog, grades, students } from "@/lib/db/schema";
+import { makeCourse, makeGrade, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { insertUser, memoryDb } from "@/test/helpers";
 import {
   applyStudentCode,
@@ -198,6 +199,29 @@ describe("package-code squatting (S19)", () => {
     expect(row(squatter).code).toBeNull();
     const third = db.insert(students).values({ fullName: "Third One", createdAt: new Date() }).returning().get().id;
     expect(() => setManualCode(db, admin, third, "900777")).toThrow(/already belongs to Right Ful/);
+  });
+
+  it("tells how many of the squatter's saved grades still carry the reclaimed code, and names the acting admin", () => {
+    const course = makeCourse(db, 801);
+    const task = makeTask(db, course.id, "Task 1", 1, null);
+    const grader = makeUser(db, "grader", "G R", "gr@example.test");
+    const g = makeGrade(db, task.id, squatter, grader.id, 5);
+    db.update(grades).set({ answers: { student_code: "900777" } }).where(eq(grades.id, g.id)).run();
+    setManualCode(db, admin, owner, "900777");
+    expect(row(squatter).codeConflict).toMatch(/1 saved grade still carries code 900777 — re-save it/);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).get()).toMatchObject({
+      actorId: admin.id,
+      meta: { code: "900777", to: owner, source: "manual", gradesWithCode: 1 },
+    });
+  });
+
+  it("an automatic reclaim (sync) has no actor; the Excel apply passes its admin", () => {
+    applyStudentCode(db, owner, { moodle: "900777" });
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).get()).toMatchObject({ actorId: null, meta: { gradesWithCode: 0 } });
+    const third = db.insert(students).values({ fullName: "Third", code: "900888", codeSource: "package", createdAt: new Date() }).returning().get().id;
+    applyStudentCode(db, squatter, { excel: "900888" }, { actorId: admin.id });
+    const last = db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).all().at(-1)!;
+    expect(last).toMatchObject({ actorId: admin.id, target: `student:${third}` });
   });
 });
 

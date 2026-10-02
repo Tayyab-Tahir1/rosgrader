@@ -1,9 +1,9 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { type CodeSource, students } from "@/lib/db/schema";
+import { type CodeSource, grades, students } from "@/lib/db/schema";
 
 const SIX_DIGITS = /^\d{6}$/;
 
@@ -99,11 +99,28 @@ function blocksCode(holder: Holder | undefined, source: CodeSource | null): bool
   return holder.codeSource !== "package" || source === "package" || source === null;
 }
 
-/** Move `code` away from a student who held it only through a package name (audited `student.code_reclaimed`). */
-function reclaimCode(db: DbLike, holder: Holder, code: string, toStudentId: number, source: CodeSource, now: Date): void {
-  const note = `package code ${code} was reclaimed by its ${source} owner (another student)`;
+export interface CodeWriteOptions {
+  /** The admin behind the change (manual edit, workbook import); null for automatic sources such as sync. */
+  actorId?: number | null;
+  now?: Date;
+}
+
+/**
+ * Move `code` away from a student who held it only through a package name (audited `student.code_reclaimed`). Their
+ * saved grades copied the code into their answers (it goes to the responses sheet), so the note says how many still
+ * carry it and must be re-saved.
+ */
+function reclaimCode(db: DbLike, holder: Holder, code: string, toStudentId: number, source: CodeSource, opts: CodeWriteOptions): void {
+  const gradesWithCode = db
+    .select({ answers: grades.answers })
+    .from(grades)
+    .where(and(eq(grades.studentId, holder.id), eq(grades.isCurrent, true)))
+    .all()
+    .filter((g) => Object.values(g.answers ?? {}).some((v) => v === code || (Array.isArray(v) && v.includes(code)))).length;
+  const stale = gradesWithCode === 0 ? "" : `; ${gradesWithCode} saved ${gradesWithCode === 1 ? "grade still carries" : "grades still carry"} code ${code} — re-save ${gradesWithCode === 1 ? "it" : "them"}`;
+  const note = `package code ${code} was reclaimed by its ${source} owner (another student)${stale}`;
   db.update(students).set({ code: null, codeSource: null, codeConflict: note }).where(eq(students.id, holder.id)).run();
-  audit(db, { actorId: null, action: "student.code_reclaimed", target: `student:${holder.id}`, meta: { code, to: toStudentId, source } }, now);
+  audit(db, { actorId: opts.actorId ?? null, action: "student.code_reclaimed", target: `student:${holder.id}`, meta: { code, to: toStudentId, source, gradesWithCode } }, opts.now);
 }
 
 /**
@@ -111,14 +128,14 @@ function reclaimCode(db: DbLike, holder: Holder, code: string, toStudentId: numb
  * and persist code / source / conflict. A code already owned by another student is never assigned (the unique
  * index would reject it) — the conflict note says so instead. Returns true when the row changed.
  */
-export function applyStudentCode(db: DbLike, studentId: number, incoming: CodeCandidates, now: Date = new Date()): boolean {
+export function applyStudentCode(db: DbLike, studentId: number, incoming: CodeCandidates, opts: CodeWriteOptions = {}): boolean {
   const row = db.select().from(students).where(eq(students.id, studentId)).get();
   if (!row) return false;
   const next = previewStudentCode(row, incoming, (code, source) => blocksCode(holderOf(db, code, studentId), source));
   if (!next.changed) return false;
   // a stronger source won a code a classmate holds only through a package name: it moves to its rightful owner
   const holder = next.code && next.code !== row.code ? holderOf(db, next.code, studentId) : undefined;
-  if (holder && next.code && next.source) reclaimCode(db, holder, next.code, studentId, next.source, now);
+  if (holder && next.code && next.source) reclaimCode(db, holder, next.code, studentId, next.source, opts);
   db.update(students)
     .set({ code: next.code, codeSource: next.source, codeConflict: next.conflict })
     .where(eq(students.id, studentId))
@@ -141,7 +158,7 @@ export function setManualCode(db: Db, actor: Actor, studentId: number, raw: stri
       if (!row) throw new DomainError("student_not_found", "Student not found");
       const holder = holderOf(tx, code, studentId);
       if (blocksCode(holder, "manual")) throw new DomainError("code_taken", `Code ${code} already belongs to ${holder!.name}.`);
-      if (holder) reclaimCode(tx, holder, code, studentId, "manual", now);
+      if (holder) reclaimCode(tx, holder, code, studentId, "manual", { actorId: actor.id, now });
       if (row.code === code && row.codeSource === "manual" && row.codeConflict === null) return;
       tx.update(students).set({ code, codeSource: "manual", codeConflict: null }).where(eq(students.id, studentId)).run();
       audit(tx, { actorId: actor.id, action: "student.code_set", target: `student:${studentId}`, meta: { from: row.code, fromSource: row.codeSource, to: code } }, now);

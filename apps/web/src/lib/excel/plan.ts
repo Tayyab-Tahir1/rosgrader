@@ -356,7 +356,7 @@ export function applyImport(
     const applied = { codes: 0, allocations: 0, marks: 0, pending: 0, retired: 0 };
 
     for (const c of plan.codeChanges) {
-      if (applyStudentCode(tx, c.student.studentId, { excel: c.incoming })) applied.codes += 1;
+      if (applyStudentCode(tx, c.student.studentId, { excel: c.incoming }, { actorId: actor.id, now })) applied.codes += 1;
     }
 
     for (const a of plan.allocationChanges) {
