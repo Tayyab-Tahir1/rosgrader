@@ -23,32 +23,37 @@ import { MoodleClient } from "@/lib/moodle/client";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import type { Answers } from "@/lib/rubrics/model";
 import { responsesSheet } from "../../../_lib/sheets";
+import type { MoodleAccess } from "@/lib/moodle/access/connections";
 import { serviceAccess } from "@/lib/moodle/access/service";
+import { expireAccess } from "../../../_lib/sync";
 
 function refusal(error: unknown): { error: string } {
   if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
   throw error;
 }
 
-function courseAccessToken(taskId: number): string {
+/** The course's service access (a connected admin's); graders need no Moodle access of their own. */
+function courseAccess(taskId: number): MoodleAccess | null {
   const courseId = getDb().select({ courseId: tasks.courseId }).from(tasks).where(eq(tasks.id, taskId)).get()?.courseId;
-  return courseId ? (serviceAccess(getDb(), courseId)?.token ?? "") : "";
+  return courseId ? serviceAccess(getDb(), courseId) : null;
 }
 
 /** Run (or re-run) the checker for this student; only the holder of the student or an admin. */
 export async function analyseAction(taskId: number, studentId: number, force: boolean): Promise<AnalyseResult> {
   const user = await requireUser();
   try {
+    // Without any access only cached files are analysed; otherwise ensureAnalysis answers "waiting" without calling Moodle.
+    const access = courseAccess(Number(taskId));
     const r = await ensureAnalysis(
       // no MOODLE_URL (dev): only already-cached files can be analysed
       { db: getDb(), moodle: new MoodleClient({ baseUrl: process.env.MOODLE_URL || "https://moodle.invalid" }), checker: checkerClientFromEnv(), dataDir: dataDir() },
       actorOf(user),
       Number(taskId),
       Number(studentId),
-      // files come with the course's service access (a connected admin's); graders need no Moodle access of their own
-      courseAccessToken(Number(taskId)),
+      access?.token ?? null,
       { force: Boolean(force) },
     );
+    if (r.state === "failed" && r.reason === "moodle_auth" && access) expireAccess(access);
     revalidatePath(`/review/${taskId}/${studentId}`);
     return { state: r.state, message: r.state === "failed" ? r.message : undefined };
   } catch (error) {

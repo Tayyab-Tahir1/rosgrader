@@ -8,11 +8,11 @@ import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, ma
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { CheckerError } from "@/lib/checker-client/client";
 import type { Db } from "@/lib/db/db";
-import { analysisRuns, courses, tasks } from "@/lib/db/schema";
+import { analysisRuns, courses, submissions, tasks } from "@/lib/db/schema";
 import { submissionDir } from "@/lib/files/paths";
 import { MoodleClient } from "@/lib/moodle/client";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { type Analyser, currentAnalysis, ensureAnalysis } from "./analysis";
+import { type Analyser, currentAnalysis, ensureAnalysis, MOODLE_AUTH_MESSAGE, NO_MOODLE_ACCESS_MESSAGE } from "./analysis";
 
 const REPORT = { schema_version: "1", status: "ok", task_id: "task-2", checks: [], rubric: [], similarity: [], summary_markdown: "" };
 
@@ -103,6 +103,31 @@ describe("analysis on open", () => {
     db.update(tasks).set({ specId: null }).run();
     expect(await ensureAnalysis(deps(), admin, w.t.id, w.s[1].id, "")).toMatchObject({ state: "failed", message: expect.stringMatching(/no check spec/) });
     expect(db.select().from(analysisRuns).all().every((r) => r.status === "failed")).toBe(true);
+  });
+
+  it("without any Moodle access: cached files are analysed, uncached ones wait for an admin without calling Moodle", async () => {
+    const w = world();
+    let moodleCalls = 0;
+    const counting = new MoodleClient({ baseUrl: "https://moodle.example.test", fetch: async () => (moodleCalls++, new Response("offline", { status: 503 })) });
+    const admin = { id: w.admin.id, role: "admin" as const };
+    const waiting = await ensureAnalysis({ ...deps(), moodle: counting }, admin, w.t.id, w.s[2].id, null);
+    expect(waiting).toEqual({ state: "failed", runId: null, message: NO_MOODLE_ACCESS_MESSAGE, reason: "no_moodle_access" });
+    expect(moodleCalls).toBe(0);
+    expect(db.select().from(analysisRuns).all()).toEqual([]);
+    expect(await ensureAnalysis({ ...deps(), moodle: counting }, admin, w.t.id, w.s[0].id, null)).toMatchObject({ state: "done" });
+  });
+
+  it("Moodle refusing the access used reports it as missing or expired (for the caller to expire), not as a sign-in problem", async () => {
+    const w = world();
+    const refusing = new MoodleClient({
+      baseUrl: "https://moodle.example.test",
+      fetch: async () => Response.json({ exception: "moodle_exception", errorcode: "invalidtoken", message: "Invalid token" }),
+    });
+    const files = w.subs[2].files!.map((f) => ({ ...f, url: "https://moodle.example.test/webservice/pluginfile.php/1/assignsubmission_file/submission_files/1/x.zip" }));
+    db.update(submissions).set({ files }).where(eq(submissions.id, w.subs[2].id)).run();
+    const result = await ensureAnalysis({ ...deps(), moodle: refusing }, { id: w.admin.id, role: "admin" }, w.t.id, w.s[2].id, "expired-token");
+    expect(result).toMatchObject({ state: "failed", message: MOODLE_AUTH_MESSAGE, reason: "moodle_auth" });
+    expect(MOODLE_AUTH_MESSAGE).not.toMatch(/Uni-ID/);
   });
 
   it("a run still in progress is reported as running (no second checker call)", async () => {
