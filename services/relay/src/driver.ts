@@ -525,11 +525,7 @@ export class LoginDriver {
 
   private async handleCommand(command: Command, detection: Detection): Promise<void> {
     if (command.type === "guided") return this.performGuided(command.action);
-    if (command.type === "choose") {
-      const option = detection.kind === "proof_choice" ? this.offered?.find((o) => o.id === command.id) : undefined;
-      if (!option || !this.mayAct("proof_choice")) return void this.deps.trace("choose_ignored");
-      return this.pickMethod(option);
-    }
+    if (command.type === "choose") return this.onChoose(command.id, detection);
     if (command.type === "totp") {
       if (detection.kind !== "totp" || this.totpPending || !/^\d{6,8}$/.test(command.code)) return;
       await this.type(MS.totpInput, command.code);
@@ -546,6 +542,20 @@ export class LoginDriver {
       this.acted.delete("proof_choice");
       if (!(await this.click(MS.otherWay))) this.deps.trace("use_code_unavailable");
     }
+  }
+
+  /**
+   * A choice the attempt manager accepted (its status is now "working"). When the driver can't act on it, the user
+   * must not be left waiting: the list shown again → its options are offered again (the dedupe is reset, since the
+   * manager no longer shows them); every pick used up → the attempt ends now; the page moved on → its own state follows.
+   */
+  private async onChoose(id: string, detection: Detection): Promise<void> {
+    const option = detection.kind === "proof_choice" ? this.offered?.find((o) => o.id === id) : undefined;
+    if (option && this.mayAct("proof_choice")) return this.pickMethod(option);
+    this.deps.trace("choose_ignored", { why: option ? "budget" : "stale" });
+    if (option) throw new RelayError("interaction_required", "stuck:proof_choice");
+    this.lastEmitted = "";
+    if (detection.kind === "proof_choice" && this.offered) this.emit({ state: "choose_method", options: this.offered });
   }
 
   /** launch.php with a fresh passport; the reply's Location (or #launchapp link) carries the token. */

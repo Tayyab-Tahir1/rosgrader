@@ -95,6 +95,34 @@ describe("passkey page → other ways to sign in", () => {
   });
 });
 
+describe("loops (S16 follow-ups)", () => {
+  it("a pick that leads to a passkey page again → needs_browser / passkey_loop, the other way clicked exactly once", async () => {
+    h = await harness();
+    const id = start(h.manager, "pk.back@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled)).code).toBe("needs_browser");
+    expect(detailLogged(h, "passkey_loop")).toBe(true);
+    expect(h.logs.filter((l) => l.includes('"driver.other_way"')).length).toBe(1);
+    expect(h.logs.filter((l) => l.includes('"driver.method"')).length).toBe(1);
+  });
+
+  it("the method list shown a 4th time: the choice the driver can no longer act on ends the attempt at once, not at the wait limit", async () => {
+    h = await harness({}, {}, "fake", { waitMs: 15_000 });
+    const id = start(h.manager, "pk.relist@example.test");
+    for (let i = 0; i < 3; i++) {
+      await waitFor(h.manager, id, isState("choose_method"));
+      expect(h.manager.choose(id, "OneWaySMS").result).toBe("accepted");
+      await waitFor(h.manager, id, (v) => v.status.state !== "choose_method");
+    }
+    await waitFor(h.manager, id, isState("choose_method"));
+    const asked = Date.now();
+    expect(h.manager.choose(id, "OneWaySMS").result).toBe("accepted");
+    const view = await waitFor(h.manager, id, settled, 10_000);
+    expect(errorOf(view).code).toBe("interaction_required");
+    expect(detailLogged(h, "stuck:proof_choice")).toBe(true);
+    expect(Date.now() - asked).toBeLessThan(5000);
+  });
+});
+
 describe("remembered method (preferredMethod)", () => {
   it("picks the remembered type when it is offered", async () => {
     h = await harness();

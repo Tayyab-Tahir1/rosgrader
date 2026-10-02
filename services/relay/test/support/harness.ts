@@ -44,6 +44,9 @@ export const USERS: Record<string, FakeUser> = {
   "pk.sms@example.test": user("passkey", 19, { otherWay: "proofs", proofs: ["OneWaySMS"] }),
   "pk.call@example.test": user("passkey", 20, { otherWay: "proofs", proofs: ["TwoWayVoiceMobile"] }),
   "passwordless@example.test": user("passwordless", 21),
+  // S16 follow-ups: the method list keeps coming back after a pick; a pick that leads to a passkey page again.
+  "pk.relist@example.test": user("passkey", 22, { otherWay: "proofs", proofs: ["PhoneAppNotification", "OneWaySMS"], proofTarget: "bounce" }),
+  "pk.back@example.test": user("passkey", 23, { otherWay: "proofs", proofs: ["PhoneAppNotification"], proofTarget: "passkey" }),
 };
 
 export interface Harness {

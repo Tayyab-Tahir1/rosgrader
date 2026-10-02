@@ -44,6 +44,9 @@ export interface FakeUser {
   otherWay?: "proofs" | "text" | "loop" | "none";
   /** The method list's options as Microsoft data-values (default: Authenticator notification + verification code). */
   proofs?: readonly string[];
+  /** Where every option of the method list leads instead of its method: "bounce" = an unknown page that returns to
+   * the list (Microsoft re-showing it), "passkey" = a passkey page again. */
+  proofTarget?: "bounce" | "passkey";
 }
 
 const PHONE = "+372 5555 1234";
@@ -347,6 +350,8 @@ export class FakeSso {
       }
       case "GET /passkey":
         return html(res, this.passkeyPage(state, flow, user));
+      case "GET /bounce":
+        return html(res, `<!doctype html><title>One moment</title><p>Please wait</p><script>setTimeout(()=>location.href="/proofs?state=${encodeURIComponent(state)}",300)</script>`);
       case "GET /call":
         return html(res, page("ms-call", { state }));
       case "GET /guided":
@@ -459,9 +464,11 @@ export class FakeSso {
       OneWaySMS: `/otc?state=${s}&via=sms`,
       TwoWayVoiceMobile: `/call?state=${s}`,
     };
+    const override = user?.proofTarget ? `/${user.proofTarget}?state=${s}` : undefined;
     return values
       .map((value) => {
-        const onclick = target[value] ? ` onclick="location.href='${target[value]}'"` : "";
+        const to = target[value] ? (override ?? target[value]) : undefined;
+        const onclick = to ? ` onclick="location.href='${to}'"` : "";
         return `<div class="table" data-value="${value}" role="button"${onclick}>${escape(PROOF_LABELS[value] ?? value)}</div>`;
       })
       .join("\n");
