@@ -129,6 +129,7 @@ No tracing, video, HAR or screenshots are ever recorded.
 | Symptom (web copy / relay code) | Likely cause | Action |
 |---|---|---|
 | `bad_credentials` | Wrong password or unknown account (`#passwordError` / `#usernameError`). | User retries (5 per 15 min). |
+| `bad_credentials` right at the first Microsoft page, `driver.page` shows `kind=email` with `inputs` `i0116`, `i0118` | Microsoft's combined page (email and password boxes together). The driver fills both and clicks Next; if it ever logs `kind=password` for that page it typed only the password and Microsoft answered `#usernameError`. | Compare `inputs` in the `driver.page` log with the selectors in `src/selectors.ts`. |
 | `mfa_denied` / `mfa_timeout` | Denied in Authenticator, not answered (Microsoft's timeout, or ours after 60 s on one MFA page: detail `idle:<page>`), or 3 wrong codes. | User retries and approves. |
 | `unsupported_mfa` | Only FIDO key / Windows Hello / other methods offered. | Manual token sign-in. |
 | `interaction_required` + `proof_up` | "More information required" (security-info registration). | User finishes it at moodle.taltech.ee in their browser. |

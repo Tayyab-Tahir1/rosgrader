@@ -46,6 +46,11 @@ export interface FakeSsoOptions {
   launch?: LaunchMode;
   /** Show the account picker before the email page. */
   picker?: boolean;
+  /**
+   * First Microsoft page: "split" = email page, then password page (default); "combined" = one page with both
+   * boxes; "combined-locked" = both boxes visible but the password box is disabled (email first, then password).
+   */
+  loginPage?: "split" | "combined" | "combined-locked";
   /** Moodle shows a fatal error on the OIDC callback. */
   moodleError?: boolean;
   /** WS functions reported by core_webservice_get_site_info. */
@@ -260,11 +265,19 @@ export class FakeSso {
       case "GET /authorize":
         if (url.searchParams.get("picked")) flow.picked = true;
         if (this.options.picker && !flow.picked) return html(res, page("ms-picker", { state }));
+        if (this.combined()) return html(res, this.combinedPage(state, "", "none", "none"));
         return html(res, page("ms-login", { state, email: "", view: "email", passwordErrorDisplay: "none" }));
       case "POST /login": {
         const email = (params.get("loginfmt") ?? "").trim().toLowerCase();
+        const password = params.get("passwd") ?? "";
         const candidate = this.options.users[email];
-        if (!candidate || candidate.password !== params.get("passwd")) {
+        if (this.combined()) {
+          if (!candidate) return html(res, this.combinedPage(state, email, "block", "none"));
+          if (!password && this.options.loginPage === "combined-locked") {
+            return html(res, page("ms-login", { state, email, view: "password", passwordErrorDisplay: "none" }));
+          }
+          if (candidate.password !== password) return html(res, this.combinedPage(state, email, "none", "block"));
+        } else if (!candidate || candidate.password !== password) {
           return html(res, page("ms-login", { state, email, view: "password", passwordErrorDisplay: "block" }));
         }
         flow.email = email;
@@ -293,6 +306,15 @@ export class FakeSso {
       default:
         return html(res, "not found", 404);
     }
+  }
+
+  private combined(): boolean {
+    return this.options.loginPage === "combined" || this.options.loginPage === "combined-locked";
+  }
+
+  private combinedPage(state: string, email: string, usernameErrorDisplay: string, passwordErrorDisplay: string): string {
+    const passwordAttrs = this.options.loginPage === "combined-locked" ? "disabled" : "";
+    return page("ms-login-combined", { state, email, usernameErrorDisplay, passwordErrorDisplay }, { passwordAttrs });
   }
 
   private afterPassword(res: ServerResponse, state: string, user: FakeUser): void {

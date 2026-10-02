@@ -294,3 +294,49 @@ describe("navigationFailure: what the log learns about a failed first navigation
     }
   });
 });
+
+describe("combined email + password first page (live fix 2)", () => {
+  it("fills the email and the password on one page, then continues", async () => {
+    h = await harness({ loginPage: "combined" });
+    const id = start(h.manager, "none@example.test");
+    expect(h.fake.tokens.has(tokenOf(await waitFor(h.manager, id, settled)))).toBe(true);
+    expect(h.fake.passwordsAccepted).toBe(1);
+  });
+
+  it("logs the page kind with the ids of the visible inputs, never their values", async () => {
+    h = await harness({ loginPage: "combined" });
+    const id = start(h.manager, "none@example.test");
+    await waitFor(h.manager, id, settled);
+    const first = h.logs.find((l) => l.includes("driver.page") && l.includes('"kind":"email"'));
+    expect(first).toBeDefined();
+    expect(first).toContain('"inputs":["i0116","i0118","idSIButton9"]');
+    expect(h.logs.join("\n")).not.toContain(PASSWORD);
+  });
+
+  it("wrong password on the combined page → bad_credentials", async () => {
+    h = await harness({ loginPage: "combined" });
+    const id = start(h.manager, "none@example.test", "not-the-password");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("bad_credentials");
+  });
+
+  it("unknown account on the combined page → bad_credentials", async () => {
+    h = await harness({ loginPage: "combined" });
+    const id = start(h.manager, "nobody@example.test");
+    expect(errorOf(await waitFor(h.manager, id, settled))).toBe("bad_credentials");
+  });
+
+  it("password box visible but disabled: sends the email first, the password on the next page", async () => {
+    h = await harness({ loginPage: "combined-locked" });
+    const id = start(h.manager, "none@example.test");
+    expect(h.fake.tokens.has(tokenOf(await waitFor(h.manager, id, settled)))).toBe(true);
+    expect(h.fake.passwordsAccepted).toBe(1);
+  });
+
+  it("the separate email and password pages still log only the inputs each page shows", async () => {
+    h = await harness();
+    const id = start(h.manager, "none@example.test");
+    await waitFor(h.manager, id, settled);
+    expect(h.logs.some((l) => l.includes('"kind":"email"') && l.includes('"inputs":["i0116","idSIButton9"]'))).toBe(true);
+    expect(h.logs.some((l) => l.includes('"kind":"password"') && l.includes('"inputs":["i0118","idSIButton9"]'))).toBe(true);
+  });
+});
