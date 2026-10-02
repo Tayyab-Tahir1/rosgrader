@@ -22,6 +22,8 @@ DB=$DATA/rosgrader.sqlite
 BACKUPS=$SHARED/backups
 LOG=$SHARED/update.log
 LOCK=$SHARED/update.lock
+RESTORE_POINT=$SHARED/restore-point
+BACKUP_FAILED=$SHARED/backup-failed
 MIRROR=$ROOT/repo.git
 REPO=${RG_REPO:-git@github-rosgrader:Tayyab-Tahir1/rosgrader.git}
 SYSTEMCTL=${RG_SYSTEMCTL:-systemctl}
@@ -33,6 +35,7 @@ RELAY_HEALTH=${RG_RELAY_HEALTH:-http://127.0.0.1:7790/healthz}
 CHECKER_HEALTH=${RG_CHECKER_HEALTH:-http://127.0.0.1:7791/health}
 KEEP_RELEASES=3
 KEEP_DAILY=14
+BACKUP_STALE_MIN=2160   # 36 hours
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 
 LOCK_HELD=0
@@ -41,6 +44,9 @@ PARTIAL_DIR=""
 TARGET=""
 PREV=""
 OLD_PREVIOUS=""
+KIND=update
+FAILED_COPY=""
+RECOVERED=0
 BACKUP_FILE=""
 MIGRATED=0
 PONR=0   # point of no return reached (web stopped); a non-zero exit from here on triggers the rollback
@@ -73,8 +79,10 @@ Usage: rosgrader <command>
   status                 units, health, version and disk use; non-zero if anything is down
   logs [web|relay|checker] [journalctl flags]
                          journal of the rosgrader units (default: all three, last 100 lines)
-  backup                 immediate database backup (keeps the newest $KEEP_DAILY daily ones)
-  unlock                 clear a stale update lock after an interrupted update
+  backup [--daily]       immediate database backup (manual-*, never pruned); --daily is what the timer runs
+                         (daily-*, newest $KEEP_DAILY kept)
+  recover                finish the rollback of an update that crashed mid-way (uses the lock's record)
+  unlock                 clear a stale lock once you have checked nothing is left to undo
   --help                 this text
 USAGE
 }
@@ -82,7 +90,7 @@ USAGE
 cleanup() {
   local code=$?
   set +e
-  trap '' INT TERM   # a second Ctrl-C must not interrupt the rollback
+  trap '' INT TERM HUP   # a second Ctrl-C must not interrupt the rollback
   if [ "$PONR" = 1 ] && [ "$DONE" = 0 ]; then
     [ "$code" -ge 128 ] && warn "interrupted"
     [ "$code" -eq 0 ] && code=1
@@ -93,7 +101,7 @@ cleanup() {
   return "$code"
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 
 # ---- versions ---------------------------------------------------------------------------------------------------
 
@@ -135,17 +143,26 @@ list_tags() {
 lock_field() { sed -n "s/^$1=//p" "$LOCK/state" 2>/dev/null | head -n 1 || true; }
 
 set_phase() {
-  printf 'pid=%s\ntarget=%s\nprevious=%s\nphase=%s\n' "$$" "$TARGET" "$PREV" "$1" >"$LOCK/state"
+  printf 'pid=%s\nkind=%s\ntarget=%s\nprevious=%s\noldprevious=%s\nphase=%s\nbackup=%s\nmigrated=%s\n' \
+    "$$" "$KIND" "$TARGET" "$PREV" "$OLD_PREVIOUS" "$1" "$BACKUP_FILE" "$MIGRATED" >"$LOCK/state"
   log "phase: $1"
 }
 
 acquire_lock() {
   mkdir -p "$SHARED"
   if ! mkdir "$LOCK" 2>/dev/null; then
-    local pid
+    local pid phase
     pid=$(lock_field pid)
+    phase=$(lock_field phase)
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then die "another rosgrader update is running (pid $pid)"; fi
-    die "a previous update did not finish (target $(lock_field target), phase $(lock_field phase)). It is half-done: check $LOG, the services may be stopped and the database may already be migrated, so make sure the site and the database are in the state you want (rosgrader status; rosgrader --rollback), then run: rosgrader unlock"
+    case $phase in
+      started | fetching | building)
+        die "a previous update (target $(lock_field target)) was interrupted while $phase. Nothing was changed: run 'rosgrader unlock', then update again." ;;
+      rolling-back)
+        die "a previous rollback was interrupted. The services may be stopped and the database may be half-restored. Check 'rosgrader status' and $LOG, copies of the database are in $BACKUPS; fix by hand, then run 'rosgrader unlock'." ;;
+      *)
+        die "a previous update (target $(lock_field target)) did not finish; it was in phase '$phase', so it is half-done: the services may be stopped and the database may already be migrated. Run 'rosgrader recover' to return to $(lock_field previous) with the database as it was before the update (a copy of the database as it is now is kept first). Check $LOG. Only use 'rosgrader unlock' if you have checked by hand that nothing is left to undo." ;;
+    esac
   fi
   LOCK_HELD=1
   set_phase started
@@ -178,9 +195,37 @@ restart_target() {
   sctl restart rosgrader.target
 }
 
+# Replace the live database with a backup. The copy goes to a temp file first: the live files are only touched (WAL and
+# SHM removed, main file replaced) once the copy has succeeded.
 restore_db() {
+  cp -- "$1" "$DB.restore.tmp" || { rm -f -- "$DB.restore.tmp"; return 1; }
   rm -f -- "$DB-wal" "$DB-shm"
-  cp -- "$1" "$DB.restore.tmp" && mv -f -- "$DB.restore.tmp" "$DB"
+  mv -f -- "$DB.restore.tmp" "$DB"
+}
+
+# Keep the live database as it is right now (WAL-safe) before anything overwrites it. Sets FAILED_COPY.
+save_live_db() {
+  local tool_rel=$RELEASES/$TARGET
+  [ -d "$tool_rel" ] || tool_rel=$RELEASES/$PREV
+  FAILED_COPY=$BACKUPS/failed-update-${PREV:-none}-to-$TARGET-$(file_stamp).sqlite
+  [ -f "$DB" ] || return 0
+  mkdir -p "$BACKUPS"
+  if dbtool "$tool_rel" backup "$DB" "$FAILED_COPY" 2>/dev/null; then return 0; fi
+  # Fallback: the raw files (main + WAL + SHM) are a consistent copy only together.
+  FAILED_COPY=$FAILED_COPY.files
+  mkdir -p "$FAILED_COPY" && cp -p -- "$DB" "$FAILED_COPY/" \
+    && { [ ! -e "$DB-wal" ] || cp -p -- "$DB-wal" "$FAILED_COPY/"; } \
+    && { [ ! -e "$DB-shm" ] || cp -p -- "$DB-shm" "$FAILED_COPY/"; }
+}
+
+# ---- restore point: which backup undoes the last switch -----------------------------------------------------------
+
+rp_field() { sed -n "s/^$1=//p" "$RESTORE_POINT" 2>/dev/null | head -n 1 || true; }
+
+# write_restore_point <backup> <release the backup belongs to> <release switched to> <db level in the backup>
+write_restore_point() {
+  { printf 'backup=%s\nrelease=%s\nfor=%s\nlevel=%s\ntime=%s\n' "$1" "$2" "$3" "$4" "$(stamp)"; } >"$RESTORE_POINT.tmp" \
+    && mv -f -- "$RESTORE_POINT.tmp" "$RESTORE_POINT"
 }
 
 check_health() {
@@ -269,6 +314,7 @@ prune_releases() {
   done
 }
 
+# Only daily-* is pruned; manual-*, pre-update-*, pre-rollback-* and failed-update-* are kept.
 prune_daily() {
   local f n=0
   for f in $(ls -1 "$BACKUPS" 2>/dev/null | grep -E '^daily-.*\.sqlite$' | sort -r); do
@@ -280,21 +326,36 @@ prune_daily() {
 # After the point of no return a failure ends the run; the EXIT trap (cleanup) performs the rollback.
 fail_update() { warn "$1"; exit 1; }
 
-# Back to the previous release after a failed update. Always returns non-zero (the update failed).
+# Return to the previous release after a failed or interrupted update. Always returns non-zero unless the old release is
+# back and healthy (RECOVERED=1). The live database is saved before it is replaced, and a failed save or restore stops
+# here with the lock kept and the services stopped, rather than claiming success.
 recover() {
+  set +e
   warn "$1"
-  sctl stop rosgrader.target || true
+  sctl stop rosgrader.target
   if [ -z "$PREV" ]; then
-    warn "first deployment: nothing to roll back to. The units are stopped; fix the problem and run 'rosgrader --update $TARGET' again."
+    rm -f -- "$CURRENT" "$PREVIOUS"
+    warn "first deployment: nothing to roll back to. The units are stopped and 'current' is removed; fix the problem and run 'rosgrader --update $TARGET' again."
     set_phase "failed-first-deploy"
     KEEP_LOCK=0
+    RECOVERED=1
     return 1
   fi
   point_link "$CURRENT" "$PREV"
   if [ -n "$OLD_PREVIOUS" ]; then point_link "$PREVIOUS" "$OLD_PREVIOUS"; else rm -f -- "$PREVIOUS"; fi
   if [ "$MIGRATED" = 1 ] && [ -n "$BACKUP_FILE" ]; then
-    restore_db "$BACKUP_FILE"
-    info "database restored from $(basename "$BACKUP_FILE") (grades saved during the failed attempt are not in it)"
+    if ! save_live_db; then
+      warn "RESTORE ABORTED: could not save the live database, so it was not overwritten. The services stay stopped and the lock stays. Free disk space or copy $DB by hand, then run 'rosgrader recover'."
+      KEEP_LOCK=1
+      return 1
+    fi
+    [ -f "$DB" ] && info "the database as it was at the failure is saved as $(basename "$FAILED_COPY")"
+    if ! restore_db "$BACKUP_FILE"; then
+      warn "RESTORE FAILED: could not copy $(basename "$BACKUP_FILE") over the database. The live database is untouched, the services stay stopped and the lock stays. Inspect $BACKUPS, fix the cause, then run 'rosgrader recover'."
+      KEEP_LOCK=1
+      return 1
+    fi
+    info "database restored from $(basename "$BACKUP_FILE")"
   else
     info "no migrations ran: database left as is"
   fi
@@ -304,6 +365,7 @@ recover() {
     info "rolled back to $PREV and it is healthy; the update to $TARGET failed. See: rosgrader logs"
     rm -rf -- "${RELEASES:?}/$TARGET"
     KEEP_LOCK=0
+    RECOVERED=1
   else
     warn "rolled back to $PREV but its health check ALSO fails. The update lock stays. Inspect: rosgrader status, rosgrader logs"
     KEEP_LOCK=1
@@ -311,8 +373,39 @@ recover() {
   return 1
 }
 
+# Finish the recovery of an update that crashed (SIGKILL, power loss, ...). Reads target/previous/phase from the lock.
+cmd_recover() {
+  local pid phase kind
+  [ -d "$LOCK" ] || die "nothing to recover: there is no update lock"
+  pid=$(lock_field pid)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then die "the update (pid $pid) is still running"; fi
+  kind=$(lock_field kind)
+  phase=$(lock_field phase)
+  TARGET=$(lock_field target)
+  PREV=$(lock_field previous)
+  OLD_PREVIOUS=$(lock_field oldprevious)
+  BACKUP_FILE=$(lock_field backup)
+  MIGRATED=$(lock_field migrated)
+  [ -z "$TARGET" ] || valid_tag "$TARGET" || die "the lock names an invalid target '$TARGET'; fix by hand and run 'rosgrader unlock'"
+  [ -z "$PREV" ] || valid_tag "$PREV" || die "the lock names an invalid previous release '$PREV'; fix by hand and run 'rosgrader unlock'"
+  if [ "$kind" = rollback ]; then
+    die "the interrupted operation was a rollback (phase $phase); recover only completes updates. Check 'rosgrader status', the copies in $BACKUPS and $RESTORE_POINT, fix by hand, then run 'rosgrader unlock'."
+  fi
+  LOCK_HELD=1
+  case $phase in
+    started | fetching | building)
+      info "the interrupted update never stopped anything; clearing its lock"
+      KEEP_LOCK=0
+      return 0 ;;
+  esac
+  KEEP_LOCK=1
+  info "recovering the interrupted update to $TARGET (phase $phase)"
+  recover "recovering after an interrupted update to $TARGET" || true
+  [ "$RECOVERED" = 1 ]
+}
+
 cmd_update() {
-  local target=${1:-} rel before after
+  local target=${1:-} rel before after cur_level
   acquire_lock
   fetch_mirror
   [ -n "$target" ] || target=$(list_tags | head -n 1)
@@ -322,18 +415,33 @@ cmd_update() {
   TARGET=$target
   PREV=$(current_version)
   [ "$target" != "$PREV" ] || die "$target is already running"
+  if [ -n "$PREV" ] && ver_gt "$PREV" "$target"; then
+    die "$target is older than the running $PREV. --update only moves forward; to go back use 'rosgrader --rollback'."
+  fi
   [ -L "$PREVIOUS" ] && OLD_PREVIOUS=$(basename "$(readlink "$PREVIOUS")")
   rel=$RELEASES/$target
   info "updating ${PREV:-(nothing deployed)} -> $target"
 
   set_phase fetching
   mkdir -p "$RELEASES" "$DATA" "$BACKUPS"
+  local built=0
   # The marker records the commit that was built: a tag that now points elsewhere forces a rebuild.
-  if [ "$(cat "$rel/.rg-complete" 2>/dev/null || true)" != "$(git --git-dir="$MIRROR" rev-parse "refs/tags/$target^{commit}")" ]; then
+  if [ "$(cat "$rel/.rg-complete" 2>/dev/null || true)" = "$(git --git-dir="$MIRROR" rev-parse "refs/tags/$target^{commit}")" ]; then
+    built=1
+  else
     rm -rf -- "$rel"
     PARTIAL_DIR=$rel
     git -c advice.detachedHead=false clone --quiet --branch "$target" "$MIRROR" "$rel" || die "cannot check out $target"
     git -C "$rel" remote set-url origin "$REPO"
+  fi
+  # Never run a release whose schema is older than the database: its migrations cannot undo the newer ones.
+  if [ -n "$PREV" ] && [ -f "$DB" ]; then
+    cur_level=$(dbtool "$CURRENT" level "$DB" || echo 0)
+    if [ "$(release_level "$rel")" -lt "$cur_level" ]; then
+      die "$target has an older database schema (level $(release_level "$rel")) than the database (level $cur_level); refusing. To go back use 'rosgrader --rollback'."
+    fi
+  fi
+  if [ "$built" = 0 ]; then
     set_phase building
     info "building $target while ${PREV:-nothing} keeps serving (output: $LOG)"
     if ! build_release "$rel" >>"$LOG" 2>&1; then
@@ -344,22 +452,27 @@ cmd_update() {
     PARTIAL_DIR=""
   fi
 
-  set_phase backing-up
-  BACKUP_FILE=""
-  if [ -f "$DB" ]; then
-    BACKUP_FILE=$BACKUPS/pre-update-${PREV:-none}-to-$target-$(file_stamp).sqlite
-    dbtool "$rel" backup "$DB" "$BACKUP_FILE" || die "database backup failed; nothing was changed"
-    info "database backed up to $(basename "$BACKUP_FILE")"
-  fi
-
-  # Point of no return: from here a failure triggers the automatic rollback.
+  # Stop first, then snapshot: a backup taken while web is running can miss grades saved before the stop, and the
+  # restore point must be exactly what the old release had. If the stop fails nothing has changed, so just abort.
+  set_phase stopping
+  sctl stop rosgrader-web || die "could not stop rosgrader-web; nothing was changed"
+  # Point of no return: from here a failure triggers the automatic rollback (cleanup trap).
   KEEP_LOCK=1
   PONR=1
-  set_phase stopping
-  sctl stop rosgrader-web || true
-  before=$(dbtool "$rel" level "$DB" || echo 0)
-  set_phase migrating
+  set_phase backing-up
+  BACKUP_FILE=""
+  before=0
+  if [ -f "$DB" ]; then
+    BACKUP_FILE=$BACKUPS/pre-update-${PREV:-none}-to-$target-$(file_stamp).sqlite
+    dbtool "$rel" backup "$DB" "$BACKUP_FILE" || fail_update "database backup failed"
+    before=$(dbtool "$rel" level "$DB" || echo 0)
+    write_restore_point "$BACKUP_FILE" "${PREV:-none}" "$target" "$before"
+    info "database backed up to $(basename "$BACKUP_FILE")"
+  else
+    rm -f -- "$RESTORE_POINT"
+  fi
   MIGRATED=1
+  set_phase migrating
   dbtool "$rel" migrate "$DB" >>"$LOG" 2>&1 || fail_update "migrations failed"
   after=$(dbtool "$rel" level "$DB" || echo 0)
   if [ "$after" = "$before" ]; then MIGRATED=0; fi
@@ -383,24 +496,29 @@ cmd_update() {
 # ---- rollback ---------------------------------------------------------------------------------------------------
 
 cmd_rollback() {
-  local assume_yes=0 prev cur prev_level db_level backup="" answer
+  local assume_yes=0 prev cur prev_level db_level restore_from="" answer snap when
   [ "${1:-}" = "-y" ] && assume_yes=1
   [ -L "$PREVIOUS" ] || die "there is no previous release to roll back to"
   prev=$(basename "$(readlink "$PREVIOUS")")
   cur=$(current_version)
   [ -d "$RELEASES/$prev" ] || die "the previous release $prev is no longer on disk"
   acquire_lock
+  KIND=rollback
   TARGET=$prev
   PREV=$cur
   prev_level=$(release_level "$RELEASES/$prev")
   db_level=$(dbtool "$RELEASES/$cur" level "$DB" || echo 0)
 
+  # A schema the older release cannot run needs the recorded restore point; otherwise the database is kept as it is.
   if [ "$db_level" -gt "$prev_level" ]; then
-    backup=$(ls -1 "$BACKUPS" | grep -E "^pre-update-$prev-to-$cur-.*\.sqlite$" | sort -r | head -n 1 || true)
-    [ -n "$backup" ] || die "$prev has an older database schema (level $prev_level, database is at $db_level) and no pre-update backup exists, so it cannot be rolled back safely"
+    restore_from=$(rp_field backup)
+    when=$(rp_field time)
+    if [ -z "$restore_from" ] || [ ! -f "$restore_from" ] || [ "$(rp_field release)" != "$prev" ] || [ "$(rp_field for)" != "$cur" ]; then
+      die "$prev has an older database schema (level $prev_level, the database is at $db_level) and there is no valid restore point for $cur -> $prev ($RESTORE_POINT is missing or belongs to other releases), so it cannot be rolled back safely"
+    fi
     printf '%s\n' "$prev expects an older database schema (level $prev_level; the database is at $db_level)." \
-      "Rolling back restores the pre-update backup $backup." \
-      "All grades saved since then are lost. The current database is kept first as pre-rollback-*." >&2
+      "Rolling back restores the backup taken at $when ($(basename "$restore_from"))." \
+      "All grades saved after $when will be lost. The current database is kept first as pre-rollback-*." >&2
     if [ "$assume_yes" = 0 ]; then
       printf 'Continue? [y/N] ' >&2
       read -r answer || answer=""
@@ -408,13 +526,35 @@ cmd_rollback() {
     fi
   fi
 
-  if [ -f "$DB" ]; then
-    dbtool "$RELEASES/$cur" backup "$DB" "$BACKUPS/pre-rollback-$cur-$(file_stamp).sqlite" || die "could not back up the current database; nothing was changed"
-  fi
+  sctl stop rosgrader.target || die "could not stop the services; nothing was changed"
   KEEP_LOCK=1
   set_phase rolling-back
-  sctl stop rosgrader.target || true
-  if [ -n "$backup" ]; then restore_db "$BACKUPS/$backup"; info "database restored from $backup"; fi
+  # Snapshot after the stop: this is the state of $cur's database, the restore point for going forward again.
+  if [ -f "$DB" ]; then
+    snap=$BACKUPS/pre-rollback-$cur-to-$prev-$(file_stamp).sqlite
+    if ! dbtool "$RELEASES/$cur" backup "$DB" "$snap"; then
+      warn "could not back up the current database; restarting $cur unchanged"
+      restart_target || true
+      KEEP_LOCK=0
+      return 1
+    fi
+    write_restore_point "$snap" "$cur" "$prev" "$db_level"
+  fi
+  if [ -n "$restore_from" ]; then
+    if ! restore_db "$restore_from"; then
+      warn "RESTORE FAILED: could not copy $(basename "$restore_from") over the database. The live database is untouched, the services stay stopped and the lock stays; a copy of it is $(basename "${snap:-none}"). Fix the cause and run 'rosgrader --rollback' again after 'rosgrader unlock'."
+      return 1
+    fi
+    info "database restored from $(basename "$restore_from")"
+  elif [ "$db_level" -lt "$prev_level" ]; then
+    dbtool "$RELEASES/$prev" migrate "$DB" >>"$LOG" 2>&1 || {
+      warn "migrating the database for $prev failed; putting $cur back"
+      restore_db "$snap" && restart_target || true
+      KEEP_LOCK=0
+      return 1
+    }
+    info "database migrated to level $prev_level for $prev"
+  fi
   point_link "$CURRENT" "$prev"
   point_link "$PREVIOUS" "$cur"
   sync_units "$RELEASES/$prev"
@@ -461,6 +601,19 @@ cmd_check() {
   printf '\nUpdate with: rosgrader --update %s\n' "$latest"
 }
 
+backup_health() {
+  if [ -f "$BACKUP_FAILED" ]; then
+    echo "WARNING: the last backup FAILED at $(head -n 1 "$BACKUP_FAILED") (see: systemctl --user status rosgrader-backup)"
+  fi
+  if [ -z "$(find "$BACKUPS" -maxdepth 1 \( -name 'daily-*.sqlite' -o -name 'manual-*.sqlite' \) 2>/dev/null | head -n 1)" ]; then
+    echo "backups: no backup yet (the first one runs at 03:00)"
+  elif [ -z "$(find "$BACKUPS" -maxdepth 1 \( -name 'daily-*.sqlite' -o -name 'manual-*.sqlite' \) -mmin "-$BACKUP_STALE_MIN" | head -n 1)" ]; then
+    echo "WARNING: the newest backup is older than 36 hours"
+  else
+    echo "backups: ok"
+  fi
+}
+
 cmd_status() {
   local cur bad=0 unit state
   cur=$(current_version)
@@ -472,6 +625,8 @@ cmd_status() {
   done
   echo "health:"
   check_health verbose || bad=1
+  backup_health
+  if [ -d "$LOCK" ]; then echo "WARNING: an update lock exists (phase $(lock_field phase)); see 'rosgrader recover'"; fi
   echo "disk:"
   for d in "$RELEASES" "$DATA" "$BACKUPS"; do
     if [ -e "$d" ]; then du -sh "$d" | sed 's/^/  /'; fi
@@ -491,14 +646,17 @@ cmd_logs() {
 }
 
 cmd_backup() {
-  local cur dest
+  local cur dest kind=manual
+  [ "${1:-}" = "--daily" ] && kind=daily
   cur=$(current_version)
   [ -n "$cur" ] || die "nothing is deployed"
   [ -f "$DB" ] || die "no database yet at $DB"
+  [ ! -d "$LOCK" ] || die "an update or rollback is in progress (or was interrupted; see 'rosgrader status'); not backing up a database in flux"
   mkdir -p "$BACKUPS"
-  dest=$BACKUPS/daily-$(file_stamp).sqlite
+  dest=$BACKUPS/$kind-$(file_stamp).sqlite
   dbtool "$RELEASES/$cur" backup "$DB" "$dest" || die "backup failed"
-  prune_daily
+  rm -f -- "$BACKUP_FAILED"
+  if [ "$kind" = daily ]; then prune_daily; fi
   info "backup written: $(basename "$dest")"
 }
 
@@ -513,7 +671,8 @@ main() {
     --rollback | rollback) cmd_rollback "$@" ;;
     status) cmd_status ;;
     logs) cmd_logs "$@" ;;
-    backup) cmd_backup ;;
+    backup) cmd_backup "$@" ;;
+    recover) cmd_recover ;;
     unlock) cmd_unlock ;;
     --help | -h | help) usage ;;
     *) usage >&2; exit 2 ;;

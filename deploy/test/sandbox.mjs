@@ -36,6 +36,8 @@ export async function makeSandbox({ spaces = true } = {}) {
 
   // --- fake tools -----------------------------------------------------------------------------------------------
   script(path.join(bin, "systemctl"), `echo "$*" >> "${base}/systemctl.log"
+# Tests drop a bash snippet here to simulate what a service does (e.g. save a grade) or to make a call fail.
+if [ -f "${base}/systemctl-hook.sh" ]; then source "${base}/systemctl-hook.sh"; fi
 if [ -e "${base}/FAIL_RESTART_ONCE" ] && [[ "$*" == *"restart rosgrader.target"* ]]; then rm "${base}/FAIL_RESTART_ONCE"; echo "bus error" >&2; exit 1; fi
 case "$*" in *is-active*) echo active;; esac`);
   script(path.join(bin, "journalctl"), `echo "$*" >> "${base}/journalctl.log"`);
@@ -130,6 +132,11 @@ esac`);
       const n = level ?? (readFileSync(path.join(root, "releases", version, "apps/web/drizzle/meta/_journal.json"), "utf8").match(/"tag"/g) ?? []).length;
       writeFileSync(path.join(root, "shared/data/rosgrader.sqlite"), `level=${n}\n`);
     },
+    /** Append a line to the fake DB, as if the app saved a grade. */
+    write: (line) => writeFileSync(path.join(root, "shared/data/rosgrader.sqlite"), `${readFileSync(path.join(root, "shared/data/rosgrader.sqlite"), "utf8").trim()}\n${line}\n`),
+    /** Install a bash snippet run by the fake systemctl on every call ($* is the call). */
+    hook: (body) => writeFileSync(path.join(base, "systemctl-hook.sh"), `${body}\n`),
+    backupsDir: () => path.join(root, "shared/backups"),
     db: () => readFileSync(path.join(root, "shared/data/rosgrader.sqlite"), "utf8").trim(),
     current: () => path.basename(readlinkSync(path.join(root, "current"))),
     previous: () => (existsSync(path.join(root, "previous")) ? path.basename(readlinkSync(path.join(root, "previous"))) : ""),
