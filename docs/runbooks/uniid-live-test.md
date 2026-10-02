@@ -64,6 +64,24 @@ npm run dev
    full UPN (`first.last@taltech.ee`) or only `first.last`? Only in the second case set
    `ROSGRADER_MOODLE_USERNAME_LOCALPART=1` on the server ([microsoft-app-registration.md](microsoft-app-registration.md)).
 
+### 3a. Passkey → other ways → method chooser (S16)
+
+Start the relay with `RELAY_TRACE_PROOFS=1` in terminal A for this step (structure only, never text). With an account
+whose Security info lists a passkey and Microsoft Authenticator (the user's own):
+
+1. Sign in. Expected: "Signing in…" → **Choose how to verify** with Microsoft's own labels (Authenticator approval,
+   code, text, call as the account has them; never the passkey) → pick **Authenticator** → number → approve → signed in.
+2. From terminal A, record the `driver.other_way_shape` and `driver.proofs_shape` lines (tags, ids, roles,
+   `data-value`s) and the `driver.page` sequence (expected `email → password → passkey → proof_choice → number_match
+   → kmsi`). Confirm that the other-way control is `#signInAnotherWay` (or note what it is) and that the
+   `data-value`s match `MS.proofTypes` in `services/relay/src/selectors.ts`.
+3. Sign out and sign in again: the chooser is skipped (Authenticator remembered). Click **Use a different method next
+   time** on the number screen; the next sign-in shows the chooser again.
+4. If the account offers SMS or a call, try one: the code view says "Enter the code we texted to you"; a call shows
+   **Answer the call** (record the call page's `driver.page` text, its timeout and denied texts are marked `?`).
+5. Afterwards: restart the relay without `RELAY_TRACE_PROOFS`, and in a follow-up commit turn the confirmed `// ?`
+   marks in `selectors.ts` into `// ✔`.
+
 If it fails: note `code`/`detail`, rerun with `RELAY_HEADLESS=0`, open DevTools on the stuck page, and compare the
 ids/texts with `services/relay/src/selectors.ts` (entries marked `?` are unverified). Patch the table there.
 
@@ -87,11 +105,12 @@ The probe prints only: which needed WS functions exist, course 37892 participant
 non-empty `idnumber` (a count), and assignment names + due dates. Paste that output into the PR / PROGRESS.
 Also open **Admin → Users & invites → Moodle access**: it shows the same capability report as stored at login.
 
-## 5. Manual fallback
+## 5. Manual fallback (admin switch, default off)
 
-Admin → Users & invites → Sign-in options → **Turn on**. Sign out, open `/login` → "Sign in with a Moodle token
-link instead", follow the page (open link → cancel the app prompt → DevTools Console / Network `Location` →
-paste). Expected: signed in as the same account. Turn it off again.
+Not part of the sign-in flow: no message points to it. Only if the supervisor wants to check it still works: Admin →
+Users & invites → Sign-in options → **Turn on**. Sign out, open `/login` → "Sign in with a Moodle token link
+instead", follow the page (open link → cancel the app prompt → DevTools Console / Network `Location` → paste).
+Expected: signed in as the same account. Turn it off again.
 
 ## 6. Clean up
 
@@ -105,6 +124,7 @@ reset the "Moodle mobile web service" key.
 ## What to report back
 
 - Page sequence per MFA method tried, and any selector that had to change (with the new id/text).
+- The `driver.other_way_shape` / `driver.proofs_shape` lines from step 3a (structure only).
 - Probe output (counts only).
 - Whether `mod_assign_save_grade` / `mod_assign_get_submissions` are available to a TA token (PLAN §11, risk 2).
 - Whether any redirect left `login.microsoftonline.com` (federation) — if so, its origin for `RELAY_IDP_ORIGINS`.
