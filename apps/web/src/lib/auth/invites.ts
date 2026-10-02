@@ -1,10 +1,10 @@
-import { and, asc, desc, eq, gt, isNotNull, isNull, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, isNotNull, isNull, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { audit } from "@/lib/audit";
 import { randomToken, sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { enqueueMail } from "@/lib/mail/outbox";
-import { type Invite, invites, type PendingGrader, pendingGraders, type Role, ROLES, users } from "@/lib/db/schema";
+import { type Invite, invites, type PendingGrader, pendingAllocations, pendingGraders, type Role, ROLES, users } from "@/lib/db/schema";
 import { assertAdmin, normalizeEmail } from "./authorize";
 import { type Actor, DomainError } from "./types";
 
@@ -71,10 +71,12 @@ export function availablePendingGraders(db: Db, actor: Actor, courseId: number, 
     .select({ id: invites.id })
     .from(invites)
     .where(and(eq(invites.pendingGraderId, pendingGraders.id), isNull(invites.usedAt), isNull(invites.revokedAt), gt(invites.expiresAt, now)));
+  // a name whose rows were all taken over by a real user (it matched them on a re-import) has nothing left to claim
+  const rows = db.select({ id: pendingAllocations.id }).from(pendingAllocations).where(eq(pendingAllocations.pendingGraderId, pendingGraders.id));
   return db
     .select()
     .from(pendingGraders)
-    .where(and(eq(pendingGraders.courseId, courseId), isNull(pendingGraders.claimedBy), notExists(open)))
+    .where(and(eq(pendingGraders.courseId, courseId), isNull(pendingGraders.claimedBy), notExists(open), exists(rows)))
     .orderBy(asc(pendingGraders.excelName))
     .all();
 }

@@ -4,7 +4,9 @@ import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { TASK_COLUMNS } from "@/lib/excel/types";
 import { closeContexts, newContext } from "./support/contexts";
-import { seedCourse } from "./support/seed";
+import { eq } from "drizzle-orm";
+import { students } from "@/lib/db/schema";
+import { e2eDb, seedCourse } from "./support/seed";
 
 /**
  * S19 on a synthetic course and workbook: a grader without an account ("Dimitris") is kept as pending on import,
@@ -120,4 +122,16 @@ test("4. the new grader's queue holds the moved rows; the timeline names Dimitri
   await expect(admin.getByText("Marked done by Dimitris Excel (imported workbook) — “kept from the workbook”")).toBeVisible();
   await admin.goto("/admin/users");
   await expect(admin.getByTestId("user-row-dimitris.excel@example.test")).toContainText("Dimitris");
+});
+
+test("5. a student without a code: the review page says why Save is blocked; admins get a link to the code edit", async ({ browser }) => {
+  const target = demo.students[10];
+  e2eDb().update(students).set({ code: null, codeSource: null }).where(eq(students.id, target.id)).run();
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto(`/review/${demo.tasks.t2.id}/${target.id}`);
+  const notice = admin.getByTestId("no-code-notice");
+  await expect(notice).toContainText("No student code yet — an admin must fill it in Admin → Students before this grade can be saved");
+  await notice.getByRole("link", { name: "Fill it in" }).click();
+  await expect(admin).toHaveURL(/\/admin\/students\?filter=missing/);
+  await expect(admin.getByRole("button", { name: `Edit code of ${target.fullName}` })).toBeVisible();
 });

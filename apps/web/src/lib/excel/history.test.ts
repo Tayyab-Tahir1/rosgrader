@@ -6,6 +6,8 @@ import { allocations, auditLog, gradingMarks, pendingAllocations, pendingGraders
 import { addOrUpdateCourseFromMoodle } from "@/lib/moodle/courses";
 import { createFakeMoodle, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
+import { availablePendingGraders } from "@/lib/auth/invites";
+import { priorGradings } from "@/lib/allocation/rotation";
 import { importGradingWorkbook } from "./import";
 import { applyImport, planImport } from "./plan";
 import { buildOriginalWorkbook } from "./testing/build-workbook";
@@ -76,7 +78,7 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     const wb = await workbook();
     applyImport(db, admin, courseId, wb);
     const again = applyImport(db, admin, courseId, wb);
-    expect(again.applied).toEqual({ codes: 0, allocations: 0, marks: 0, pending: 0 });
+    expect(again.applied).toEqual({ codes: 0, allocations: 0, marks: 0, pending: 0, retired: 0 });
     expect(again.plan.pendingGraders.map((p) => p.isNew)).toEqual([false, false]);
     expect(db.select().from(pendingGraders).all()).toHaveLength(2);
     expect(db.select().from(pendingAllocations).all()).toHaveLength(5);
@@ -108,5 +110,33 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     applyImport(db, admin, courseId, await workbook());
     const entry = db.select().from(auditLog).where(eq(auditLog.action, "excel.import")).get()!;
     expect(entry.meta).toMatchObject({ pending: 5, pendingGraders: 2 });
+  });
+
+  it("a name that now matches a real user takes over its pending rows on re-import (no duplicate history)", async () => {
+    const wb = await workbook();
+    applyImport(db, admin, courseId, wb);
+    const dimitris = insertUser(db, "grader", { fullName: "Dimitris Newuser" }).id; // joined without the invite
+    const plan = planImport(db, admin, courseId, wb);
+    expect(plan.pendingRetired).toBe(4);
+    const result = applyImport(db, admin, courseId, wb);
+    expect(result.applied).toMatchObject({ allocations: 4, retired: 4 });
+    const pg = db.select().from(pendingGraders).where(eq(pendingGraders.nameKey, "dimitris")).get()!;
+    expect(db.select().from(pendingAllocations).where(eq(pendingAllocations.pendingGraderId, pg.id)).all()).toHaveLength(0);
+    expect(availablePendingGraders(db, admin, courseId).map((p) => p.excelName)).toEqual(["Juhan"]);
+    const later = db.select().from(tasks).where(eq(tasks.courseId, courseId)).all().sort((a, b) => b.sortOrder - a.sortOrder)[0];
+    const prior = priorGradings(db, later.id).get(sid(1001)) ?? [];
+    const keys = prior.map((p) => p.taskId);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(prior.every((p) => p.by === "user" && p.graderId === dimitris)).toBe(true);
+  });
+
+  it("a claimed name always resolves to its claimer, even when the first name would be ambiguous", async () => {
+    const wb = await workbook();
+    applyImport(db, admin, courseId, wb);
+    const claimer = insertUser(db, "grader", { fullName: "Dimitris One" }).id;
+    insertUser(db, "grader", { fullName: "Dimitris Two" });
+    db.update(pendingGraders).set({ claimedBy: claimer, claimedAt: new Date() }).where(eq(pendingGraders.nameKey, "dimitris")).run();
+    const plan = planImport(db, admin, courseId, wb);
+    expect(plan.graderMatches.find((g) => g.excelName === "Dimitris")).toMatchObject({ status: "matched", userId: claimer });
   });
 });

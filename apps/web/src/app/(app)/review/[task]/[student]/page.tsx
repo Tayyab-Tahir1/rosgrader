@@ -291,6 +291,16 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {lateBy && lateBy > 0 && <StatusChip key="l" status="late" label={`Late ${duration(lateBy)}`} />}
             {sub?.extensionUntil && <StatusChip key="e" status="extension" label={`Ext. until ${shortDate(sub.extensionUntil)}`} />}
             {current && bucket ? <ReviewStatusChip key="g" bucket={bucket} published={Boolean(current.publishedAt)} /> : <StatusChip key="g" status="in-progress" />}
+            {canGrade && !student.code && (
+              <span key="no-code" role="status" data-testid="no-code-notice" className="inline-flex items-center gap-1.5 text-xs text-warn">
+                No student code yet — an admin must fill it in Admin → Students before this grade can be saved
+                {user.role === "admin" && (
+                  <Link href={`/admin/students?${new URLSearchParams({ filter: "missing", q: student.fullName })}`} className="font-medium underline">
+                    Fill it in
+                  </Link>
+                )}
+              </span>
+            )}
             {editor && (
               <span key="edited" data-testid="edited-by" className="text-xs text-ink-2">
                 edited by {editor}

@@ -7,6 +7,7 @@ import {
   allocations,
   courseStudents,
   gradingMarks,
+  pendingAllocations,
   type PendingGrader,
   type Student,
   students,
@@ -25,6 +26,7 @@ import {
   pendingGradersOf,
   pendingRowAction,
   summarisePending,
+  unclaimedPendingRow,
 } from "./pending";
 import type { GradingRow, GradingWorkbook } from "./types";
 
@@ -75,6 +77,8 @@ export interface ImportPlan {
     from: string | null;
     to: string;
     graderId: number;
+    /** An unclaimed pending row for this cell, retired once this user holds the cell. */
+    retiresPendingRow: number | null;
   }[];
   markChanges: {
     task: string;
@@ -90,6 +94,8 @@ export interface ImportPlan {
   /** Graders without an account whose rows are kept for them, and those rows. */
   pendingGraders: PendingGraderPlan[];
   pendingAllocationChanges: PendingAllocationChange[];
+  /** Pending rows a real user now takes over (their allocation lands on that cell); removed on apply. */
+  pendingRetired: number;
   /** Overview cells that contradict the task sheets. */
   overviewMismatches: { student: string; task: string; overview: boolean | null; sheet: boolean | null }[];
   warnings: string[];
@@ -144,6 +150,14 @@ function findStudent(ctx: Context, row: GradingRow, code: string | null): Studen
 
 function matchGrader(ctx: Context, excelName: string): GraderMatch {
   const key = foldName(excelName);
+  const name = clipExcelName(excelName);
+  const nameKey = foldName(name);
+  const pending = nameKey === "" ? undefined : ctx.pending.get(nameKey);
+  if (pending && pending.claimedBy !== null) {
+    // the name was claimed through an invite: its rows belong to that user, whatever the first-name heuristic says
+    const claimer = ctx.graders.find((u) => u.id === pending.claimedBy);
+    return claimer ? { excelName, status: "matched", userId: claimer.id, userName: claimer.fullName } : { excelName, status: "unmatched" };
+  }
   const hits = ctx.graders.filter(
     (u) =>
       foldName(u.fullName.split(" ")[0]) === key ||
@@ -155,14 +169,8 @@ function matchGrader(ctx: Context, excelName: string): GraderMatch {
   if (hits.length > 1) {
     return { excelName, status: "ambiguous", candidates: hits.map((u) => ({ userId: u.id, userName: u.fullName })) };
   }
-  const name = clipExcelName(excelName);
-  const nameKey = foldName(name);
   if (nameKey === "") return { excelName, status: "unmatched" };
-  const pending = ctx.pending.get(nameKey);
-  if (!pending || pending.claimedBy === null) return { excelName: name, status: "pending", nameKey };
-  // the name was claimed through an invite: its rows belong to that user now
-  const claimer = ctx.graders.find((u) => u.id === pending.claimedBy);
-  return claimer ? { excelName, status: "matched", userId: claimer.id, userName: claimer.fullName } : { excelName, status: "unmatched" };
+  return { excelName: name, status: "pending", nameKey };
 }
 
 /**
@@ -190,6 +198,7 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
     markChanges: [],
     pendingGraders: [],
     pendingAllocationChanges: [],
+    pendingRetired: 0,
     overviewMismatches: [],
     warnings: [...wb.warnings],
   };
@@ -250,7 +259,8 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
             .get();
           const current = existing ? ctx.graders.find((u) => u.id === existing.graderId)?.fullName ?? `user #${existing.graderId}` : null;
           const action = !existing ? "add" : existing.graderId === g.userId ? "unchanged" : "change";
-          plan.allocationChanges.push({ task: task.slug, taskId: task.id, student: ref, action, from: current, to: g.userName, graderId: g.userId });
+          const retiresPendingRow = unclaimedPendingRow(db, ctx.pending, task.id, student.id);
+          plan.allocationChanges.push({ task: task.slug, taskId: task.id, student: ref, action, from: current, to: g.userName, graderId: g.userId, retiresPendingRow });
         }
         if (g.status === "pending") {
           const action = pendingRowAction(db, ctx.pending, task.id, student.id, g.nameKey);
@@ -268,6 +278,7 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook): ImportP
     if (g.status === "unmatched") plan.warnings.push(`Grader "${g.excelName}" matches no active user; allocations for them were not imported`);
   }
   plan.pendingGraders = summarisePending(plan.pendingAllocationChanges, ctx.pending);
+  plan.pendingRetired = plan.allocationChanges.filter((a) => a.retiresPendingRow !== null && a.action !== "change").length;
   const fresh = plan.pendingGraders.filter((p) => p.isNew).length;
   if (fresh > MAX_NEW_PENDING_GRADERS) {
     plan.warnings.push(`${fresh} grader names have no account — more than ${MAX_NEW_PENDING_GRADERS}; check the Grader column. Apply is refused.`);
@@ -319,7 +330,7 @@ export interface ApplyOptions {
 
 export interface ApplyResult {
   plan: ImportPlan;
-  applied: { codes: number; allocations: number; marks: number; pending: number };
+  applied: { codes: number; allocations: number; marks: number; pending: number; retired: number };
 }
 
 /** Apply the import in one transaction (recomputing the plan against the current DB). Refuses archived courses. */
@@ -339,14 +350,20 @@ export function applyImport(
     if (fresh > MAX_NEW_PENDING_GRADERS) {
       throw new DomainError("too_many_pending", `Too many grader names without an account (${fresh}); check the workbook's Grader column.`);
     }
-    const applied = { codes: 0, allocations: 0, marks: 0, pending: 0 };
+    const applied = { codes: 0, allocations: 0, marks: 0, pending: 0, retired: 0 };
 
     for (const c of plan.codeChanges) {
       if (applyStudentCode(tx, c.student.studentId, { excel: c.incoming })) applied.codes += 1;
     }
 
     for (const a of plan.allocationChanges) {
-      if (a.action === "unchanged" || (a.action === "change" && !opts.overwriteAllocations)) continue;
+      const holds = a.action !== "change" || opts.overwriteAllocations;
+      // the workbook now names a real user for this cell, and they hold it: the old pending row is not history any more
+      if (holds && a.retiresPendingRow !== null) {
+        tx.delete(pendingAllocations).where(eq(pendingAllocations.id, a.retiresPendingRow)).run();
+        applied.retired += 1;
+      }
+      if (a.action === "unchanged" || !holds) continue;
       tx.insert(allocations)
         .values({ taskId: a.taskId, studentId: a.student.studentId, graderId: a.graderId, assignedBy: actor.id, assignedAt: now })
         .onConflictDoUpdate({

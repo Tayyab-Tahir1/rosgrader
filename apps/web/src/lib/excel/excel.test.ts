@@ -198,7 +198,7 @@ describe("import into a course (dry run → apply)", () => {
     expect(mark).toMatchObject({ done: true, comments: "good work", source: "excel" });
 
     const second = applyImport(db, admin, courseId, wb);
-    expect(second.applied).toEqual({ codes: 0, allocations: 0, marks: 0, pending: 0 });
+    expect(second.applied).toEqual({ codes: 0, allocations: 0, marks: 0, pending: 0, retired: 0 });
     expect(planImport(db, admin, courseId, wb).allocationChanges.every((a) => a.action === "unchanged")).toBe(true);
     expect(db.select().from(auditLog).all().filter((a) => a.action === "excel.import")).toHaveLength(2);
   });
