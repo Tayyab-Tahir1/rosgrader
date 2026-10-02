@@ -11,7 +11,7 @@ import { loginErrorMessage } from "@/lib/auth/uniid/messages";
 import { resolveMoodleIdentity } from "@/lib/auth/uniid/moodle-identity";
 import { getDb } from "@/lib/db/db";
 import { disconnectMoodle, saveConnection } from "@/lib/moodle/access/connections";
-import { CONNECT_ERRORS } from "@/lib/moodle/access/messages";
+import { connectErrorMessage } from "@/lib/moodle/access/messages";
 
 export interface PasteState {
   error?: string;
@@ -44,7 +44,7 @@ export async function connectByPasteAction(_prev: PasteState, formData: FormData
   );
   if (!checked.ok) return { error: PASTE_ERRORS[checked.error] };
   const saved = saveConnection(getDb(), admin.id, checked.resolved, "paste");
-  if (!saved.ok) return { error: CONNECT_ERRORS[saved.reason] };
+  if (!saved.ok) return { error: connectErrorMessage(saved.reason, admin) };
   revalidatePath("/", "layout");
   redirect("/admin/moodle?connected=paste");
 }

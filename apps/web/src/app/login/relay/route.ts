@@ -20,7 +20,7 @@ import { startUniIdAttempt } from "@/lib/auth/uniid/start";
 import type { RelayClientView } from "@/lib/auth/uniid/view";
 import { getDb } from "@/lib/db/db";
 import { saveConnection } from "@/lib/moodle/access/connections";
-import { CONNECT_ERRORS } from "@/lib/moodle/access/messages";
+import { CONNECT_ERRORS, connectErrorMessage } from "@/lib/moodle/access/messages";
 
 const noStore = { "cache-control": "no-store" };
 
@@ -124,7 +124,7 @@ async function finishConnect(pending: PendingAttempt, resolved: ResolvedIdentity
   if (!user || user.id !== pending.userId) return failed("expired");
   const saved = saveConnection(getDb(), user.id, resolved, "relay");
   if (saved.ok) return view({ state: "done", redirect: "/admin/moodle?connected=relay" });
-  return view({ state: "failed", code: saved.reason, message: CONNECT_ERRORS[saved.reason] });
+  return view({ state: "failed", code: saved.reason, message: connectErrorMessage(saved.reason, user) });
 }
 
 /** Poll the attempt tied to this browser. On success the session cookie is set and the next page returned. */
