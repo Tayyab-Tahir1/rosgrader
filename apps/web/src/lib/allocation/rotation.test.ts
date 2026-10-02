@@ -110,4 +110,13 @@ describe("priorGradings with workbook history (pending graders)", () => {
     expect(unjoinedHistory(db, course.id, [roster[2].id])).toEqual({ students: 0, names: [] });
     expect(unjoinedHistory(db, course.id, [])).toEqual({ students: 0, names: [] });
   });
+
+  it("unjoinedHistory looks only at the given course", () => {
+    const other = makeCourse(db, 502);
+    const elsewhere = db.insert(pendingGraders).values({ courseId: other.id, excelName: "Elsewhere", nameKey: "elsewhere", createdAt: TEST_EPOCH }).returning().get();
+    db.insert(pendingAllocations).values({ taskId: t1.id, studentId: roster[0].id, pendingGraderId: elsewhere.id }).run();
+    expect(unjoinedHistory(db, course.id, roster.map((s) => s.id))).toEqual({ students: 0, names: [] });
+    expect(unjoinedHistory(db, other.id, roster.map((s) => s.id))).toEqual({ students: 1, names: ["Elsewhere"] });
+  });
 });
+

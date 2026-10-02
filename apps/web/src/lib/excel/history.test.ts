@@ -164,5 +164,34 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     expect(applied.applied).toMatchObject({ retired: 4 });
     expect(applied.retired).toHaveLength(1);
   });
+
+  it("a cell the app gave someone else keeps its pending row unless allocations are overwritten", async () => {
+    const wb = await workbook();
+    applyImport(db, admin, courseId, wb);
+    const dimitris = insertUser(db, "grader", { fullName: "Dimitris Newuser" }).id;
+    const t1 = taskId("task-1");
+    db.insert(allocations).values({ taskId: t1, studentId: sid(1001), graderId: laura, assignedAt: new Date() }).run();
+    const cell = () => db.select().from(pendingAllocations).where(and(eq(pendingAllocations.taskId, t1), eq(pendingAllocations.studentId, sid(1001)))).get();
+    expect(applyImport(db, admin, courseId, wb).applied.retired).toBe(3);
+    expect(cell()).toBeDefined();
+    expect(applyImport(db, admin, courseId, wb, { overwriteAllocations: true }).applied.retired).toBe(1);
+    expect(cell()).toBeUndefined();
+    expect(db.select().from(allocations).where(and(eq(allocations.taskId, t1), eq(allocations.studentId, sid(1001)))).get()?.graderId).toBe(dimitris);
+  });
+
+  it("rows of a claimed name are never retired, and the audit records how many rows were retired", async () => {
+    const wb = await workbook();
+    applyImport(db, admin, courseId, wb);
+    const claimer = insertUser(db, "grader", { fullName: "Dimitris Claimer" }).id;
+    db.update(pendingGraders).set({ claimedBy: claimer, claimedAt: new Date() }).where(eq(pendingGraders.nameKey, "dimitris")).run();
+    const result = applyImport(db, admin, courseId, wb);
+    expect(result.applied.retired).toBe(0);
+    expect(db.select().from(pendingAllocations).all()).toHaveLength(5);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "excel.import")).all().at(-1)!.meta).toMatchObject({ retired: 0 });
+
+    insertUser(db, "grader", { fullName: "Juhan Newuser" });
+    applyImport(db, admin, courseId, wb);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "excel.import")).all().at(-1)!.meta).toMatchObject({ retired: 1 });
+  });
 });
 
