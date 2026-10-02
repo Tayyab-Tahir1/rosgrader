@@ -10,7 +10,15 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const draft = (): Rubric => ({ ...structuredClone(DEMO_RUBRIC), status: "draft" });
+/**
+ * A small draft (the demo sheet's first section, two items): these tests only touch the first item, and rendering
+ * the whole demo sheet is CPU-heavy in jsdom — under parallel load it alone could exceed the test timeout.
+ */
+const draft = (): Rubric => {
+  const demo = structuredClone(DEMO_RUBRIC);
+  const [first] = demo.sections;
+  return { ...demo, status: "draft", sections: [{ ...first, items: first.items.slice(0, 2) }] };
+};
 const ok = (): Promise<SaveResult> => Promise.resolve({ ok: true, savedAt: new Date().toISOString() });
 
 /**
