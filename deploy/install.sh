@@ -104,6 +104,12 @@ ensure_env() {
       '# MS_CLIENT_SECRET=' \
       >>"$ENV_FILE"
   fi
+  if ! grep -Eq '^#? *ROSGRADER_MOODLE_USERNAME_LOCALPART=' "$ENV_FILE"; then
+    printf '%s\n' \
+      '# 1 only if this Moodle'"'"'s usernames drop the domain (first.last instead of the UPN); confirm in the live test.' \
+      '# ROSGRADER_MOODLE_USERNAME_LOCALPART=1' \
+      >>"$ENV_FILE"
+  fi
   chmod 600 "$ENV_FILE"
   if [ "$created" = 1 ]; then say "created $ENV_FILE (0600) with generated secrets"; else say "kept existing $ENV_FILE (added only missing keys)"; fi
   if ! grep -q '^ROSGRADER_BOOTSTRAP_ADMIN_EMAIL=.' "$ENV_FILE"; then

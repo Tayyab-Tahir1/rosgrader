@@ -58,7 +58,10 @@ describe("Moodle connections", () => {
     expect(saveConnection(db, admin.id, resolved({ username: "attacker", email: "ms.admin@example.test" }), "paste", NOW)).toEqual({ ok: false, reason: "identity_mismatch" });
     expect(db.select().from(users).where(eq(users.id, admin.id)).get()?.moodleUserId).toBeNull();
     expect(db.select().from(auditLog).all().find((a) => a.action === "moodle.connect_refused")?.meta).toMatchObject({ reason: "identity_mismatch" });
-    expect(saveConnection(db, admin.id, resolved({ username: "ms.upn", email: "ms.admin@example.test" }), "paste", NOW)).toEqual({ ok: true });
+    expect(saveConnection(db, admin.id, resolved({ username: "ms.upn", email: "ms.admin@example.test" }), "paste", NOW)).toEqual({ ok: false, reason: "identity_mismatch" });
+    // Moodle profile email different from the stored one: the username = UPN alone makes it the same person.
+    expect(saveConnection(db, admin.id, resolved({ username: "MS.UPN@example.test", email: "elsewhere@example.test" }), "paste", NOW)).toEqual({ ok: true });
+    expect(db.select().from(users).where(eq(users.id, admin.id)).get()?.moodleUserId).toBe(7001);
   });
 
   it("refuses a different Moodle account than the one already bound to the user", () => {

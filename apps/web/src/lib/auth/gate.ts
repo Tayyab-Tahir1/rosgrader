@@ -27,13 +27,17 @@ function identityConflict(tx: Tx, user: User | undefined, identity: VerifiedIden
   return owner !== undefined && owner.id !== user?.id;
 }
 
-/** A stored user whose email is one of the identity's logins (profile email first, then the Moodle username). */
-function findByLogin(tx: Tx, logins: readonly string[]): User | undefined {
+/**
+ * A stored user whose email is one of the identity's logins (profile email first, then the Moodle username), else
+ * whose stored username is the Moodle username (a user who joined through Microsoft keeps the UPN there).
+ */
+function findByLogin(tx: Tx, logins: readonly string[], moodleUsername: string): User | undefined {
   for (const login of logins) {
     const user = tx.select().from(users).where(sql`lower(${users.email}) = ${login}`).get();
     if (user) return user;
   }
-  return undefined;
+  const name = moodleUsername.trim().toLowerCase();
+  return name ? tx.select().from(users).where(sql`lower(${users.username}) = ${name}`).get() : undefined;
 }
 
 /** The configured bootstrap admin email is one of `logins` and no admin exists yet. */
@@ -152,7 +156,7 @@ export function admitIdentity(db: Db, identity: VerifiedIdentity, inviteToken?: 
   try {
     return db.transaction(
       (tx) => {
-        const existing = findByLogin(tx, logins);
+        const existing = findByLogin(tx, logins, identity.username);
         if (isBootstrapCandidate(tx, logins)) return bootstrap(tx, existing, identity, email, now);
         if (existing) return admitExisting(tx, existing, identity, email, now);
         if (inviteToken) return redeemInvite(tx, inviteToken, identity, email, logins, now);

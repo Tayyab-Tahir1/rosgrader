@@ -40,6 +40,7 @@ export function saveConnection(db: Db, userId: number, resolved: ResolvedIdentit
       };
       const user = tx.select().from(users).where(eq(users.id, userId)).get();
       if (!user || !user.active || user.role !== "admin") return refuse("not_admin");
+      // Same person: the Moodle profile email or username is the stored email or username (for a Microsoft user, the UPN).
       const mine = new Set([user.email, user.username].map((v) => v.trim().toLowerCase()));
       if (!identityLogins(identity).some((login) => mine.has(login))) return refuse("not_same_person");
       if (user.moodleUserId !== null && user.moodleUserId !== identity.moodleUserId) return refuse("not_same_person");
@@ -117,7 +118,6 @@ export function markAccessOk(db: Pick<Db, "update">, userId: number, now: Date =
   db.update(moodleConnections).set({ lastOkAt: now }).where(and(eq(moodleConnections.userId, userId), eq(moodleConnections.status, "ok"))).run();
 }
 
-/** An admin removes their own Moodle access (the token is deleted). */
 /**
  * Inside a removal, demotion or deactivation transaction: delete the user's Moodle connection so a later
  * re-promotion never revives the old token (audited with the reason).
@@ -127,6 +127,7 @@ export function dropConnection(tx: Pick<Db, "delete" | "insert">, actorId: numbe
   if (removed.changes > 0) audit(tx, { actorId, action: "moodle.disconnect", target: `user:${userId}`, meta: { reason } }, now);
 }
 
+/** An admin removes their own Moodle access (the token is deleted). */
 export function disconnectMoodle(db: Db, actor: Actor, now: Date = new Date()): void {
   db.transaction(
     (tx) => {

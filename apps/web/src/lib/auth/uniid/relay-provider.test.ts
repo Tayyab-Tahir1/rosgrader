@@ -31,7 +31,8 @@ function fakeRelay(script: RelayStatus[]) {
   return { seen, client: new RelayClient("http://127.0.0.1:7790", SECRET, fetchImpl) };
 }
 
-const resolved = (email = "synth@example.test", id = 4242, username = "synth"): ResolvedIdentity => ({
+// Moodle usernames are unique per Moodle account: by default derived from the email.
+const resolved = (email = "synth@example.test", id = 4242, username = email.split("@")[0]): ResolvedIdentity => ({
   identity: { moodleUserId: id, username, email, fullName: "Synth", moodleToken: "moodle-token-abc" },
   capabilities: capabilityReport(["core_webservice_get_site_info"], new Date("2026-10-01T00:00:00Z")),
   mobileService: true,
@@ -167,10 +168,26 @@ describe("admitResolved for a user who came through Sign in with Microsoft (no M
     expect(refused?.meta).toMatchObject({ reason: "identity_mismatch", detail: "moodle_username", userId, moodleUserId: 77 });
   });
 
-  it("binds the Moodle account whose username is the UPN (or its local part), and keeps the admin's connection", () => {
-    expect(admitResolved(db, resolved("victim.mail@example.test", 77, "victim.upn"), null, "relay")).toMatchObject({ ok: true, userId });
+  it("binds the Moodle account whose username is the UPN, and keeps the admin's connection", () => {
+    expect(admitResolved(db, resolved("victim.mail@example.test", 77, "Victim.UPN@example.test"), null, "relay")).toMatchObject({ ok: true, userId });
     expect(db.select().from(users).where(eq(users.id, userId)).get()?.moodleUserId).toBe(77);
     expect(db.select().from(moodleConnections).where(eq(moodleConnections.userId, userId)).get()?.moodleUserId).toBe(77);
+  });
+
+  it("finds the user by Moodle username = stored UPN when the Moodle profile email differs, and binds", () => {
+    expect(admitResolved(db, resolved("another.mail@example.test", 78, "victim.upn@example.test"), null, "relay")).toMatchObject({ ok: true, userId, via: "existing" });
+    expect(db.select().from(users).where(eq(users.id, userId)).get()?.moodleUserId).toBe(78);
+    expect(db.select().from(moodleConnections).where(eq(moodleConnections.userId, userId)).get()?.moodleUserId).toBe(78);
+  });
+
+  it("refuses the local part of the UPN unless ROSGRADER_MOODLE_USERNAME_LOCALPART=1", () => {
+    expect(admitResolved(db, resolved("victim.mail@example.test", 79, "victim.upn"), null, "relay")).toMatchObject({ ok: false, reason: "identity_mismatch" });
+    process.env.ROSGRADER_MOODLE_USERNAME_LOCALPART = "1";
+    try {
+      expect(admitResolved(db, resolved("victim.mail@example.test", 79, "victim.upn"), null, "relay")).toMatchObject({ ok: true, userId });
+    } finally {
+      delete process.env.ROSGRADER_MOODLE_USERNAME_LOCALPART;
+    }
   });
 });
 
