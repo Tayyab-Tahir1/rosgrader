@@ -72,6 +72,15 @@ describe("admitMicrosoftIdentity (the invite-only gate for Microsoft sign-in)", 
     expect(admitMicrosoftIdentity(db, { ...id, upn: "renamed@example.test", email: "renamed@example.test" }, null)).toEqual({ ok: true, userId: user.id, via: "existing" });
   });
 
+  it("on binding, a user without a Moodle account keeps the UPN as username; a Moodle-bound user keeps theirs", () => {
+    const loose = insertUser(db, "grader", { email: "loose@example.test", username: "legacy-name", moodleUserId: null });
+    admitMicrosoftIdentity(db, ms({ upn: "loose@example.test" }), null);
+    expect(db.select().from(users).where(eq(users.id, loose.id)).get()?.username).toBe("loose@example.test");
+    const bound = insertUser(db, "grader", { email: "bound@example.test", username: "bound.moodle", moodleUserId: 6001 });
+    admitMicrosoftIdentity(db, ms({ upn: "bound@example.test" }), null);
+    expect(db.select().from(users).where(eq(users.id, bound.id)).get()?.username).toBe("bound.moodle");
+  });
+
   it("matches the stored username (a Uni-ID user whose Moodle username is the UPN)", () => {
     const user = insertUser(db, "grader", { email: "profile.mail@example.test", username: "uni.id@example.test" });
     expect(admitMicrosoftIdentity(db, ms({ upn: "uni.id@example.test", email: "Uni.Id@Example.test" }), null)).toMatchObject({ ok: true, userId: user.id });
@@ -110,6 +119,24 @@ describe("admitMicrosoftIdentity (the invite-only gate for Microsoft sign-in)", 
     expect(admitMicrosoftIdentity(db, ms({ upn: "upn@example.test", email: "mail@example.test" }), tokenOf(ok.link))).toMatchObject({ ok: true, via: "invite" });
     const other = createInvite(db, boss, { role: "grader", boundEmail: "bound@example.test" });
     expect(admitMicrosoftIdentity(db, ms(), tokenOf(other.link))).toEqual({ ok: false, reason: "email_mismatch" });
+  });
+
+  it("an invite whose email claim is another user's email is refused cleanly (no 500); the invite stays usable", () => {
+    const boss = admin();
+    const existing = insertUser(db, "grader", { email: "john.doe@example.test", username: "john.doe" });
+    const { link, invite } = createInvite(db, boss, { role: "grader" });
+    const id = ms({ upn: "jdoe@example.test", email: "john.doe@example.test" });
+    expect(admitMicrosoftIdentity(db, id, tokenOf(link))).toEqual({ ok: false, reason: "identity_mismatch" });
+    expect(db.select().from(invites).where(eq(invites.id, invite.id)).get()).toMatchObject({ usedBy: null, usedAt: null });
+    expect(db.select().from(users).where(eq(users.id, existing.id)).get()?.msOid).toBeNull();
+    expect(msAudits(db).at(-1)?.meta).toMatchObject({ result: "refused", reason: "email_taken", inviteId: invite.id });
+    // The same invite still works for an account whose addresses are free.
+    expect(admitMicrosoftIdentity(db, ms({ upn: "fresh@example.test", email: "fresh@example.test" }), tokenOf(link))).toMatchObject({ ok: true, via: "invite" });
+  });
+
+  it("bootstrapping by the email claim never collides with someone else's account either", () => {
+    insertUser(db, "grader", { email: BOOTSTRAP_EMAIL, username: "someone" });
+    expect(admitMicrosoftIdentity(db, ms({ upn: "other@example.test", email: BOOTSTRAP_EMAIL }), null)).toEqual({ ok: false, reason: "identity_mismatch" });
   });
 
   it("refuses everyone else with the generic not-invited reason and stores nothing but one audit entry", () => {

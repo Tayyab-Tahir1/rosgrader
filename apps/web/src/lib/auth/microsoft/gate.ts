@@ -30,6 +30,24 @@ function refuse(tx: Pick<Db, "insert">, ctx: Context, reason: RefusalReason, inv
   return { ok: false, reason };
 }
 
+/**
+ * The email or username a new user would get already belongs to someone else (the UPN did not link them, so it is not
+ * the same account): refuse instead of failing on the unique index. Audited as `email_taken`; nothing is claimed.
+ */
+function takenBy(tx: Tx, ctx: Context): User | undefined {
+  const upn = normalizeEmail(ctx.identity.upn);
+  return tx
+    .select()
+    .from(users)
+    .where(or(sql`lower(${users.email}) = ${ctx.email}`, sql`lower(${users.username}) = ${upn}`))
+    .get();
+}
+
+function refuseTaken(tx: Pick<Db, "insert">, ctx: Context, inviteId?: number): AdmitResult {
+  audit(tx, { actorId: null, action: "login.microsoft", target: `email:${ctx.email}`, meta: { result: "refused", reason: "email_taken", ...(inviteId ? { inviteId } : {}), ...note(ctx) } }, ctx.now);
+  return { ok: false, reason: "identity_mismatch" };
+}
+
 function admitted(tx: Tx, ctx: Context, userId: number, via: "bootstrap" | "existing" | "invite"): AdmitResult {
   audit(tx, { actorId: userId, action: "login.microsoft", target: `user:${userId}`, meta: { result: "success", via, ...note(ctx) } }, ctx.now);
   return { ok: true, userId, via };
@@ -79,7 +97,10 @@ function decide(tx: Tx, ctx: Context, inviteToken: string | null): AdmitResult {
   const existing = findUser(tx, ctx);
   if (existing?.msOid && existing.msOid !== ctx.identity.oid) return refuse(tx, ctx, "identity_mismatch");
   if (isBootstrapCandidate(tx, ctx.logins)) {
-    if (!existing) return admitted(tx, ctx, insertUser(tx, ctx, "admin").id, "bootstrap");
+    if (!existing) {
+      if (takenBy(tx, ctx)) return refuseTaken(tx, ctx);
+      return admitted(tx, ctx, insertUser(tx, ctx, "admin").id, "bootstrap");
+    }
     const adminSince = existing.role === "admin" && existing.adminSince ? existing.adminSince : ctx.now;
     touch(tx, ctx, existing, { role: "admin", active: true, adminSince });
     audit(tx, { actorId: existing.id, action: "auth.bootstrap_admin", target: `user:${existing.id}` }, ctx.now);
@@ -93,6 +114,7 @@ function decide(tx: Tx, ctx: Context, inviteToken: string | null): AdmitResult {
   if (!inviteToken) return refuse(tx, ctx, "not_invited");
   const checked = checkInvite(tx, inviteToken, ctx.logins, ctx.now);
   if (!checked.ok) return refuse(tx, ctx, checked.reason, checked.inviteId);
+  if (takenBy(tx, ctx)) return refuseTaken(tx, ctx, checked.invite.id);
   const user = insertUser(tx, ctx, checked.invite.role, checked.invite.createdBy);
   claimInvite(tx, checked.invite, user.id, ctx.now);
   return admitted(tx, ctx, user.id, "invite");
