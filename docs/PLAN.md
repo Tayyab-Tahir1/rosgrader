@@ -78,7 +78,7 @@ restriction = 1, verify bwrap profile), Tailscale 1.102 with **Funnel on** `http
 | Moodle push | **Admin-triggered** "Publish to Moodle" per task (points + student comment via `mod_assign_save_grade`). |
 | Dashboard extras | Late/extension flags; per-student history timeline; grader workload & progress (admin). |
 | Slack | Skipped for now. |
-| Domain | **Tailscale Funnel** on newpc, e.g. `https://newpc.tail7ead09.ts.net:8443` (public HTTPS, works anywhere). |
+| Domain | **Tailscale Funnel** on newpc, `https://newpc.tail7ead09.ts.net:8443` (port 443 `/` is already mapped to another service and stays untouched) (public HTTPS, works anywhere). |
 | Stack | Next.js 16 + React 19 + TS + Tailwind 4 + shadcn/ui + SQLite (Drizzle) + Vitest/Playwright; Python 3.12 checker (FastAPI, localhost only); Node Playwright relay using system Chrome (`channel: 'chrome'`). systemd **user** services, no Docker. |
 | Design | `/ui-ux-pro-max` + `/design` (design-system, ui-styling, brand; logo/icon generators need a Gemini key + pip install → ask then, fallback hand-made SVG) + `frontend-design`. Clickable mockup approved by the user before the UI build. |
 | Maker credit | "Designed & built by **Tayyab Tahir**" with a `mailto:e.tayyab1024@gmail.com` link and a GitHub mark icon → `https://github.com/Tayyab-Tahir1`, in the app footer, on the login screen, and on an About page. Shipped as a reusable `<MakerCredit/>` component (in S1 mockup + shell). |
