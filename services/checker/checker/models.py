@@ -70,10 +70,21 @@ class BuildResult(_Model):
     details: dict[str, Any] = Field(default_factory=dict, description="e.g. {cgroup: bool, cgroup_note}")
 
 
+class SimilarityRegion(_Model):
+    file: str = Field(description="This submission's file (path relative to the submission root)")
+    lines: tuple[int, int] = Field(description="1-based inclusive [start, end] line range in `file`")
+    peer_file: str = Field(description="The peer's file holding the same code")
+    peer_lines: tuple[int, int] = Field(description="1-based inclusive [start, end] line range in `peer_file`")
+    tokens: int = Field(ge=1, description="Matched normalised tokens in the range")
+
+
 class SimilarityMatch(_Model):
     peer_id: str
     score: float = Field(ge=0.0, le=1.0)
     shared_files: list[str] = Field(default_factory=list)
+    regions: list[SimilarityRegion] = Field(
+        default_factory=list,
+        description="Matched line ranges, sorted by file and start line, at most 50 per peer (additive, since 0.2.0)")
 
 
 class Durations(_Model):

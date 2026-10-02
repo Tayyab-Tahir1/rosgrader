@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, FileCode2, FileImage, FileQuestion, FileText, Folder } from "lucide-react";
+import { ChevronDown, Copy, FileCode2, FileImage, FileQuestion, FileText, Folder } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { WsEntry } from "./types";
@@ -35,7 +35,9 @@ function Icon({ e }: { e: WsEntry }) {
   return <FileText className={cls} aria-hidden />;
 }
 
-function DirNode({ dir, depth, selected, onSelect }: { dir: Dir; depth: number; selected: string | null; onSelect: (e: WsEntry) => void }) {
+type Counts = Map<string, number>;
+
+function DirNode({ dir, depth, selected, onSelect, counts }: { dir: Dir; depth: number; selected: string | null; onSelect: (e: WsEntry) => void; counts: Counts }) {
   const [open, setOpen] = useState(true);
   return (
     <li role="treeitem" aria-expanded={open} aria-selected={false}>
@@ -49,16 +51,16 @@ function DirNode({ dir, depth, selected, onSelect }: { dir: Dir; depth: number; 
         <Folder className="size-3.5 shrink-0 text-ink-3" aria-hidden />
         <span className="truncate">{dir.name}</span>
       </button>
-      {open && <Children dir={dir} depth={depth + 1} selected={selected} onSelect={onSelect} />}
+      {open && <Children dir={dir} depth={depth + 1} selected={selected} onSelect={onSelect} counts={counts} />}
     </li>
   );
 }
 
-function Children({ dir, depth, selected, onSelect }: { dir: Dir; depth: number; selected: string | null; onSelect: (e: WsEntry) => void }) {
+function Children({ dir, depth, selected, onSelect, counts }: { dir: Dir; depth: number; selected: string | null; onSelect: (e: WsEntry) => void; counts: Counts }) {
   return (
     <ul role="group">
       {[...dir.dirs.values()].map((d) => (
-        <DirNode key={d.path} dir={d} depth={depth} selected={selected} onSelect={onSelect} />
+        <DirNode key={d.path} dir={d} depth={depth} selected={selected} onSelect={onSelect} counts={counts} />
       ))}
       {dir.files.map((f) => {
         const active = selected === f.path;
@@ -73,9 +75,20 @@ function Children({ dir, depth, selected, onSelect }: { dir: Dir; depth: number;
             >
               <Icon e={f} />
               <span className="truncate">{f.path.split("/").pop()}</span>
+              {counts.get(f.path) ? (
+                <span
+                  data-testid="tree-copy-mark"
+                  className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-warn"
+                  role="img"
+                  aria-label={`Matches ${counts.get(f.path)} other student${counts.get(f.path) === 1 ? "" : "s"}`}
+                >
+                  <Copy className="size-3" aria-hidden strokeWidth={2.5} />
+                  <span className="text-[0.6875rem] tabular-nums">{counts.get(f.path)}</span>
+                </span>
+              ) : null}
               {f.flag && (
                 <span
-                  className={cn("ml-auto size-1.5 shrink-0 rounded-full", f.flag === "fail" ? "bg-fail" : "bg-warn")}
+                  className={cn("size-1.5 shrink-0 rounded-full", !counts.get(f.path) && "ml-auto", f.flag === "fail" ? "bg-fail" : "bg-warn")}
                   role="img"
                   aria-label={f.flag === "fail" ? "A failing check points here" : "Worth a look"}
                 />
@@ -88,15 +101,17 @@ function Children({ dir, depth, selected, onSelect }: { dir: Dir; depth: number;
   );
 }
 
-/** The student's submission as a tree; flagged files carry a dot. */
-export function FileTreePane({ entries, selected, onSelect }: { entries: WsEntry[]; selected: string | null; onSelect: (e: WsEntry) => void }) {
+const NO_COUNTS: Counts = new Map();
+
+/** The student's submission as a tree; flagged files carry a dot, files that match other students a copy mark and count. */
+export function FileTreePane({ entries, selected, onSelect, copyCounts = NO_COUNTS }: { entries: WsEntry[]; selected: string | null; onSelect: (e: WsEntry) => void; copyCounts?: Counts }) {
   const root = useMemo(() => build(entries), [entries]);
   return (
     <ul role="tree" aria-label="Submission files" className="py-1">
       {[...root.dirs.values()].map((d) => (
-        <DirNode key={d.path} dir={d} depth={0} selected={selected} onSelect={onSelect} />
+        <DirNode key={d.path} dir={d} depth={0} selected={selected} onSelect={onSelect} counts={copyCounts} />
       ))}
-      <Children dir={{ ...root, dirs: new Map() }} depth={0} selected={selected} onSelect={onSelect} />
+      <Children dir={{ ...root, dirs: new Map() }} depth={0} selected={selected} onSelect={onSelect} counts={copyCounts} />
     </ul>
   );
 }

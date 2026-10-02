@@ -45,6 +45,8 @@ export interface SheetHostProps {
   onEvidence?: (key: string) => void;
   /** Optional AI suggestions for the rows that need the grader (never automatic, never pre-selected). */
   ai?: AiHostConfig;
+  /** "Possible copying (N students)" chip for the sheet header; opens the compare view. */
+  copyChip?: ReactNode;
   /** Rendered next to the sheet in the panel layout (the workspace passes the three panes). */
   children?: (sheet: ReactNode, layout: SheetLayout) => ReactNode;
 }
@@ -199,21 +201,26 @@ export function SheetHost(props: SheetHostProps) {
         ) : undefined
       }
       headerExtra={
-        mode === "complete" ? (
+        mode === "complete" || props.copyChip ? (
           <span className="flex items-center gap-2 text-xs text-ink-3">
-            {autoCount > 0 && (
-              <Button size="xs" variant="ghost" onClick={acceptAllAuto} data-testid="accept-all-auto">
-                <CheckCheck aria-hidden /> Accept all auto
-              </Button>
+            {props.copyChip}
+            {mode === "complete" && (
+              <>
+                {autoCount > 0 && (
+                  <Button size="xs" variant="ghost" onClick={acceptAllAuto} data-testid="accept-all-auto">
+                    <CheckCheck aria-hidden /> Accept all auto
+                  </Button>
+                )}
+                {commentUnit && props.commentSnippets.length > 0 && (
+                  <Button size="xs" variant="ghost" onClick={insertSnippets} data-testid="insert-snippets" title={props.commentSnippets.join("\n")}>
+                    <MessageSquarePlus aria-hidden /> Failed checks → comment
+                  </Button>
+                )}
+                <span aria-live="polite" data-testid="draft-state">
+                  {draftState === "saving" ? "Saving draft…" : draftState === "saved" ? "Draft saved" : draftState === "failed" ? "Draft not saved" : ""}
+                </span>
+              </>
             )}
-            {commentUnit && props.commentSnippets.length > 0 && (
-              <Button size="xs" variant="ghost" onClick={insertSnippets} data-testid="insert-snippets" title={props.commentSnippets.join("\n")}>
-                <MessageSquarePlus aria-hidden /> Failed checks → comment
-              </Button>
-            )}
-            <span aria-live="polite" data-testid="draft-state">
-              {draftState === "saving" ? "Saving draft…" : draftState === "saved" ? "Draft saved" : draftState === "failed" ? "Draft not saved" : ""}
-            </span>
           </span>
         ) : undefined
       }

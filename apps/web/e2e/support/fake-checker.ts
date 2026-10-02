@@ -23,6 +23,31 @@ async function pyFiles(file: string): Promise<string[]> {
   }
 }
 
+/** Synthetic matched ranges of the shared file: its class body and its main(), as 1-based inclusive line ranges. */
+async function copiedRanges(archive: string, entry: string | undefined): Promise<{ lines: [number, number]; tokens: number }[]> {
+  if (!entry) return [];
+  try {
+    const zip = await JSZip.loadAsync(readFileSync(archive));
+    const lines = (await zip.file(entry)!.async("string")).split(/\r?\n/);
+    const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
+    const lastCode = (before: number) => {
+      let i = before - 1;
+      while (i > 0 && lines[i].trim() === "") i -= 1;
+      return i + 1;
+    };
+    const cls = at(/^class /);
+    const main = at(/^def main/);
+    const guard = at(/^if __name__/);
+    if (cls < 0 || main < 0 || guard < 0) return [];
+    return [
+      { lines: [cls + 1, lastCode(main)], tokens: 120 },
+      { lines: [main + 1, lastCode(guard)], tokens: 60 },
+    ];
+  } catch {
+    return [];
+  }
+}
+
 async function report(taskId: string, submission: string, peers: string[]) {
   const variant = path.basename(submission).replace(/\.zip$/, "").split("__").pop()!;
   const goldenFile = [path.join(GOLDEN, `${taskId}-${variant}.json`), path.join(GOLDEN, `${taskId}-good.json`)].find(existsSync);
@@ -55,9 +80,12 @@ async function report(taskId: string, submission: string, peers: string[]) {
     };
   });
   const own = createHash("sha256").update(readFileSync(submission)).digest("hex");
+  const ranges = await copiedRanges(submission, main);
   const similarity = peers.map((p) => {
     const same = createHash("sha256").update(readFileSync(p)).digest("hex") === own;
-    return { peer_id: path.basename(p).split(".")[0], score: same ? 0.91 : 0.12, shared_files: same ? ["random_walker.py"] : [] };
+    // an identical archive: the same file at the same lines (checker >= 0.2.0 regions)
+    const regions = same && main ? ranges.map((r) => ({ file: main, lines: r.lines, peer_file: main, peer_lines: r.lines, tokens: r.tokens })) : [];
+    return { peer_id: path.basename(p).split(".")[0], score: same ? 0.91 : 0.12, shared_files: same ? ["random_walker.py"] : [], regions };
   });
   return {
     schema_version: "1",

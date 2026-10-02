@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { RotationCard, type RotationEntryView } from "@/components/allocation/RotationCard";
 import { Table, Td, Th } from "@/components/data/DataTable";
 import { type CheckCounts, CheckMeter } from "@/components/status/CheckMeter";
+import { CopyGroupChip } from "@/components/similarity/CopyChip";
 import { StatusChip } from "@/components/status/StatusChip";
 import { cn } from "@/lib/utils";
 import { type DropActionState, DropDialog } from "./DropDialog";
@@ -23,6 +24,8 @@ export interface QueueRowView {
   points: string;
   checks: CheckCounts | null;
   similarity: { label: string; shortLabel: string; strong: boolean; title: string } | null;
+  /** The student is in a group of students with matching code. */
+  copyGroup: { size: number; members: string[]; strong: boolean } | null;
   rotationLabel: string | null;
   rotationShort: string | null;
   mine: RotationEntryView[];
@@ -173,6 +176,7 @@ export function QueueTable({
                   <span className="flex flex-wrap gap-1">
                     {row.late && <StatusChip status="late" label={`Late ${row.late}`} />}
                     {row.extension && <StatusChip status="extension" label={`Ext. ${row.extension}`} />}
+                    {row.copyGroup && <CopyGroupChip size={row.copyGroup.size} members={row.copyGroup.members} strong={row.copyGroup.strong} />}
                     {row.similarity && (
                       <span title={row.similarity.title} data-testid="similarity-chip">
                         <StatusChip status={row.similarity.strong ? "fail" : "warn"} label={row.similarity.label} className="max-xl:hidden" />

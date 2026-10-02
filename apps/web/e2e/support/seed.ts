@@ -61,9 +61,9 @@ const VARIANTS = ["good", "wrong-rate", "wrong-topic", "bonus", "param-topic", "
  * Make Task 2 of a demo course gradeable end-to-end without Moodle: the task gets the synthetic Task 2 form as
  * its grading sheet and the "task-2" check spec, Grader Alpha a grader code, and every Task 2 submission a real
  * SYNTHETIC fixture archive in the file cache (as if downloaded) — Student 01's archive is also given to
- * Student 19 so the similarity panel has an identical peer.
+ * Student 19 (or to every student index in `copies`) so the similarity panel has identical peers.
  */
-export function prepareReview(demo: DemoCourse): { versionId: number } {
+export function prepareReview(demo: DemoCourse, copies: number[] = [18]): { versionId: number } {
   const dir = process.env.E2E_DATA_DIR!;
   const db = openDb(path.join(dir, "rosgrader.sqlite"));
   const admin = { id: demo.admin.id, role: "admin" as const };
@@ -82,7 +82,7 @@ export function prepareReview(demo: DemoCourse): { versionId: number } {
   for (const sub of subs) {
     const student = demo.students.find((s) => s.id === sub.studentId)!;
     const index = demo.students.indexOf(student);
-    const variant = index === 18 ? VARIANTS[0] : VARIANTS[index % VARIANTS.length];
+    const variant = copies.includes(index) ? VARIANTS[0] : VARIANTS[index % VARIANTS.length];
     const source = path.resolve(process.cwd(), "../../fixtures/submissions/task-2", `${variant}.zip`);
     const name = `${student.code}__${variant}.zip`;
     const target = path.join(submissionDir(dir, t2.id, student.moodleUserId!, sub.versionHash!), name);

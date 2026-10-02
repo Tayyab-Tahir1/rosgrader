@@ -3,14 +3,17 @@
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileCode2, Image as ImageIcon, ScanSearch, Terminal } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useMemo, useState } from "react";
+import { CopyPopup } from "@/components/similarity/CopyPopup";
+import { type CompareRequest, MAX_COLUMNS_PEERS, strongestPeers } from "@/components/similarity/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { bestFile, copyCountsByPath, firstMatch, type PeerMatch, peersForFile, sectionsForFile } from "@/lib/checker-client/regions";
 import { BuildLog } from "./BuildLog";
 import { FileTreePane } from "./FileTreePane";
 import { ReportPanel } from "./ReportPanel";
 import { SimilarityPanel } from "./SimilarityPanel";
-import { SourcePane } from "./SourcePane";
+import { type FileCopyInfo, SourcePane } from "./SourcePane";
 import { entryFor, type WsAnalysis, type WsEntry, type WsEvidence } from "./types";
 
 export interface ReviewShellProps {
@@ -31,11 +34,13 @@ export interface ReviewShellProps {
   fullSheet?: ReactNode;
   /** Open this evidence (e.g. clicked in the grading sheet); `seq` changes on every request. */
   focus?: { path: string; line: number | null; seq: number } | null;
+  /** Open the compare view (notice bar, section popovers, first-open pop-up). */
+  onCompare: (request: CompareRequest) => void;
 }
 
 /** The review workspace: file tree · code / screenshots / build log / similarity · report + grading sheet. */
 export function ReviewShell(props: ReviewShellProps) {
-  const { entries, analysis } = props;
+  const { entries, analysis, onCompare } = props;
   const firstFile = useMemo(() => entries.find((e) => e.flag === "fail") ?? entries.find((e) => /\.py$/.test(e.path)) ?? entries.find((e) => e.kind === "text") ?? null, [entries]);
   const [file, setFile] = useState<WsEntry | null>(firstFile);
   const [picked, setPicked] = useState(false);
@@ -47,8 +52,43 @@ export function ReviewShell(props: ReviewShellProps) {
   }
   const [line, setLine] = useState<number | undefined>();
   const [tab, setTab] = useState("code");
+  const [jump, setJump] = useState<{ path: string; line: number; seq: number } | null>(null);
   const images = entries.filter((e) => e.kind === "image");
-  const flagged = analysis.similarity.filter((s) => s.level !== "none").length;
+  const similar = useMemo(() => analysis.similarity.filter((s) => s.level !== "none" && !s.stale), [analysis.similarity]);
+  const resubmitted = useMemo(() => analysis.similarity.filter((s) => s.level !== "none" && s.stale), [analysis.similarity]);
+  const flagged = similar.length;
+
+  // ── copy review: which files and lines match other students
+  const matches = useMemo<PeerMatch[]>(() => similar.map((s) => ({ studentId: s.studentId, sharedFiles: s.sharedFiles, regions: s.regions })), [similar]);
+  const textPaths = useMemo(() => entries.filter((e) => e.kind === "text").map((e) => e.path), [entries]);
+  const copyCounts = useMemo(() => copyCountsByPath(matches, textPaths), [matches, textPaths]);
+  const fileCopy = useMemo<FileCopyInfo | undefined>(() => {
+    if (!file || file.kind !== "text") return undefined;
+    const ids = new Set(peersForFile(matches, file.path));
+    if (ids.size === 0) return undefined;
+    const path = file.path;
+    return {
+      peers: similar.filter((s) => ids.has(s.studentId)),
+      sections: sectionsForFile(matches, path),
+      onCompare: (peers, at) => onCompare({ peers, file: path, line: at }),
+    };
+  }, [file, matches, similar, onCompare]);
+  const showMatch = (path: string, at: number | null) => {
+    const hit = entryFor(entries, path);
+    if (!hit) return;
+    setPicked(true);
+    setFile(hit);
+    setLine(undefined);
+    setTab("code");
+    setJump(at ? (j) => ({ path: hit.path, line: at, seq: (j?.seq ?? 0) + 1 }) : null);
+    if (props.fullSheet) setDrawer(true);
+  };
+  const compareAll = () => {
+    const wanted = bestFile(matches);
+    const hit = wanted ? entryFor(entries, wanted) : undefined;
+    if (wanted) onCompare({ peers: strongestPeers(similar, MAX_COLUMNS_PEERS).map((s) => s.studentId), file: hit?.path ?? wanted, line: null });
+  };
+  const popupFiles = copyCounts.size || new Set(similar.flatMap((s) => s.sharedFiles)).size;
 
   const [seen, setSeen] = useState(0);
   const [drawer, setDrawer] = useState(false);
@@ -57,6 +97,7 @@ export function ReviewShell(props: ReviewShellProps) {
     setSeen(props.focus.seq);
     const hit = entryFor(entries, props.focus.path);
     if (hit) {
+      setJump(null);
       setFile(hit);
       setLine(props.focus.line ?? undefined);
       setTab(hit.kind === "image" ? "screens" : "code");
@@ -68,12 +109,14 @@ export function ReviewShell(props: ReviewShellProps) {
   const openEvidence = (e: WsEvidence) => {
     const hit = entryFor(entries, e.path);
     if (!hit) return;
+    setJump(null);
     setPicked(true);
     setFile(hit);
     setLine(e.line ?? undefined);
     setTab(hit.kind === "image" ? "screens" : "code");
   };
   const select = (e: WsEntry) => {
+    setJump(null);
     setPicked(true);
     setFile(e);
     setLine(undefined);
@@ -119,6 +162,11 @@ export function ReviewShell(props: ReviewShellProps) {
           </Button>
         </div>
       </div>
+      {resubmitted.length > 0 && (
+        <p role="note" data-testid="copy-stale" className="border-b border-warn/30 bg-warn-bg px-4 py-1.5 text-xs text-warn">
+          Peer resubmitted — re-analyse to compare: {resubmitted.map((s) => s.name).join(", ")}. Their earlier match is not shown until the analysis is run again.
+        </p>
+      )}
       {props.fullSheet ? (
         <div className="relative min-h-0 flex-1 overflow-auto bg-bg">
           {props.fullSheet}
@@ -139,7 +187,7 @@ export function ReviewShell(props: ReviewShellProps) {
                   // eslint-disable-next-line @next/next/no-img-element -- same-origin, auth-checked route
                   <img src={`${props.base}/file?path=${encodeURIComponent(file.path)}`} alt={`Screenshot ${file.path}`} className="w-full object-contain p-4" />
                 ) : (
-                  <SourcePane base={props.base} entry={file} line={line} />
+                  <SourcePane base={props.base} entry={file} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
                 )}
               </div>
             </DialogContent>
@@ -149,7 +197,7 @@ export function ReviewShell(props: ReviewShellProps) {
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_22rem] lg:grid-cols-[12rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[14rem_minmax(0,1fr)_27rem]">
           <aside className="relative min-h-0 overflow-auto border-r border-rule bg-bg max-lg:hidden" aria-label="Files">
             <p className="px-3 pt-3 pb-1 text-xs font-medium text-ink-3">{props.filesNote ?? `Submission · ${entries.length} files`}</p>
-            <FileTreePane entries={entries} selected={file?.path ?? null} onSelect={select} />
+            <FileTreePane entries={entries} selected={file?.path ?? null} onSelect={select} copyCounts={copyCounts} />
           </aside>
           <Tabs value={tab} onValueChange={setTab} className="relative min-h-0 bg-surface">
             <TabsList className="overflow-x-auto px-2 [&>button]:shrink-0">
@@ -168,7 +216,7 @@ export function ReviewShell(props: ReviewShellProps) {
               <span className="ml-auto min-w-0 self-center truncate px-2 font-mono text-xs text-ink-3 max-lg:hidden">{tab === "code" ? file?.path : ""}</span>
             </TabsList>
             <TabsContent value="code" className="min-h-0 overflow-hidden">
-              <SourcePane base={props.base} entry={file && file.kind !== "image" ? file : null} line={line} />
+              <SourcePane base={props.base} entry={file && file.kind !== "image" ? file : null} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
             </TabsContent>
             <TabsContent value="screens" className="relative min-h-0 overflow-auto p-4">
               {images.length === 0 ? (
@@ -198,6 +246,19 @@ export function ReviewShell(props: ReviewShellProps) {
             {props.panel}
           </aside>
         </div>
+      )}
+      {analysis.state === "done" && flagged > 0 && (
+        <CopyPopup
+          base={props.base}
+          signature={`${analysis.finishedAt ?? ""}:${similar.map((x) => x.studentId).sort((a, b) => a - b).join(",")}`}
+          students={flagged}
+          files={popupFiles}
+          onShowFirst={() => {
+            const first = firstMatch(matches, textPaths);
+            if (first) showMatch(first.file, first.line);
+          }}
+          onCompareAll={compareAll}
+        />
       )}
     </div>
   );

@@ -12,6 +12,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { formatPoints } from "@/lib/grades/score";
+import { type CopyBadge, copyBadges } from "@/lib/grades/similarity";
 import { listReview, previewApproveAll, type ReviewRow } from "@/lib/review/review";
 import { BUCKET_LABEL, type ReviewBucket } from "@/lib/review/state";
 import { cn } from "@/lib/utils";
@@ -22,6 +23,11 @@ import { approveAllAction, remindMeAction } from "./actions";
 export const metadata: Metadata = { title: "Review" };
 
 const TABS: ReviewBucket[] = ["to_review", "returned", "approved", "changed"];
+
+function badgeOf(badge: CopyBadge | undefined): ReviewRowView["copyGroup"] {
+  if (!badge) return null;
+  return { size: badge.size, strong: badge.strong, members: [...badge.members.map((m) => m.name), ...(badge.hidden > 0 ? [`${badge.hidden} more in the group`] : [])] };
+}
 
 function detailOf(r: ReviewRow): string | null {
   if (r.bucket === "returned") return r.note ? `Returned: ${r.note}` : "Returned";
@@ -59,6 +65,7 @@ export default async function ReviewListPage({ searchParams }: PageProps<"/admin
     return `/admin/review${s ? `?${s}` : ""}`;
   };
   const open = new URLSearchParams({ review: "1", tab, ...(taskId ? { task: String(taskId) } : {}), ...(graderId ? { grader: String(graderId) } : {}) }).toString();
+  const badges = new Map([...new Set(rows.map((r) => r.taskId))].map((id) => [id, copyBadges(db, actor, id)] as const));
   const views: ReviewRowView[] = rows.map((r) => ({
     gradeId: r.gradeId,
     href: `/review/${r.taskId}/${r.studentId}?${open}`,
@@ -69,6 +76,7 @@ export default async function ReviewListPage({ searchParams }: PageProps<"/admin
     score: formatPoints(r.final),
     counts: r.counts,
     similarity: r.similarity ? { label: `Similar · ${Math.round(r.similarity.score * 100)}%`, strong: r.similarity.level === "strong" } : null,
+    copyGroup: badgeOf(badges.get(r.taskId)?.get(r.studentId)),
     rotation: r.rotationOverride,
     testGrade: r.isTest,
     submittedAt: shortDateTime(r.submittedAt),

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MatchedRegion } from "./regions";
 
 /**
  * The checker's report contract (`services/checker/report.schema.json`, schema_version "1"). Parsed leniently:
@@ -31,7 +32,26 @@ const rubricRow = z
   })
   .loose();
 
-const similarity = z.object({ peer_id: z.string(), score: z.number(), shared_files: z.array(z.string()).default([]) }).loose();
+const range = z.tuple([z.number().int().min(1), z.number().int().min(1)]);
+const region = z
+  .object({ file: z.string(), lines: range, peer_file: z.string(), peer_lines: range, tokens: z.number().default(0) })
+  .loose()
+  .refine((r) => r.lines[0] <= r.lines[1] && r.peer_lines[0] <= r.peer_lines[1]);
+
+/**
+ * Matched line ranges arrived with checker 0.2.0: older reports have none, a malformed range is skipped. They stay in
+ * the checker's own (snake_case) shape here — the parsed report is stored and parsed again — and become
+ * `MatchedRegion`s in `similarityHits`.
+ */
+const regions = z
+  .array(z.unknown())
+  .default([])
+  .transform((items) => items.flatMap((item) => {
+    const r = region.safeParse(item);
+    return r.success ? [r.data] : [];
+  }));
+
+const similarity = z.object({ peer_id: z.string(), score: z.number(), shared_files: z.array(z.string()).default([]), regions }).loose();
 
 export const reportSchema = z
   .object({
@@ -56,6 +76,8 @@ export const reportSchema = z
       .loose()
       .nullish(),
     similarity: z.array(similarity).default([]),
+    /** `student-<id>` → version of that peer's submission the analysis compared against (added by the web app). */
+    peer_versions: z.record(z.string(), z.string()).default({}),
     summary_markdown: z.string().default(""),
     durations: z.record(z.string(), z.number()).nullish(),
   })
@@ -109,6 +131,9 @@ export interface SimilarityHit {
   studentId: number;
   score: number;
   sharedFiles: string[];
+  regions: MatchedRegion[];
+  /** Version tag of the peer's submission at analysis time (null for runs recorded before this was kept). */
+  peerVersion: string | null;
 }
 
 /** Similarity entries that point at a known student, strongest first. */
@@ -116,7 +141,13 @@ export function similarityHits(report: CheckerReport): SimilarityHit[] {
   const hits: SimilarityHit[] = [];
   for (const s of report.similarity) {
     const studentId = peerStudentId(s.peer_id);
-    if (studentId !== null) hits.push({ studentId, score: s.score, sharedFiles: s.shared_files });
+    if (studentId !== null) hits.push({
+        studentId,
+        score: s.score,
+        sharedFiles: s.shared_files,
+        peerVersion: report.peer_versions[s.peer_id] ?? null,
+        regions: s.regions.map((r): MatchedRegion => ({ file: r.file, lines: r.lines, peerFile: r.peer_file, peerLines: r.peer_lines, tokens: r.tokens })),
+      });
   }
   return hits.sort((a, b) => b.score - a.score || a.studentId - b.studentId);
 }

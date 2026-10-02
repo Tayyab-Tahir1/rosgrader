@@ -61,6 +61,12 @@ function Diff({ loaded, peerName }: { loaded: Loaded; peerName: string }) {
   );
 }
 
+/** The files a flagged peer offers: those its regions name (base names), or the shared names when it has no regions. */
+function panelFiles(hit: WsSimilarity): string[] {
+  if (hit.regions.length === 0) return hit.sharedFiles;
+  return [...new Set(hit.regions.map((r) => r.file.slice(r.file.lastIndexOf("/") + 1)))].sort();
+}
+
 /**
  * "High similarity — review": flagged students with their shared files; each file opens a side-by-side diff
  * (theirs vs this student's) with the matching regions highlighted. Neutral wording — never a verdict.
@@ -112,13 +118,19 @@ export function SimilarityPanel({ base, hits, below, entries }: { base: string; 
                   </span>
                   <StatusChip status={h.level === "strong" ? "fail" : "warn"} label={`${Math.round(h.score * 100)}%`} />
                 </div>
+                {h.stale && (
+                  <p className="mt-1 text-xs text-warn" data-testid="similar-stale">
+                    Peer resubmitted — re-analyse to compare
+                  </p>
+                )}
                 <p className="mt-1 flex flex-wrap gap-1.5">
-                  {h.sharedFiles.map((f) => (
+                  {panelFiles(h).map((f) => (
                     <button
                       key={f}
                       type="button"
+                      disabled={h.stale}
                       onClick={() => open({ peer: h, file: f })}
-                      className="inline-flex items-center gap-1 rounded-[var(--p-radius-1)] border border-rule px-1.5 py-0.5 font-mono text-[0.6875rem] text-accent hover:border-accent/50 hover:bg-accent-soft"
+                      className="inline-flex items-center gap-1 rounded-[var(--p-radius-1)] border border-rule px-1.5 py-0.5 font-mono text-[0.6875rem] text-accent hover:border-accent/50 hover:bg-accent-soft disabled:cursor-not-allowed disabled:border-rule disabled:text-ink-3 disabled:hover:bg-transparent"
                     >
                       <GitCompareArrows className="size-3" aria-hidden /> {f}
                     </button>

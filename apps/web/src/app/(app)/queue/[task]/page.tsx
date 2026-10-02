@@ -13,6 +13,7 @@ import { actorOf, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { allocations } from "@/lib/db/schema";
 import { formatPoints } from "@/lib/grades/score";
+import { type CopyBadge, copyBadges } from "@/lib/grades/similarity";
 import { cn } from "@/lib/utils";
 import { notFoundOn, taskIdParam } from "../../_lib/context";
 import { syncIfStale } from "../../_lib/sync";
@@ -28,7 +29,7 @@ const FILTERS: { key: QueueFilter; label: string }[] = [
   { key: "graded", label: "Graded" },
 ];
 
-function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId: number): QueueRowView {
+function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId: number, badge: CopyBadge | undefined): QueueRowView {
   const pct = (n: number) => `${Math.round(n * 100)}%`;
   return {
     studentId: row.studentId,
@@ -48,6 +49,9 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
           strong: row.similarity.level === "strong",
           title: `High similarity — review. ${row.similarity.name}${row.similarity.code ? ` (${row.similarity.code})` : ""} scores ${pct(row.similarity.score)}.`,
         }
+      : null,
+    copyGroup: badge
+      ? { size: badge.size, strong: badge.strong, members: [...badge.members.map((m) => m.name), ...(badge.hidden > 0 ? [`${badge.hidden} more in the group`] : [])] }
       : null,
     rotationLabel: row.mine.length > 0 ? `You graded in ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
     rotationShort: row.mine.length > 0 ? `You: ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
@@ -86,6 +90,7 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
       .all()
       .map((a) => a.studentId),
   );
+  const badges = copyBadges(db, actorOf(user), taskId);
   const graded = rows.filter((r) => r.state === "graded").length;
   const before = rows.filter((r) => r.mine.length > 0).length;
   const qs = (next: Record<string, string | undefined>) => {
@@ -207,7 +212,7 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
             ) : (
               <QueueTable
                 taskId={taskId}
-                rows={shown.map((r) => toView(r, taskId, confirmed, user.id))}
+                rows={shown.map((r) => toView(r, taskId, confirmed, user.id, badges.get(r.studentId)))}
                 confirmAction={confirmRotationAction}
                 dropAction={dropStudentAction}
               />

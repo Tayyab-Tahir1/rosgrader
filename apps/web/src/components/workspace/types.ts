@@ -1,4 +1,5 @@
 /** Serializable view models the review page hands to the workspace client components. */
+import type { MatchedRegion } from "@/lib/checker-client/regions";
 
 export interface WsEntry {
   path: string;
@@ -30,6 +31,10 @@ export interface WsSimilarity {
   score: number;
   level: "flag" | "strong" | "none";
   sharedFiles: string[];
+  /** Matched line ranges (checker ≥ 0.2.0; empty for older reports). */
+  regions: MatchedRegion[];
+  /** The peer resubmitted after this analysis: the match describes code that is gone until the student is re-analysed. */
+  stale: boolean;
 }
 
 export interface WsAnalysis {

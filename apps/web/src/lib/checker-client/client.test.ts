@@ -75,6 +75,19 @@ describe("checker client", () => {
     expect(body).toEqual({ task_id: "task-2", submission_path: "/data/s.zip", peer_paths: ["/data/p.zip"], build: false });
   });
 
+  it("records which version of each peer the analysis compared against (peer files are named student-<id>.<version>.<ext>)", async () => {
+    const client = new CheckerClient({ baseUrl: "http://c", fetch: async () => new Response(JSON.stringify(REPORT), { status: 200 }) });
+    const r = await client.analyse({
+      taskId: "task-2",
+      submissionPath: "/data/s.zip",
+      peerPaths: ["/data/peers/2/student-5.abc123_1.zip", "/data/peers/2/_template.zip", "/data/peers/2/student-9.v0.tar.gz"],
+    });
+    expect(r.peer_versions).toEqual({ "student-5": "abc123_1", "student-9": "v0" });
+    // and the stored report keeps them through the next parse
+    expect(parseReport(JSON.parse(JSON.stringify(r)))?.peer_versions).toEqual({ "student-5": "abc123_1", "student-9": "v0" });
+    expect(parseReport(REPORT)?.peer_versions).toEqual({});
+  });
+
   it("turns refusals, garbage and network errors into CheckerError", async () => {
     const answer = (res: Response | Error) =>
       new CheckerClient({ baseUrl: "http://c", fetch: async () => (res instanceof Error ? Promise.reject(res) : res) }).analyse({ taskId: "t", submissionPath: "x", peerPaths: [] });

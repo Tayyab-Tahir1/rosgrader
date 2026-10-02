@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Table, Td, Th } from "@/components/data/DataTable";
+import { CopyGroupChip } from "@/components/similarity/CopyChip";
 import { StatusChip } from "@/components/status/StatusChip";
 import { cn } from "@/lib/utils";
 
@@ -18,6 +19,8 @@ export interface ReviewRowView {
   score: string;
   counts: { autoKept: number; edited: number; manual: number } | null;
   similarity: { label: string; strong: boolean } | null;
+  /** The student is in a group of students with matching code. */
+  copyGroup: { size: number; members: string[]; strong: boolean } | null;
   rotation: boolean;
   testGrade: boolean;
   submittedAt: string;
@@ -108,6 +111,7 @@ export function ReviewTable({ rows, showTask }: { rows: ReviewRowView[]; showTas
               <Td className="font-mono text-xs whitespace-nowrap text-ink-2">{row.counts ? `${row.counts.autoKept} / ${row.counts.edited} / ${row.counts.manual}` : "—"}</Td>
               <Td>
                 <span className="flex flex-wrap gap-1">
+                  {row.copyGroup && <CopyGroupChip size={row.copyGroup.size} members={row.copyGroup.members} strong={row.copyGroup.strong} />}
                   {row.similarity && (
                     <span data-testid="similarity-chip">
                       <StatusChip status={row.similarity.strong ? "fail" : "warn"} label={row.similarity.label} />
