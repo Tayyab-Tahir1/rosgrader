@@ -20,6 +20,8 @@ tasks, publish, review actions) → `node_modules/next/dist/docs/` (route handle
   - `apps/web/src/app/login/**` and `apps/web/src/app/(app)/admin/{users,settings,moodle}/**`;
   - every caller of `encMoodleToken`/`ownMoodleToken` (switch to the new access API only);
   - `apps/web/src/proxy.ts` (public callback route);
+  - `services/relay/src/{selectors,detect,driver,errors}.ts` and their tests (passkey detection, `needs_browser`
+    outcome);
   - `apps/web/src/lib/db/**` (additive migration);
   - `apps/web/e2e/**`, `docs/runbooks/**`, `deploy/install.sh` (env template keys only), `apps/web/.env.example`.
 - **One new dependency allowed:** `openid-client` v6 (panva; it depends on `oauth4webapi` and `jose`). Pin the exact
@@ -62,14 +64,47 @@ tasks, publish, review actions) → `node_modules/next/dist/docs/` (route handle
      link to connect.
    - Graders never need a Moodle token. Remove the relogin notice for them, and turn it into an admin notification
      (S12 later) when the service access expires.
-5. **Login page:**
-   - A big "Sign in with TalTech (Microsoft)" button.
-   - The relay form appears **only if an admin enabled it** (Admin → Settings → Sign-in options; default off), as
-     "Other sign-in options".
+5. **Login page: password first, Microsoft hand-off** (user decision 2026-10-02, supersedes "relay off by default"):
+   - The primary form is **Uni-ID email + password → Sign in**. It runs the existing relay attempt. Below it, a
+     secondary link **"Sign in with Microsoft instead"** starts the OIDC flow directly.
+   - Relay outcomes:
+     - success → signed in as today;
+     - wrong password → the existing message;
+     - number match / push approve / code → relayed inline as today;
+     - **anything the relay cannot finish itself** → the **hand-off**. That means a passkey or "Face, fingerprint, PIN
+       or security key" page, "more information required" or security-info registration, a conditional-access or
+       consent page, any unknown page, the `unsupported_mfa` or `interaction_required` codes, or a guided step.
+   - **Hand-off.** The relay attempt is cancelled at once (the password leaves memory, and the relay Chrome context
+     is closed). The page shows *"Microsoft needs you to finish one more step yourself. Taking you to Microsoft…"*
+     with a 2 s countdown and a **Continue** button (also the no-JS path). It then makes a top-level POST to
+     `/login/microsoft` carrying `login_hint=<the email typed>`, the invite token and `next`.
+     - Microsoft opens **in the user's own browser** with the account pre-filled (`login_hint`; no
+       `prompt=select_account` on this path). The user completes the step there: passkey, Face ID, Authenticator,
+       or security-info setup.
+     - Microsoft returns to `/login/microsoft/callback`, which signs the user in and goes back to `next`.
+     - Do not try to transfer the relay's Microsoft session or cookies to the user's browser. That is not possible
+       across browsers, and it must not be attempted.
+   - Relay detection: add an explicit `passkey` page kind (title, headings or controls such as "Face, fingerprint,
+     PIN or security key", "Use your passkey", "security key") and a `needs_browser` outcome, which carries no page
+     text. The web maps it, and the other outcomes above, to the hand-off. **When Microsoft sign-in is not configured**,
+     keep today's behaviour as the fallback: the guided step, then the existing message.
+   - Admin → Settings → Sign-in options:
+     - "Password sign-in" is **on by default**. When off, only the Microsoft button shows.
+     - The guided step is **off by default** while Microsoft sign-in is configured.
+   - **Bonus Moodle connection:** when the password path succeeds for an **admin**, store that Moodle token as their
+     `moodle_connections` row (same-person binding as in item 4). Graders' tokens are not kept beyond what the
+     session needs today.
    - The manual token sign-in stays as the existing escape hatch.
-   - Invite links go to `/login?invite=…`, which carries the invite through the Microsoft round trip.
-   - Errors: cancelled, not invited, a wrong tenant, admin approval needed (`AADSTS90094/65001` mapped to "TalTech
-     needs to approve ROSGrader — admins: see the runbook"), and an expired state.
+   - Invite links go to `/login?invite=…`. The invite is carried through both the password path and the hand-off.
+   - Errors:
+     - cancelled;
+     - not invited;
+     - a wrong tenant;
+     - admin approval needed: `AADSTS90094/65001` maps to "TalTech needs to approve ROSGrader — admins: see the
+       runbook";
+     - an expired state;
+     - a hand-off identity that differs from the typed email (allowed; the gate decides on the Microsoft identity, and
+       an audit note records the difference).
 6. **Security:**
    - The callback route is public, rate-limited, and accepts only GET with code/state/error.
    - Cookies are `__Host-` in production. There is no token storage from Microsoft: we don't keep access or refresh
@@ -92,12 +127,19 @@ tasks, publish, review actions) → `node_modules/next/dist/docs/` (route handle
   - no access or refresh token stored;
   - `serviceAccess` choice order and the grader view without access;
   - publish refused without the reviewer's connection;
-  - migration of existing tokens.
+  - migration of existing tokens;
+  - relay: the passkey page fixture is detected and produces `needs_browser` with no page text;
+  - web: every hand-off trigger (passkey, `unsupported_mfa`, `interaction_required`, guided step) cancels the
+    attempt and produces the hand-off with `login_hint`, invite and `next` preserved;
+  - the fallback to the guided step when Microsoft sign-in is not configured;
+  - an admin's password success stores a Moodle connection, and a grader's does not.
 - **e2e** with the fake provider:
   - an admin signs in with Microsoft → connects Moodle (paste flow against the fake Moodle) → sync works;
   - a grader invited by email signs in with Microsoft and sees the queue **without** Moodle access;
   - an uninvited user is refused;
-  - the relay button is hidden unless enabled.
+  - password sign-in to the fake Microsoft page that ends on a passkey page → the hand-off countdown → the fake
+    OIDC provider receives `login_hint` → back to the app, signed in, on `next`;
+  - with password sign-in turned off, only the Microsoft button shows.
 
 ## Definition of Done (reply to `rosgrader-grading-hub`)
 From `apps/web` (`npm ci` in `services/relay` first): lint (0 warnings), typecheck, `npm test`, `npm run test:clock`,
