@@ -33,7 +33,7 @@ function Mapped({ value, label }: { value: string | null; label: string }) {
 export default async function TasksPage() {
   const admin = await requireAdmin();
   // S18: tasks whose slug names a checker spec get it linked (only empty ids; quiet when the checker is down)
-  await linkSpecsBySlug(getDb(), checkerClientFromEnv());
+  await linkSpecsBySlug(getDb(), checkerClientFromEnv(), { cacheMs: 60_000 });
   const hasOwnAccess = ownAccess(getDb(), admin.id) !== null;
   const all = listCourses();
   const course = await currentCourse();

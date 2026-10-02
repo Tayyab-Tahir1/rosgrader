@@ -2,18 +2,29 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { CheckerError } from "@/lib/checker-client/client";
 import type { Db } from "@/lib/db/db";
-import { tasks } from "@/lib/db/schema";
+import { courses, tasks } from "@/lib/db/schema";
 
 /**
  * The checker's spec list, reused for `cacheMs` when asked to (review pages: a task without any spec would otherwise
  * ask the checker on every open). Failures are not cached.
  */
 let lastList: { at: number; ids: Set<string> } | null = null;
+/** A checker that was down is not asked again for this long (when caching): pages don't wait on it every time. */
+const DOWN_MS = 30_000;
+let downSince: number | null = null;
+
 async function specList(checker: SpecLister, cacheMs: number | undefined, now: Date): Promise<Set<string>> {
-  if (cacheMs && lastList && now.getTime() - lastList.at < cacheMs) return lastList.ids;
-  const ids = new Set(await checker.tasks());
-  if (cacheMs) lastList = { at: now.getTime(), ids };
-  return ids;
+  const t = now.getTime();
+  if (cacheMs && lastList && t - lastList.at < cacheMs) return lastList.ids;
+  if (cacheMs && downSince !== null && t - downSince < DOWN_MS) throw new CheckerError("The checker was not reachable a moment ago");
+  try {
+    const ids = new Set(await checker.tasks());
+    if (cacheMs) [lastList, downSince] = [{ at: t, ids }, null];
+    return ids;
+  } catch (error) {
+    if (cacheMs && error instanceof CheckerError) downSince = t;
+    throw error;
+  }
 }
 
 /** The part of the checker client this needs (tests pass a stub). */
@@ -36,7 +47,9 @@ export async function linkSpecsBySlug(
   const open = db
     .select({ id: tasks.id, slug: tasks.slug })
     .from(tasks)
-    .where(and(isNull(tasks.specId), isNull(tasks.removedAt), opts.taskIds ? inArray(tasks.id, opts.taskIds) : undefined))
+    .innerJoin(courses, eq(courses.id, tasks.courseId))
+    // archived courses are read-only: their tasks keep what they had
+    .where(and(isNull(tasks.specId), isNull(tasks.removedAt), eq(courses.status, "active"), opts.taskIds ? inArray(tasks.id, opts.taskIds) : undefined))
     .all();
   if (open.length === 0) return [];
   let available: Set<string>;

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { makeCourse, makeTask } from "@/lib/allocation/testing/synthetic";
 import { CheckerClient, CheckerError } from "@/lib/checker-client/client";
 import type { Db } from "@/lib/db/db";
-import { auditLog, tasks } from "@/lib/db/schema";
+import { auditLog, courses, tasks } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { linkSpecsBySlug } from "./spec-link";
 
@@ -63,6 +63,29 @@ describe("linking check specs by slug", () => {
     expect(calls).toBe(1);
     await linkSpecsBySlug(db, checker(["task-2"]), { taskIds: [t4.id], cacheMs: 60_000 }, new Date(at.getTime() + 61_000));
     expect(calls).toBe(2);
+  });
+
+  it("remembers a checker that is down for 30 s when asked to cache (no 1.5 s wait on every open)", async () => {
+    const c = makeCourse(db, 1);
+    makeTask(db, c.id, "Task 2", 2, null);
+    const down = checker(new CheckerError("The checker is not reachable"));
+    const at = new Date("2026-10-03T11:00:00Z");
+    calls = 0;
+    await linkSpecsBySlug(db, down, { cacheMs: 60_000 }, at);
+    await linkSpecsBySlug(db, down, { cacheMs: 60_000 }, new Date(at.getTime() + 20_000));
+    expect(calls).toBe(1);
+    // after 30 s it asks again, and a checker that is back links the task
+    expect(await linkSpecsBySlug(db, checker(["task-2"]), { cacheMs: 60_000 }, new Date(at.getTime() + 31_000))).toHaveLength(1);
+    expect(calls).toBe(2);
+  });
+
+  it("leaves tasks of archived courses alone", async () => {
+    const archived = makeCourse(db, 2);
+    db.update(courses).set({ status: "archived" }).where(eq(courses.id, archived.id)).run();
+    const t = makeTask(db, archived.id, "Task 2", 2, null);
+    expect(await linkSpecsBySlug(db, checker(["task-2"]))).toEqual([]);
+    expect(calls).toBe(0);
+    expect(db.select().from(tasks).where(eq(tasks.id, t.id)).get()?.specId).toBeNull();
   });
 
   it("CheckerClient.tasks() reads GET /tasks", async () => {
