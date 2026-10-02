@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.10.0 — 2026-10-02
+
+### Features
+
+- **admin:** set a user's TalTech username (UPN) for Microsoft linking
+- **login:** Sign in with Microsoft and admin Moodle connections
+- **relay:** treat passkey pages as needs_browser
+
+### Fixes
+
+- **login:** release the hand-off guard only on a back/forward restore
+- **auth:** Set UPN only for graders and yourself, typed twice, announced
+- **login:** let Continue work again after a failed hand-off POST
+- **moodle:** name the admin's TalTech username on a connect mismatch
+- **auth:** bind Moodle by full UPN unless local-part usernames are enabled
+- **auth:** refuse a Microsoft account whose email belongs to another user
+- **auth:** count only top-level document navigations on Microsoft GETs
+- **login:** Sign in button, settings help, nav entry, single hand-off submit
+- **review:** wait for Moodle access in Analyse and expire refused access
+- **auth:** count only navigations on Microsoft GETs; clear __Host- cookie
+- **auth:** bind Moodle to Microsoft users by username, drop on removal
+- **auth:** link Microsoft accounts by UPN only and refuse guests
+- **relay:** allow login.microsoft.com by default
+
 ## v0.9.3 — 2026-10-02
 
 ### Features
