@@ -55,9 +55,23 @@ detected) → `src/app/(app)/profile/**` (reminder opt-out from S5) → `src/com
      "N students left in <Task>, due <date>". It is skipped when nothing is left. It replaces nothing: the
      admin's manual "Remind graders" stays.
    - **Admins:** `drop_needs_reassign` (to all admins: "<grader> dropped <code> in <Task>"), `review_waiting` (to
-     the effective reviewer, digest by default, reusing S9's digest), `invite_accepted` (to the inviter, app only by
+     the effective reviewer; see item 3a), `invite_accepted` (to the inviter, app only by
      default).
    - Governance mails stay as they are (S5) and also appear in the bell.
+3a. **`review_waiting`: once per task, never daily or per grade** (user decision 2026-10-02):
+   - Fires **when the task is complete for review**: every student of that task who needs grading (S4's eligibility:
+     submitted, not on extension, not excluded) has a current submitted or approved grade. No `to do`, no `in
+     progress`, no drop awaiting reassignment. Message: "Task 4.1 is fully graded: 52 grades waiting for your
+     review", linking to `/admin/review?task=…`.
+   - **Or on the task's grade-by date** (morning, Europe/Tallinn), if it hasn't fired yet: "Task 4.1 is due today:
+     40 grades waiting for review, 12 students not graded yet (by grader: …)".
+   - At most **one** per task per completion. If the task becomes incomplete again (a resubmission or new
+     submission) and later complete again, it may fire again, once (dedupe key = task + completion generation).
+     The grade-by-date message fires at most once per task.
+   - It is **not** part of any daily digest. S9's manual "Remind me" stays as is.
+   - Tests: no mail while students remain; exactly one when the last grade is submitted; one on the grade-by date
+     when incomplete; none on that date if the completion message already went; it re-fires once after a
+     resubmission makes the task incomplete and then complete again.
 4. **UI:**
    - A bell in the top bar with an unread count (cheap query) and a popover of the latest 8.
    - A `/notifications` page: tabs Unread and All, mark read or all read, filter by kind. Items link to the queue,
@@ -72,6 +86,7 @@ detected) → `src/app/(app)/profile/**` (reminder opt-out from S5) → `src/com
 
 ## Tests
 - Unit:
+  - `review_waiting` per item 3a (all five cases);
   - one email per grader per Distribute (not per student), with the right N;
   - a reassign notifies both the new and the old grader;
   - a resubmission is detected once per version;
