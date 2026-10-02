@@ -70,6 +70,11 @@ describe("main-frame navigation outside the allow-list", () => {
     expect(end.status).toMatchObject({ state: "error", code: "interaction_required" });
     expect(Date.now() - started).toBeLessThan(5000);
     expect(logs.some((l) => l.includes("untrusted_origin"))).toBe(true);
+    // The operator can see which host was refused: host (and port) only, never the path, query or credentials.
+    const blocked = logs.filter((l) => l.includes("driver.navigation_blocked")).map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(blocked).toHaveLength(1);
+    expect(blocked[0]).toMatchObject({ event: "driver.navigation_blocked", host: new URL(attackerUrl).host });
+    expect(JSON.stringify(blocked[0])).not.toMatch(/adfs|victim|pw-123456/);
     await new Promise((r) => setTimeout(r, 600));
     expect(attackerHits).toEqual([]);
     expect(internalHits).toEqual([]);
