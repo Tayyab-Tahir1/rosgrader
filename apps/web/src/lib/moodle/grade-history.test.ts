@@ -15,13 +15,14 @@ describe("importMoodleGradeHistory (Moodle grades kept as history)", () => {
   let admin: Actor;
   let courseId: number;
   let fake: FakeMoodle;
+  let course: ReturnType<typeof loadCourseFixture>;
   const at = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
 
   beforeEach(async () => {
     testEnv();
     db = memoryDb();
     admin = { id: insertUser(db, "admin").id, role: "admin" };
-    const course = loadCourseFixture("course-37892-2026-autumn");
+    course = loadCourseFixture("course-37892-2026-autumn");
     course.grades["501"] = [
       { userid: 1001, attemptnumber: 0, grade: "6.00000", grader: 3001, timemodified: at("2026-09-20T10:00:00Z") },
       { userid: 1001, attemptnumber: 1, grade: "8.50000", grader: 3002, timemodified: at("2026-09-25T10:00:00Z") },
@@ -42,7 +43,7 @@ describe("importMoodleGradeHistory (Moodle grades kept as history)", () => {
 
   it("stores the latest real grade per student and task, with Moodle's grader as a label only", async () => {
     const result = await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN, new Date("2026-10-03T00:00:00Z"));
-    expect(result).toEqual({ created: 2, updated: 0, unchanged: 0, skipped: 2 });
+    expect(result).toEqual({ created: 2, updated: 0, unchanged: 0, skipped: 2, removed: 0 });
     expect(row("task-1", 1001)).toMatchObject({ source: "moodle", grade: 8.5, graderLabel: "Moodle user #3002", gradedAt: new Date("2026-09-25T10:00:00Z") });
     expect(row("task-2", 1003)).toMatchObject({ grade: 10, graderLabel: "Moodle user #3001" });
     expect(row("task-1", 1002)).toBeUndefined(); // -1 = not graded
@@ -53,7 +54,7 @@ describe("importMoodleGradeHistory (Moodle grades kept as history)", () => {
   it("is idempotent: a second run changes nothing", async () => {
     await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
     const again = await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
-    expect(again).toEqual({ created: 0, updated: 0, unchanged: 2, skipped: 2 });
+    expect(again).toEqual({ created: 0, updated: 0, unchanged: 2, skipped: 2, removed: 0 });
     expect(db.select().from(externalGrades).all()).toHaveLength(2);
   });
 
@@ -73,5 +74,27 @@ describe("importMoodleGradeHistory (Moodle grades kept as history)", () => {
     archiveCourse(db, admin, courseId);
     await expect(importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN)).rejects.toThrow(/archived/);
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it("does not keep the app's own published grade as Moodle history (and drops an earlier copy of it)", async () => {
+    await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    const taskId = db.select().from(tasks).where(and(eq(tasks.courseId, courseId), eq(tasks.slug, "task-1"))).get()!.id;
+    const studentId = db.select().from(students).where(eq(students.moodleUserId, 1001)).get()!.id;
+    db.insert(publishLog)
+      .values({ runId: "r1", taskId, studentId, actorId: admin.id, status: "sent", score: 8.5, feedbackHash: "h", createdAt: new Date() })
+      .run();
+    const again = await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    expect(again).toMatchObject({ created: 0, removed: 1 });
+    expect(row("task-1", 1001)).toBeUndefined();
+    expect(row("task-2", 1003)).toBeDefined();
+  });
+
+  it("removes history that Moodle no longer returns for a task it did return", async () => {
+    await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    course.grades["502"] = [];
+    const again = await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    expect(again).toMatchObject({ removed: 1, unchanged: 1 });
+    expect(row("task-2", 1003)).toBeUndefined();
+    expect(row("task-1", 1001)).toBeDefined();
   });
 });

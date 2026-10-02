@@ -27,7 +27,7 @@ export async function importMoodleHistoryAction(_prev: HistoryImportState, formD
     const r = await importMoodleGradeHistory({ db, moodle: moodleClientFromEnv() }, actorOf(admin), course.id, access.token);
     markAccessOk(db, access.userId);
     revalidatePath("/admin/overview");
-    return { ok: `Moodle history: ${r.created} new, ${r.updated} changed, ${r.unchanged} unchanged, ${r.skipped} without a grade or not in this course.` };
+    return { ok: `Moodle history: ${r.created} new, ${r.updated} changed, ${r.unchanged} unchanged, ${r.removed} removed, ${r.skipped} skipped (no grade, not in this course, or the app's own published grade).` };
   } catch (error) {
     if (error instanceof MoodleAuthError) expireAccess(access);
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
