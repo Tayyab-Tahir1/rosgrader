@@ -38,7 +38,7 @@ async function signInAdmin(browser: Browser): Promise<Page> {
   const page = await (await newContext(browser)).newPage();
   await page.goto("/login");
   await page.getByLabel("Or type any email").fill("admin.bootstrap@example.test");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login/);
   return page;
 }

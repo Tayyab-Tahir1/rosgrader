@@ -25,7 +25,7 @@ const ALPHA = "grader.alpha@example.test";
 async function signIn(page: Page, email: string) {
   await page.goto("/login");
   await page.getByLabel("Or type any email").fill(email);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login/);
 }
 

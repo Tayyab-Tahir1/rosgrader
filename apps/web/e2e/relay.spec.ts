@@ -18,7 +18,7 @@ async function approve(request: APIRequestContext, email: string) {
 async function uniIdSignIn(page: Page, email: string, password = PASSWORD) {
   await page.getByLabel("Uni-ID email").fill(email);
   await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in with Uni-ID" }).click();
+  await page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" }).click();
 }
 
 async function graderInvite(admin: Page): Promise<string> {
@@ -71,7 +71,7 @@ test("a wrong password shows clear copy and the password is never echoed", async
   const joiner = await (await browser.newContext()).newPage();
   await openInvite(joiner, await graderInvite(admin.page));
   await joiner.getByLabel("Or type any email").fill("relay.push@example.test");
-  await joiner.getByRole("button", { name: "Sign in", exact: true }).click();
+  await joiner.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(joiner).toHaveURL(/\/queue$/);
   await joiner.context().close();
   await admin.context.close();
@@ -110,22 +110,26 @@ async function setGuidedStep(admin: Page, on: boolean) {
 test("a Microsoft page the relay does not know is shown to the user, who picks an option and gets signed in", async ({ page, browser }) => {
   const admin = await devAdmin(browser);
   await setGuidedStep(admin.page, true);
-  await openInvite(page, await graderInvite(admin.page));
-  await uniIdSignIn(page, "relay.guided@example.test");
-  const shot = page.getByTestId("guided-screenshot");
-  await expect(shot).toBeVisible({ timeout: 30_000 });
-  await expect(shot).toHaveAttribute("src", /^data:image\/png;base64,/);
-  await expect(page.getByRole("heading", { name: "Microsoft needs one more step" })).toBeVisible();
-  // The synthetic page has a password box with a value: it is neither offered nor typed into.
-  await expect(page.locator('input[type="password"]')).toHaveCount(0);
-  expect(await page.content()).not.toContain("SECRET-PASSWORD-2");
-  await page.getByRole("button", { name: "Use a different method" }).click();
-  await expect(page).toHaveURL(/\/queue$/, { timeout: 30_000 });
+  try {
+    await openInvite(page, await graderInvite(admin.page));
+    await uniIdSignIn(page, "relay.guided@example.test");
+    const shot = page.getByTestId("guided-screenshot");
+    await expect(shot).toBeVisible({ timeout: 30_000 });
+    await expect(shot).toHaveAttribute("src", /^data:image\/png;base64,/);
+    await expect(page.getByRole("heading", { name: "Microsoft needs one more step" })).toBeVisible();
+    // The synthetic page has a password box with a value: it is neither offered nor typed into.
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
+    expect(await page.content()).not.toContain("SECRET-PASSWORD-2");
+    await page.getByRole("button", { name: "Use a different method" }).click();
+    await expect(page).toHaveURL(/\/queue$/, { timeout: 30_000 });
 
-  await admin.page.goto("/admin/audit");
-  await expect(admin.page.getByText("login.guided_step").first()).toBeVisible();
-  await setGuidedStep(admin.page, false);
-  await admin.context.close();
+    await admin.page.goto("/admin/audit");
+    await expect(admin.page.getByText("login.guided_step").first()).toBeVisible();
+  } finally {
+    // Leave the suite's default (off) for the specs after this one, even when an assertion above failed.
+    await setGuidedStep(admin.page, false);
+    await admin.context.close();
+  }
 });
 
 test("with the guided step off (the default with Microsoft configured), the same page hands over to Microsoft", async ({ page, browser }) => {
@@ -144,7 +148,7 @@ test("push approval can be cancelled, returning to the sign-in form", async ({ p
   await uniIdSignIn(page, "relay.push@example.test");
   await expect(page.getByText("Check your phone")).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Cancel sign-in" }).click();
-  await expect(page.getByRole("button", { name: "Sign in with Uni-ID" })).toBeVisible();
+  await expect(page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" })).toBeVisible();
   // The relay attempt is gone: polling state is idle again.
   expect(await (await page.request.get("/login/relay")).json()).toEqual({ state: "idle" });
 });
@@ -177,9 +181,9 @@ test("without JavaScript the password never reaches the URL (native submit is a 
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();
   await page.goto("/login");
-  const form = page.getByRole("form", { name: "Sign in with Uni-ID" });
+  const form = page.getByRole("form", { name: "Sign in with your TalTech account" });
   await expect(form).toHaveAttribute("method", "post");
-  await expect(page.getByRole("button", { name: "Sign in with Uni-ID" })).toBeDisabled();
+  await expect(page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" })).toBeDisabled();
   await page.getByLabel("Uni-ID email").fill("relay.grader@example.test");
   await page.getByLabel("Password").fill(PASSWORD);
   // Implicit submission (Enter) is blocked by the disabled default button; force a native submit anyway.

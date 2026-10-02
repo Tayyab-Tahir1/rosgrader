@@ -22,7 +22,7 @@ test("the footer of every signed-in page shows the version", async ({ browser })
   const page = await (await newContext(browser)).newPage();
   await page.goto("/login");
   await page.getByLabel("Or type any email").fill("grader.alpha@example.test");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login/);
   await expect(page.getByTestId("app-version")).toHaveText(/^v\d+\.\d+\.\d+/);
 });

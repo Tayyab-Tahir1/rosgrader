@@ -54,7 +54,8 @@ test("an admin signs in with Microsoft, connects Moodle with the paste flow, and
   const db = e2eDb();
   expect(db.select().from(users).where(eq(users.email, "admin.bootstrap@example.test")).get()?.msOid).toMatch(/^[0-9a-f-]{36}$/);
 
-  await page.goto("/admin/moodle");
+  await page.getByRole("link", { name: "Moodle connection", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/moodle$/);
   await expect(page.getByTestId("moodle-status")).toHaveText(/Not connected/);
   const launch = await page.getByTestId("moodle-launch-link").getAttribute("href");
   expect(launch).toMatch(new RegExp(`^${MOODLE.replace(/\./g, "\\.")}/admin/tool/mobile/launch\\.php\\?service=moodle_mobile_app&passport=[a-f0-9]{32}&urlscheme=moodlemobile$`));
@@ -103,6 +104,14 @@ test("a grader invited by email signs in with Microsoft and sees the queue witho
   await expect(page.getByText(/sign in again/i)).toHaveCount(0);
 });
 
+test("the Microsoft GET endpoints answer cross-site subresource requests with 400, without starting a sign-in", async ({ request }) => {
+  for (const path of ["/login/microsoft", "/login/microsoft/callback?code=x&state=y"]) {
+    const response = await request.get(path, { headers: { "sec-fetch-mode": "no-cors", "sec-fetch-site": "cross-site" }, maxRedirects: 0 });
+    expect(response.status()).toBe(400);
+    expect(response.headers()["set-cookie"]).toBeUndefined();
+  }
+});
+
 test("an account nobody invited is refused with the generic copy, and only an audit entry is kept", async ({ page }) => {
   const before = e2eDb().select().from(users).all().length;
   await page.goto("/login");
@@ -128,7 +137,7 @@ test("password sign-in that ends on a passkey page hands over to Microsoft with 
   await page.goto(`/login?invite=${invite}&next=/profile`);
   await page.getByLabel("Uni-ID email").fill("relay.passkey@example.test");
   await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Sign in with Uni-ID" }).click();
+  await page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByText("Microsoft needs you to finish one more step yourself. Taking you to Microsoft…")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("handoff-countdown")).toBeVisible();
   expect(await page.content()).not.toContain(PASSWORD);
@@ -152,6 +161,8 @@ test("with password sign-in turned off, only the Microsoft button shows", async 
   const password = admin.getByTestId("signin-password");
   await expect(admin.getByTestId("signin-password-status")).toHaveText("on");
   await expect(admin.getByTestId("signin-guided-status")).toHaveText("off");
+  // Manual token sign-in is a separate switch, shown here with its state.
+  await expect(admin.getByTestId("signin-manual-status")).toHaveText("off");
   try {
     await password.getByRole("button", { name: "Turn off" }).click();
     await expect(admin.getByTestId("signin-password-status")).toHaveText("off");

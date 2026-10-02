@@ -8,7 +8,7 @@ import { e2eDb, seedCourse } from "./support/seed";
 
 /**
  * Opt-in captures for the S14 pull request: SCREENSHOTS=1 npx playwright test e2e/screenshots-s14.spec.ts
- * → docs/screens/s14-{login,moodle-connection,grader-waiting}-{1440,390}-{light,dark}.png (synthetic data only).
+ * → docs/screens/s14-{login,signin-settings,moodle-connection,grader-waiting}-{1440,390}-{light,dark}.png (synthetic data only).
  */
 test.skip(!process.env.SCREENSHOTS, "set SCREENSHOTS=1");
 test.describe.configure({ mode: "serial" });
@@ -23,7 +23,7 @@ async function open(browser: Browser, width: number, scheme: Scheme, email?: str
   if (email) {
     await page.goto("/login");
     await page.getByLabel("Or type any email").fill(email);
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page).not.toHaveURL(/\/login/);
   }
   return page;
@@ -40,7 +40,20 @@ test("login page: Uni-ID password first, Sign in with Microsoft below", async ({
       const page = await open(browser, width, scheme);
       await page.goto("/login");
       await expect(page.getByRole("button", { name: /Sign in with Microsoft instead/ })).toBeVisible();
+      await expect(page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" })).toBeVisible();
       await shot(page, "login", width, scheme);
+    }
+});
+
+test("Admin → Settings → Sign-in options, with the manual switch's state", async ({ browser }) => {
+  for (const scheme of SCHEMES)
+    for (const width of WIDTHS) {
+      const page = await open(browser, width, scheme, "admin.bootstrap@example.test");
+      await page.goto("/admin/settings");
+      const section = page.getByTestId("signin-options");
+      await expect(section.getByTestId("signin-manual-status")).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await section.screenshot({ path: path.join(OUT, `s14-signin-settings-${width}-${scheme}.png`), animations: "disabled" });
     }
 });
 
