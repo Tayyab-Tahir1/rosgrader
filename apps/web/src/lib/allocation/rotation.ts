@@ -117,7 +117,8 @@ export function priorGradings(db: Reader, taskId: number, studentIds?: number[])
 
 /**
  * Done workbook rows of graders who had no account at import time (`pending_allocations`). Rows still pending show
- * the Excel name; rows left behind when the name was claimed (clashes) count for the user who claimed it.
+ * the Excel name; rows left behind when the name was claimed (clashes) count for the user who claimed it. Each task
+ * and student counts once: an in-app grade or a done live allocation, already listed, wins over a workbook row.
  */
 function addWorkbookHistory(
   db: Reader,
@@ -135,14 +136,13 @@ function addWorkbookHistory(
     .where(and(inArray(pendingAllocations.taskId, taskIds), eq(gradingMarks.done, true)))
     .all();
   for (const { p, g, at, comments } of rows) {
+    if ((out.get(p.studentId) ?? []).some((e) => e.taskId === p.taskId)) continue;
     const base = { taskId: p.taskId, taskTitle: title.get(p.taskId) ?? "", gradedAt: at, points: null, commentFirstLine: firstLine(comments), imported: "excel" as const };
     if (g.claimedBy === null) {
       add(p.studentId, { ...base, by: "pending", pendingGraderId: g.id, graderName: g.excelName });
       continue;
     }
-    const userId = g.claimedBy;
-    if ((out.get(p.studentId) ?? []).some((e) => e.taskId === p.taskId && gradedBy(e, userId))) continue;
-    add(p.studentId, { ...base, by: "user", graderId: userId, graderName: names.get(userId) ?? g.excelName });
+    add(p.studentId, { ...base, by: "user", graderId: g.claimedBy, graderName: names.get(g.claimedBy) ?? g.excelName });
   }
 }
 

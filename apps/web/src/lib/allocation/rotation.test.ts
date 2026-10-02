@@ -3,7 +3,7 @@ import type { Db } from "@/lib/db/db";
 import { type Course, gradingMarks, pendingAllocations, pendingGraders, type Student, type Task, type User } from "@/lib/db/schema";
 import { memoryDb } from "@/test/helpers";
 import { gradedBy, pairCounts, priorGradings } from "./rotation";
-import { makeCourse, makeGrade, makeStudents, makeTask, makeUser, TEST_EPOCH } from "./testing/synthetic";
+import { makeAllocation, makeCourse, makeGrade, makeStudents, makeTask, makeUser, TEST_EPOCH } from "./testing/synthetic";
 
 describe("priorGradings with workbook history (pending graders)", () => {
   let db: Db;
@@ -81,5 +81,21 @@ describe("priorGradings with workbook history (pending graders)", () => {
     history(t1.id, roster[0].id, dimitris.id, true);
     makeGrade(db, t1.id, roster[0].id, laura.id, 9);
     expect(priorGradings(db, t2.id).get(roster[0].id)!.map((p) => p.by)).toEqual(["user"]);
+  });
+
+  it("counts each task and student once: an in-app grade wins over an unclaimed workbook row", () => {
+    const dimitris = pending("Dimitris");
+    history(t1.id, roster[0].id, dimitris.id, true);
+    makeGrade(db, t1.id, roster[0].id, laura.id, 7);
+    expect(priorGradings(db, t2.id).get(roster[0].id)!.map((p) => [p.by, p.graderName])).toEqual([["user", "Laura Testova"]]);
+  });
+
+  it("a clash row left after a claim does not count again next to the live holder", () => {
+    const claimer = makeUser(db, "grader", "Dimitris Claimer", "dc@example.test");
+    const dimitris = pending("Dimitris", claimer.id);
+    history(t1.id, roster[0].id, dimitris.id, true);
+    makeAllocation(db, t1.id, roster[0].id, laura.id); // the live holder of that cell
+    const list = priorGradings(db, t2.id).get(roster[0].id)!;
+    expect(list.map((p) => (p.by === "user" ? p.graderId : null))).toEqual([laura.id]);
   });
 });
