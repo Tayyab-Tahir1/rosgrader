@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileCode2, Image as ImageIcon, ScanSearch, Terminal } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileCode2, FolderTree, Image as ImageIcon, ScanSearch, Terminal } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useMemo, useState } from "react";
 import { CopyPopup } from "@/components/similarity/CopyPopup";
@@ -25,6 +25,10 @@ export interface ReviewShellProps {
   nav: { prev: string | null; next: string | null; position: string };
   entries: WsEntry[];
   filesNote: string | null;
+  /** Shown above the tree: archives that were not opened (password, unsafe…), what admins should install. */
+  filesNotices?: string[];
+  /** The open-time download (progress / error strip under the header). */
+  filesStatus?: ReactNode;
   analysis: WsAnalysis;
   /** Analysis progress / re-analyse strip. */
   runner: ReactNode;
@@ -92,6 +96,8 @@ export function ReviewShell(props: ReviewShellProps) {
 
   const [seen, setSeen] = useState(0);
   const [drawer, setDrawer] = useState(false);
+  // below lg the tree has no column: the Files button opens it in a dialog
+  const [filesOpen, setFilesOpen] = useState(false);
   if (props.focus && props.focus.seq !== seen) {
     // adjust state during render (React's recommended pattern for "reset on prop change")
     setSeen(props.focus.seq);
@@ -121,7 +127,20 @@ export function ReviewShell(props: ReviewShellProps) {
     setFile(e);
     setLine(undefined);
     setTab(e.kind === "image" ? "screens" : "code");
+    setFilesOpen(false);
   };
+
+  const filesPane = (
+    <>
+      <p className="px-3 pt-3 pb-1 text-xs font-medium text-ink-3">{props.filesNote ?? `Submission · ${entries.length} files`}</p>
+      {props.filesNotices?.map((n) => (
+        <p key={n} role="note" data-testid="files-notice" className="mx-3 my-1 rounded-[var(--p-radius-1)] border border-warn/40 bg-warn-bg px-2 py-1 text-xs text-warn">
+          {n}
+        </p>
+      ))}
+      <FileTreePane entries={entries} selected={file?.path ?? null} onSelect={select} copyCounts={copyCounts} />
+    </>
+  );
 
   return (
     <div className="relative flex h-[calc(100dvh-var(--bar-h)-2.5rem-1px)] min-h-[36rem] flex-col overflow-hidden">
@@ -162,6 +181,7 @@ export function ReviewShell(props: ReviewShellProps) {
           </Button>
         </div>
       </div>
+      {props.filesStatus}
       {resubmitted.length > 0 && (
         <p role="note" data-testid="copy-stale" className="border-b border-warn/30 bg-warn-bg px-4 py-1.5 text-xs text-warn">
           Peer resubmitted — re-analyse to compare: {resubmitted.map((s) => s.name).join(", ")}. Their earlier match is not shown until the analysis is run again.
@@ -194,13 +214,24 @@ export function ReviewShell(props: ReviewShellProps) {
           </Dialog>
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_22rem] lg:grid-cols-[12rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[14rem_minmax(0,1fr)_27rem]">
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_22rem] max-md:grid-cols-1 max-md:grid-rows-[minmax(22rem,62dvh)_auto] max-md:overflow-y-auto lg:grid-cols-[12rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[14rem_minmax(0,1fr)_27rem]">
           <aside className="relative min-h-0 overflow-auto border-r border-rule bg-bg max-lg:hidden" aria-label="Files">
-            <p className="px-3 pt-3 pb-1 text-xs font-medium text-ink-3">{props.filesNote ?? `Submission · ${entries.length} files`}</p>
-            <FileTreePane entries={entries} selected={file?.path ?? null} onSelect={select} copyCounts={copyCounts} />
+            {filesPane}
           </aside>
+          <Dialog open={filesOpen} onOpenChange={setFilesOpen}>
+            <DialogContent className="top-0 left-0 grid h-dvh max-w-sm translate-x-0 translate-y-0 grid-rows-[auto_minmax(0,1fr)] gap-0 rounded-none p-0 lg:hidden" data-testid="files-dialog">
+              <DialogHeader className="border-b border-rule px-4 py-3">
+                <DialogTitle className="text-[0.8125rem]">Files</DialogTitle>
+                <DialogDescription className="sr-only">The submission&apos;s files; pick one to open it</DialogDescription>
+              </DialogHeader>
+              <div className="min-h-0 overflow-auto bg-bg">{filesPane}</div>
+            </DialogContent>
+          </Dialog>
           <Tabs value={tab} onValueChange={setTab} className="relative min-h-0 bg-surface">
             <TabsList className="overflow-x-auto px-2 [&>button]:shrink-0">
+              <Button type="button" variant="ghost" size="xs" className="mr-1 self-center lg:hidden" onClick={() => setFilesOpen(true)} data-testid="files-button" aria-haspopup="dialog">
+                <FolderTree aria-hidden /> Files <span className="font-mono text-xs text-ink-3">{entries.length}</span>
+              </Button>
               <TabsTrigger value="code">
                 <FileCode2 aria-hidden /> Code
               </TabsTrigger>
@@ -240,7 +271,7 @@ export function ReviewShell(props: ReviewShellProps) {
               <SimilarityPanel base={props.base} hits={analysis.similarity} below={analysis.similarityBelow} entries={entries} />
             </TabsContent>
           </Tabs>
-          <aside className="relative min-h-0 overflow-auto border-l border-rule bg-surface" aria-label="Report and grading sheet">
+          <aside className="relative min-h-0 overflow-auto border-l border-rule bg-surface max-md:overflow-visible max-md:border-t max-md:border-l-0" aria-label="Report and grading sheet">
             {props.runner}
             {analysis.state === "done" && <ReportPanel checks={analysis.checks} onEvidence={openEvidence} />}
             {props.panel}

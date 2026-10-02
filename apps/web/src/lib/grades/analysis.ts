@@ -2,30 +2,41 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { assertStudentAccess } from "@/lib/allocation/access";
-import { assertRotationConfirmed } from "@/lib/allocation/drops";
+import { assertRotationConfirmed, assertRotationConfirmedToView } from "@/lib/allocation/drops";
 import { audit } from "@/lib/audit";
-import { type Actor, DomainError } from "@/lib/auth/types";
+import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { CheckerError } from "@/lib/checker-client/client";
 import { preparePeers } from "@/lib/checker-client/peers";
 import { type CheckerReport, parseReport } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
 import { analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
+import { type ArchiveTools, archiveViewState, findArchiveTools, OTHER_ARCHIVE, prepareArchiveView, viewSource } from "@/lib/files/archive-extract";
 import { submissionDir, uniqueSafeNames } from "@/lib/files/paths";
+import { serviceAccess } from "@/lib/moodle/access/service";
 import type { MoodleClient } from "@/lib/moodle/client";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { MoodleAuthError } from "@/lib/moodle/errors";
-import { fetchSubmissionFiles } from "@/lib/moodle/files";
+import { type FetchedSubmission, fetchSubmissionFiles } from "@/lib/moodle/files";
+import { applyStudentCode, detectCodeFromPackageName, normalizeCode } from "@/lib/moodle/student-code";
 import { versionHashOf } from "@/lib/moodle/sync";
+import { listSubmission, type SubmissionSource } from "./submission-view";
 
 export interface Analyser {
   analyse(req: { taskId: string; submissionPath: string; peerPaths: string[]; build?: boolean }): Promise<CheckerReport>;
 }
 
-export interface AnalysisDeps {
+export interface FilesDeps {
   db: Db;
   moodle: MoodleClient;
-  checker: Analyser;
   dataDir: string;
+  /** bsdtar for .rar / .7z; found on the host when omitted, null = not available. */
+  archiveTools?: ArchiveTools | null;
+  /** The course's Moodle access for downloads (default: `serviceAccess`). */
+  access?: (courseId: number) => { token: string } | null;
+}
+
+export interface AnalysisDeps extends FilesDeps {
+  checker: Analyser;
   now?: () => Date;
 }
 
@@ -33,7 +44,11 @@ export type AnalysisState =
   | { state: "done"; runId: number; report: CheckerReport; cached: boolean }
   | { state: "running"; runId: number; startedAt: Date }
   | { state: "failed"; runId: number | null; message: string; reason?: AnalysisFailure }
+  /** The files were downloaded, but the task has no check spec: nothing to analyse. */
+  | { state: "no_spec" }
   | { state: "no_submission" };
+
+export const NO_SPEC_MESSAGE = "No automatic checks for this task yet — review the files and fill the sheet manually.";
 
 /** Why an analysis could not fetch files: no Moodle access at all, or Moodle refused the access used (expired). */
 export type AnalysisFailure = "no_moodle_access" | "moodle_auth";
@@ -84,7 +99,10 @@ async function cachedPeers(db: Reader, dataDir: string, taskId: number, exceptSt
     if (moodleUserId === null || files.length !== 1 || sub.status === "new" || sub.stale) continue;
     const version = sub.versionHash ?? versionHashOf(files, sub.timemodified);
     const file = path.join(submissionDir(dataDir, taskId, moodleUserId, version), uniqueSafeNames([files[0].name])[0]);
-    if ((await stat(file).catch(() => null))?.size === files[0].size) out.push({ studentId: sub.studentId, version, file });
+    if ((await stat(file).catch(() => null))?.size !== files[0].size) continue;
+    // a peer's .rar / .7z is compared through its view zip, when it was opened before
+    const view = OTHER_ARCHIVE.test(files[0].name) ? await archiveViewState({ path: file }) : null;
+    out.push({ studentId: sub.studentId, version, file: view?.state === "ready" ? view.viewPath : file });
   }
   return out;
 }
@@ -120,6 +138,7 @@ export async function ensureAnalysis(
   const sub = deps.db.select().from(submissions).where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId))).get()!;
   const version = sub.versionHash ?? versionHashOf(sub.files ?? [], sub.timemodified);
   const run = deps.db.insert(analysisRuns).values({ submissionId: sub.id, versionHash: version, status: "running", startedAt: now }).returning().get();
+  const tools = toolsOf(deps);
   const fail = (message: string, reason?: AnalysisFailure): AnalysisState => {
     deps.db
       .update(analysisRuns)
@@ -128,16 +147,24 @@ export async function ensureAnalysis(
       .run();
     return { state: "failed", runId: run.id, message, ...(reason ? { reason } : {}) };
   };
-  if (!task.specId) return fail("This task has no check spec linked yet (admin: Tasks → Configure).");
 
+  // S18: download first (the files are shown either way), only then ask whether there is anything to check
   let fetched;
   try {
-    fetched = await fetchSubmissionFiles({ db: deps.db, moodle: deps.moodle, dataDir: deps.dataDir }, actor, sub.id, token ?? "");
+    fetched = await fetchOnce(deps, actor, sub.id, token ?? "");
   } catch (error) {
     if (error instanceof MoodleAuthError) return fail(MOODLE_AUTH_MESSAGE, "moodle_auth");
     return fail(`Could not fetch the submission from Moodle: ${error instanceof Error ? error.message : "unknown error"}`);
   }
-  const submissionPath = fetched.files.length === 1 ? fetched.files[0].path : fetched.dir;
+  await prepareArchives(deps.dataDir, tools, fetched.files);
+  if (!task.specId) {
+    // not a failed run: once a spec is linked, the next open analyses on its own
+    deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
+    return { state: "no_spec" };
+  }
+  const view = await viewSource(fetched.files, tools);
+  // a .rar / .7z goes to the checker as its repacked view zip
+  const submissionPath = view.source.files.length === 1 ? view.source.files[0].path : fetched.dir;
   const started = Date.now();
   try {
     const peers = await preparePeers(deps.dataDir, taskId, await cachedPeers(deps.db, deps.dataDir, taskId, studentId));
@@ -149,6 +176,7 @@ export async function ensureAnalysis(
       .where(eq(analysisRuns.id, run.id))
       .run();
     audit(deps.db, { actorId: actor.id, action: "analysis.run", target: `task:${taskId}/student:${studentId}`, meta: { runId: run.id, force: !!opts.force, status: report.status } }, finishedAt);
+    savePackageCode(deps.db, studentId, [normalizeCode(report.submission?.detected_student_code)]);
     return { state: "done", runId: run.id, report, cached: false };
   } catch (error) {
     if (error instanceof CheckerError) return fail(error.message);
@@ -183,4 +211,109 @@ export async function cachedSubmission(
     out.push({ name: names[i], path: p });
   }
   return { version, files: out };
+}
+
+const toolsOf = (deps: FilesDeps): ArchiveTools | null => (deps.archiveTools === undefined ? findArchiveTools() : deps.archiveTools);
+
+/**
+ * One download per submission at a time: opening a student starts the file download and the analysis together,
+ * and both would otherwise write the same `.part` file.
+ */
+const inflight = new Map<string, Promise<FetchedSubmission>>();
+
+function fetchOnce(deps: FilesDeps, actor: Actor, submissionId: number, token: string): Promise<FetchedSubmission> {
+  const key = `${deps.dataDir}\0${submissionId}`;
+  const running = inflight.get(key);
+  if (running) return running;
+  const p = fetchSubmissionFiles({ db: deps.db, moodle: deps.moodle, dataDir: deps.dataDir }, actor, submissionId, token).finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+/** Repack every cached .rar / .7z into its view zip (once); a failure leaves the original downloadable. */
+async function prepareArchives(dataDir: string, tools: ArchiveTools | null, files: { name: string; path: string }[]): Promise<void> {
+  const siblings = files.map((f) => f.name);
+  for (const f of files.filter((x) => OTHER_ARCHIVE.test(x.name))) {
+    try {
+      await prepareArchiveView(f, { dataDir, tools, siblings });
+    } catch (error) {
+      console.error("archive view failed", error instanceof Error ? error.name : "unknown");
+    }
+  }
+}
+
+/** The package's own code (lowest priority, S19's rules decide): the first candidate that holds one. */
+function savePackageCode(db: Db, studentId: number, candidates: (string | null | undefined)[]): void {
+  const code = candidates.find((c): c is string => Boolean(c));
+  if (code) db.transaction((tx) => applyStudentCode(tx, studentId, { package: code }));
+}
+
+/** Codes named by each file's single root folder (`ias0220_900001/…`), then by the file names. */
+async function packageCandidates(source: SubmissionSource): Promise<(string | null)[]> {
+  const roots: (string | null)[] = [];
+  for (const f of source.files) {
+    const tree = await listSubmission({ files: [f] }).catch(() => []);
+    const tops = new Set(tree.filter((e) => e.path.includes("/")).map((e) => e.path.split("/")[0]));
+    if (tops.size === 1) roots.push(detectCodeFromPackageName([...tops][0]));
+  }
+  return [...roots, ...source.files.map((f) => detectCodeFromPackageName(f.name))];
+}
+
+export type FilesState =
+  | { state: "ready"; notes: string[] }
+  | { state: "no_submission" }
+  | { state: "failed"; message: string; reason?: AnalysisFailure };
+
+/**
+ * S18 "files on open": download the student's current files when the review page opens — whether or not the task
+ * has a spec or the checker is up — and repack .rar / .7z for the viewer. Same rights as the review page: admins
+ * (also `?view=1` / `?review=1`, which never mark anything opened), the allocated grader once a rotation repeat is
+ * confirmed; a grader's read-only history sees only files already cached. Uses the course's service access.
+ */
+export async function ensureSubmissionFiles(deps: FilesDeps, actor: Actor, taskId: number, studentId: number): Promise<FilesState> {
+  const access = assertStudentAccess(deps.db, actor, taskId, studentId);
+  assertRotationConfirmedToView(deps.db, access, taskId, studentId);
+  const row = deps.db
+    .select({ sub: submissions, courseId: tasks.courseId })
+    .from(submissions)
+    .innerJoin(tasks, eq(tasks.id, submissions.taskId))
+    .where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId)))
+    .get();
+  if (!row || row.sub.status === "new" || !(row.sub.files?.length ?? 0)) return { state: "no_submission" };
+  const readOnly = access.via === "history";
+  let cached = await cachedSubmission(deps.db, deps.dataDir, taskId, studentId);
+  if (!cached) {
+    if (readOnly) throw new DomainError("read_only", "Earlier grades are read-only — only files that were already downloaded are shown");
+    const token = row.courseId ? (deps.access ?? ((id) => serviceAccess(deps.db, id)))(row.courseId)?.token : null;
+    if (!token) return { state: "failed", message: NO_MOODLE_ACCESS_MESSAGE, reason: "no_moodle_access" };
+    try {
+      await fetchOnce(deps, actor, row.sub.id, token);
+    } catch (error) {
+      if (error instanceof MoodleAuthError) return { state: "failed", message: MOODLE_AUTH_MESSAGE, reason: "moodle_auth" };
+      if (error instanceof AccessDeniedError) throw error;
+      return { state: "failed", message: `Could not fetch the submission from Moodle: ${error instanceof Error ? error.message : "unknown error"}` };
+    }
+    cached = await cachedSubmission(deps.db, deps.dataDir, taskId, studentId);
+    if (!cached) return { state: "failed", message: "Could not fetch the submission from Moodle: the files did not arrive complete" };
+  }
+  const tools = toolsOf(deps);
+  if (!readOnly) await prepareArchives(deps.dataDir, tools, cached.files);
+  const view = await viewSource(cached.files, tools);
+  if (!readOnly) savePackageCode(deps.db, studentId, await packageCandidates(view.source));
+  return { state: "ready", notes: view.notes };
+}
+
+/**
+ * The cached submission as the viewer reads it: a .rar / .7z is replaced by its view zip once one exists. The
+ * "Download original" route keeps using `cachedSubmission` (the student's own file).
+ */
+export async function viewableSubmission(
+  db: Reader,
+  dataDir: string,
+  taskId: number,
+  studentId: number,
+  tools: ArchiveTools | null = findArchiveTools(),
+): Promise<(Awaited<ReturnType<typeof viewSource>> & { version: string }) | null> {
+  const cached = await cachedSubmission(db, dataDir, taskId, studentId);
+  return cached ? { ...(await viewSource(cached.files, tools)), version: cached.version } : null;
 }
