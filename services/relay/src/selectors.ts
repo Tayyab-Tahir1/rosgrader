@@ -23,6 +23,7 @@ export const PAGE_KINDS = [
   "account_picker",
   "password",
   "email",
+  "passkey",
   "ms_error",
 ] as const;
 export type MsPageKind = (typeof PAGE_KINDS)[number];
@@ -87,6 +88,13 @@ export const PAGE_RULES: readonly PageRule[] = [
   // (the combined first page): detect.ts reclassifies that case as "email".
   { kind: "password", visible: ["#i0118", 'input[name="passwd"]'] }, // ✔
   { kind: "email", visible: ["#i0116", 'input[name="loginfmt"]'] }, // ✔
+  // Passkey / FIDO2 / Windows Hello: only the user's own device can answer it. Below the email and password pages (their
+  // boxes are visible; a "sign-in options" link mentioning passkeys must not hide them) and below the proof list, whose
+  // "Use a security key" option is handled there (S14).
+  {
+    kind: "passkey",
+    text: ["face, fingerprint, pin,? or security key", "\\b(use|sign in with) (a |your )?passkey\\b", "\\b(insert|touch|use) your security key\\b"],
+  }, // ? (texts from Microsoft's public sign-in pages; not yet seen on the TalTech tenant)
   // Any other Entra error page carries an AADSTS code.
   { kind: "ms_error", text: ["\\bAADSTS\\d{4,}"] }, // ✔
 ];

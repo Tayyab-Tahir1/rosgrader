@@ -22,7 +22,8 @@ export type MfaMode =
   | "aadsts"
   | "unexpected"
   | "guided"
-  | "guided_frame";
+  | "guided_frame"
+  | "passkey";
 
 export interface MoodleProfile {
   id: number;
@@ -119,6 +120,37 @@ export const DEFAULT_FUNCTIONS = [
   "mod_assign_get_user_flags",
   "tool_mobile_get_config",
 ];
+
+/**
+ * One synthetic course every token can read (web e2e: "sync works" after an admin connects Moodle). Any other course
+ * id answers like a course this account can't see.
+ */
+export const FAKE_COURSE = {
+  id: 777001,
+  fullname: "Synthetic Robotics (Autumn 2026)",
+  student: { id: 880001, fullname: "Synthetic Student One", email: "synthetic.student.one@example.test", idnumber: "990001" },
+  assignment: { id: 660001, cmid: 670001, name: "Task 1 — synthetic" },
+} as const;
+
+function courseFunction(fn: string | null, params: URLSearchParams): unknown {
+  const c = FAKE_COURSE;
+  switch (fn) {
+    case "core_enrol_get_users_courses":
+      return [{ id: c.id, fullname: c.fullname, shortname: "SYN-2026" }];
+    case "core_enrol_get_enrolled_users":
+      return Number(params.get("courseid")) === c.id ? [{ ...c.student, username: "synthetic.student.one", roles: [{ shortname: "student" }] }] : [];
+    case "mod_assign_get_assignments":
+      return Number(params.get("courseids[0]")) === c.id
+        ? { courses: [{ id: c.id, fullname: c.fullname, assignments: [{ ...c.assignment, course: c.id, duedate: 1_790_000_000, cutoffdate: 0 }] }] }
+        : { courses: [] };
+    case "mod_assign_get_submissions":
+      return { assignments: [{ assignmentid: c.assignment.id, submissions: [{ id: 1, userid: c.student.id, timemodified: 1_789_900_000, status: "submitted", plugins: [] }] }] };
+    case "mod_assign_get_user_flags":
+      return { assignments: [{ assignmentid: c.assignment.id, userflags: [] }] };
+    default:
+      return undefined;
+  }
+}
 
 export class FakeSso {
   moodleUrl = "";
@@ -231,6 +263,8 @@ export class FakeSso {
     if (fn === "core_user_get_users_by_field" && params.get("field") === "id" && Number(params.get("values[0]")) === profile.id) {
       return json(res, [{ id: profile.id, username: profile.username, fullname: profile.fullname, email: profile.email }]);
     }
+    const course = courseFunction(fn, params);
+    if (course !== undefined) return json(res, course);
     return json(res, { exception: "webservice_access_exception", errorcode: "accessexception", message: "Access control exception" });
   }
 
@@ -284,7 +318,7 @@ export class FakeSso {
         }
         flow.email = email;
         this.passwordsAccepted += 1;
-        return this.afterPassword(res, state, candidate);
+        return this.afterPassword(res, state, candidate, flow);
       }
       case "GET /guided":
         return html(res, page("ms-guided", { state }));
@@ -326,7 +360,7 @@ export class FakeSso {
     return page("ms-login-combined", { state, email, usernameErrorDisplay, passwordErrorDisplay }, { passwordAttrs });
   }
 
-  private afterPassword(res: ServerResponse, state: string, user: FakeUser): void {
+  private afterPassword(res: ServerResponse, state: string, user: FakeUser, flow: Flow): void {
     switch (user.mfa) {
       case "none":
         return redirect(res, `/kmsi?state=${state}`);
@@ -350,6 +384,8 @@ export class FakeSso {
         return redirect(res, `/guided?state=${state}`);
       case "guided_frame":
         return html(res, page("ms-guided-frame"));
+      case "passkey":
+        return html(res, page("ms-passkey", { email: flow.email ?? "" }));
     }
   }
 

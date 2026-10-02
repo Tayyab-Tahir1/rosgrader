@@ -29,6 +29,8 @@ const users: Record<string, FakeUser> = {
   // Microsoft shows a page the relay does not know: the user is shown it and picks "Use a different method".
   "relay.guided@example.test": account("guided", 910005, "relay.guided", "Relay Guided", "relay.guided@example.test"),
   "relay.alias@example.test": account("none", 910004, "relay.alias", "Relay Alias", "relay.other@example.test"),
+  // After the password Microsoft asks for a passkey: the relay can't, so the web app hands over to Microsoft (S14).
+  "relay.passkey@example.test": account("passkey", 910006, "relay.passkey", "Relay Passkey", "relay.passkey@example.test"),
 };
 
 async function main(): Promise<void> {
