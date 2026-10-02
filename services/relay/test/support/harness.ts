@@ -47,6 +47,14 @@ export const USERS: Record<string, FakeUser> = {
   // S16 follow-ups: the method list keeps coming back after a pick; a pick that leads to a passkey page again.
   "pk.relist@example.test": user("passkey", 22, { otherWay: "proofs", proofs: ["PhoneAppNotification", "OneWaySMS"], proofTarget: "bounce" }),
   "pk.back@example.test": user("passkey", 23, { otherWay: "proofs", proofs: ["PhoneAppNotification"], proofTarget: "passkey" }),
+  // Live check 2026-10-02: the new-UI "Approve sign in" page, and a passkey page whose only way on is Back.
+  "newui.number@example.test": user("number", 24, { approveUi: "number" }),
+  "newui.push@example.test": user("push", 25, { approveUi: "push" }),
+  "pk.newui@example.test": user("passkey", 26, { otherWay: "newui", proofs: ["PhoneAppNotification"], approveUi: "number" }),
+  "pk.newuibutton@example.test": user("passkey", 27, { otherWay: "newuibutton", proofs: ["PhoneAppNotification"], approveUi: "number" }),
+  "pk.backid@example.test": user("passkey", 28, { otherWay: "back", proofs: ["PhoneAppNotification"], approveUi: "number" }),
+  "pk.backtext@example.test": user("passkey", 29, { otherWay: "backtext", proofs: ["PhoneAppNotification"], approveUi: "number" }),
+  "pk.backloop@example.test": user("passkey", 30, { otherWay: "backloop" }),
 };
 
 export interface Harness {

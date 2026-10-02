@@ -62,6 +62,7 @@ export interface ElementShape {
   id: string;
   role: string;
   dataValue?: string;
+  classes?: string[];
 }
 
 export interface ProofList {
@@ -125,4 +126,30 @@ export async function otherWayShape(page: Page): Promise<ElementShape[]> {
     return { tag: el.tagName.toLowerCase(), id: plain(el.id), role: plain(el.getAttribute("role")) };
   })`;
   return page.evaluate<ElementShape[]>(`(${source})(${JSON.stringify(OTHER_WAY_CANDIDATES)})`);
+}
+
+/** The new UI's Back button on a passkey page without an other way (live 2026-10-02: seen as button#idBtn_Back). */
+export const BACK_TEXT = /^\s*back\s*$/i;
+
+/**
+ * For RELAY_TRACE_PROOFS on the new-UI "Approve sign in" page: tag, id, classes and role of the elements whose own text
+ * is only 1–3 digits (never the digits) and of the "Sign in another way" control (never its text).
+ */
+export async function approveShape(page: Page): Promise<{ digits: ElementShape[]; otherWay: ElementShape[] }> {
+  const source = `(arg) => {
+    const plain = (value) => (/^[A-Za-z0-9_-]{1,40}$/.test(value || "") ? value : "");
+    const shape = (el) => ({
+      tag: el.tagName.toLowerCase(),
+      id: plain(el.id),
+      role: plain(el.getAttribute("role")),
+      classes: Array.from(el.classList).map(plain).filter(Boolean).slice(0, 5),
+    });
+    const digits = new RegExp(arg.digits);
+    const other = new RegExp(arg.other, "i");
+    const leaves = Array.from(document.querySelectorAll("body *")).filter((el) => el.children.length === 0 && digits.test((el.textContent || "").trim()));
+    const controls = Array.from(document.querySelectorAll(arg.candidates)).filter((el) => other.test(el.textContent || ""));
+    return { digits: leaves.slice(0, 5).map(shape), otherWay: controls.slice(0, 5).map(shape) };
+  }`;
+  const arg = { digits: MS.numberShape.digits, other: OTHER_WAY_TEXT.source, candidates: OTHER_WAY_CANDIDATES };
+  return page.evaluate(`(${source})(${JSON.stringify(arg)})`);
 }

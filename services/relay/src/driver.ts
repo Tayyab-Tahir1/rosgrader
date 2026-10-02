@@ -3,7 +3,7 @@ import type { Command, CommandQueue } from "./commands";
 import { detectPage, type Detection, type PageKind } from "./detect";
 import { RelayError } from "./errors";
 import { type FoundControl, findControls, markPasswordBox, PASSWORD_BOX_ATTR, subframeHasInput, type GuidedAction, type GuidedStep, isTextKind, MAX_VALUE_CHARS, resolveControl, screenshotBase64, toGuidedControls } from "./guided";
-import { autoPick, type MethodOption, type MethodType, OTHER_WAY_CANDIDATES, OTHER_WAY_TEXT, otherWayShape, readProofList, relayableOptions } from "./methods";
+import { approveShape, autoPick, BACK_TEXT, type MethodOption, type MethodType, OTHER_WAY_CANDIDATES, OTHER_WAY_TEXT, otherWayShape, readProofList, relayableOptions } from "./methods";
 import { pageSignature } from "./pagetext";
 import { MOODLE, MS } from "./selectors";
 import { decodeLaunchLink, launchUrl, type LaunchToken, newPassport, normalizeWwwroot, TokenError, tokenLinkFromHtml } from "./token";
@@ -135,6 +135,9 @@ export class LoginDriver {
   private totpTries = 0;
   /** The passkey page's "other ways to sign in": clicked at most once per attempt, then left behind. */
   private otherWay: "unused" | "clicked" | "left" = "unused";
+  /** Which control left the passkey page: Microsoft's other way, or (new UI, no other way) its Back button. */
+  private otherWayVia: "link" | "back" = "link";
+  private approveTraced = false;
   /** Options shown to the user in `choose_method`, while the proof list is on screen. */
   private offered: MethodOption[] | null = null;
   /** An option was clicked and the proof list has not gone away yet. */
@@ -190,7 +193,10 @@ export class LoginDriver {
         this.offered = null;
         this.pickPending = false;
       }
-      if (this.current.kind === "passkey" && this.otherWay === "clicked" && detection.kind !== "unknown") this.otherWay = "left";
+      if (this.current.kind === "passkey" && this.otherWay === "clicked" && detection.kind !== "unknown") {
+        this.otherWay = "left";
+        this.deps.trace("after_other_way", { via: this.otherWayVia, kind: detection.kind });
+      }
       this.current = { kind: detection.kind, since: Date.now() };
     }
     const signature = `${detection.kind}|${detection.text ? pageSignature(detection.text) : ""}`;
@@ -342,10 +348,12 @@ export class LoginDriver {
         this.emit({ state: "call_wait" });
         return null;
       case "number_match":
+        await this.traceApprovePage(detection);
         this.failIfIdle(kind);
         this.emit({ state: "mfa_number", number: detection.number ?? "" });
         return null;
       case "push":
+        await this.traceApprovePage(detection);
         this.failIfIdle(kind);
         this.emit({ state: "push_wait" });
         return null;
@@ -452,10 +460,33 @@ export class LoginDriver {
     }
     this.otherWay = "clicked";
     if (this.deps.traceProofs) this.deps.trace("other_way_shape", { candidates: await otherWayShape(this.deps.page).catch(() => []) });
-    if (!(await this.clickOtherWay())) throw new RelayError("needs_browser", "passkey");
+    if (await this.clickOtherWay()) {
+      this.otherWayVia = "link";
+    } else if (await this.clickBack()) {
+      // New UI: no other way on the passkey page, but its Back button leads to the other methods (live 2026-10-02).
+      this.otherWayVia = "back";
+    } else {
+      throw new RelayError("needs_browser", "passkey");
+    }
     this.current = { kind: "passkey", since: Date.now() };
-    this.deps.trace("other_way");
+    this.deps.trace("other_way", { via: this.otherWayVia });
     return null;
+  }
+
+  private async clickBack(): Promise<boolean> {
+    if (await this.click(MS.back)) return true;
+    const button = this.deps.page.locator('button, [role="button"], input[type="button"]').filter({ hasText: BACK_TEXT, visible: true }).first();
+    if (!(await button.isVisible().catch(() => false))) return false;
+    await this.pause();
+    await button.click();
+    return true;
+  }
+
+  /** RELAY_TRACE_PROOFS, new-UI "Approve sign in" page: its structure, once per attempt. */
+  private async traceApprovePage(detection: Detection): Promise<void> {
+    if (!this.deps.traceProofs || !detection.approveUi || this.approveTraced) return;
+    this.approveTraced = true;
+    this.deps.trace("approve_shape", { ...(await approveShape(this.deps.page).catch(() => ({ digits: [], otherWay: [] }))) });
   }
 
   private async clickOtherWay(): Promise<boolean> {
@@ -540,7 +571,7 @@ export class LoginDriver {
     if (detection.kind === "number_match" || detection.kind === "push") {
       this.preferCode = true;
       this.acted.delete("proof_choice");
-      if (!(await this.click(MS.otherWay))) this.deps.trace("use_code_unavailable");
+      if (!(await this.clickOtherWay())) this.deps.trace("use_code_unavailable");
     }
   }
 

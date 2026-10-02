@@ -41,12 +41,14 @@ export interface FakeUser {
   moodle: MoodleProfile;
   /** passkey: what the passkey page offers instead (S16). "proofs" = #signInAnotherWay to the method list; "text" = a
    * button without id, found by its text; "loop" = a link back to another passkey page; "none" (default) = nothing. */
-  otherWay?: "proofs" | "text" | "loop" | "none";
+  otherWay?: "proofs" | "text" | "loop" | "none" | "newui" | "newuibutton" | "back" | "backtext" | "backloop";
   /** The method list's options as Microsoft data-values (default: Authenticator notification + verification code). */
   proofs?: readonly string[];
   /** Where every option of the method list leads instead of its method: "bounce" = an unknown page that returns to
    * the list (Microsoft re-showing it), "passkey" = a passkey page again. */
   proofTarget?: "bounce" | "passkey";
+  /** The new-UI "Approve sign in" page instead of the classic number / push pages (live 2026-10-02), with or without a number. */
+  approveUi?: "number" | "push";
 }
 
 const PHONE = "+372 5555 1234";
@@ -432,6 +434,12 @@ export class FakeSso {
       text: `<button type="button" onclick="location.href='/proofs?state=${s}'">Other ways to sign in</button>`,
       loop: `<a href="/passkey?state=${s}" id="signInAnotherWay">Sign in another way</a>`,
       none: "",
+      // New UI (live 2026-10-02): the other way has no known id; or there is none and only Back leads on.
+      newui: `<a role="button" href="/proofs?state=${s}">Sign in another way</a>`,
+      newuibutton: `<button type="button" onclick="location.href='/proofs?state=${s}'">Sign in another way</button>`,
+      back: `<button type="button" id="idBtn_Back" onclick="location.href='/proofs?state=${s}'">Back</button>`,
+      backtext: `<button type="button" onclick="location.href='/proofs?state=${s}'">Back</button>`,
+      backloop: `<button type="button" id="idBtn_Back" onclick="location.href='/passkey?state=${s}'">Back</button>`,
     }[user?.otherWay ?? "none"];
     return page("ms-passkey", { email: flow.email ?? "" }, { otherWay });
   }
@@ -450,6 +458,10 @@ export class FakeSso {
       }, this.options.autoApproveMs);
     }
     const asNumber = method === "number" || user.mfa === "number" || (user.mfa === "choice" && method !== "push");
+    if (user.approveUi) {
+      const numberBlock = user.approveUi === "number" ? `<div class="ext-display-sign">${escape(user.number ?? "47")}</div><p>Open your Authenticator app, and enter the number shown to sign in.</p>` : "<p>Check your Microsoft Authenticator app to approve this sign-in.</p>";
+      return html(res, page("ms-approve", { state }, { numberBlock }));
+    }
     if (asNumber) return html(res, page("ms-number", { state, number: user.number ?? "47" }));
     return html(res, page("ms-push", { state }));
   }

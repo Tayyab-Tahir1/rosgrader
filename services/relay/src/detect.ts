@@ -11,6 +11,8 @@ export interface Detection {
   origin: string;
   /** Number-match digits, when shown. */
   number?: string;
+  /** Matched the new-UI "Approve sign in" page (a rule with `numberByShape`). */
+  approveUi?: boolean;
   /** The code-entry page shows "that code didn't work". */
   totpError?: boolean;
   /** The code-entry page says the code was texted. */
@@ -26,6 +28,8 @@ export interface Detection {
 interface InPageArg {
   rules: readonly PageRule[];
   numberDisplay: readonly string[];
+  numberShape: { digits: string; exclude: string };
+  headingSelectors: readonly string[];
   totpError: readonly string[];
   smsHint: readonly string[];
   emailInput: readonly string[];
@@ -40,6 +44,7 @@ interface InPageArg {
 interface InPageResult {
   kind: MsPageKind | "moodle_error" | "unknown";
   number?: string;
+  approveUi?: boolean;
   totpError?: boolean;
   viaSms?: boolean;
   page?: RawPageText;
@@ -66,6 +71,22 @@ const DETECT_SOURCE = `(arg, collect) => {
     return null;
   };
   const text = document.body ? document.body.innerText : "";
+  const headingTexts = () => {
+    const out = [];
+    for (const el of Array.from(document.querySelectorAll(arg.headingSelectors.join(",")))) {
+      if (visible(el)) out.push((el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim());
+    }
+    return out;
+  };
+  const shapedNumber = () => {
+    const digits = new RegExp(arg.numberShape.digits);
+    for (const el of Array.from(document.body ? document.body.querySelectorAll("*") : [])) {
+      if (el.children.length > 0 || !visible(el) || el.closest(arg.numberShape.exclude)) continue;
+      const own = (el.textContent || "").trim();
+      if (digits.test(own)) return own;
+    }
+    return "";
+  };
   const finish = (result) => {
     if (arg.describe) result.page = collect({ headings: arg.headings, actions: arg.actions });
     return result;
@@ -73,8 +94,18 @@ const DETECT_SOURCE = `(arg, collect) => {
   for (const rule of arg.rules) {
     const bySelector = rule.visible ? anyVisible(rule.visible) !== null : false;
     const byText = rule.text ? rule.text.some((source) => new RegExp(source, "i").test(text)) : false;
-    if (!bySelector && !byText) continue;
+    const byHeading = rule.heading ? headingTexts().some((h) => rule.heading.some((source) => new RegExp(source, "i").test(h))) : false;
+    if (!bySelector && !byText && !byHeading) continue;
     const result = { kind: rule.kind };
+    if (rule.numberByShape) {
+      result.approveUi = true;
+      const shown = anyVisible(arg.numberDisplay);
+      const digits = shown ? (shown.textContent || "").replace(/\\D/g, "").slice(0, 4) : shapedNumber();
+      if (digits) {
+        result.kind = "number_match";
+        result.number = digits;
+      }
+    }
     if (rule.kind === "number_match") {
       const el = anyVisible(arg.numberDisplay);
       const digits = el ? (el.textContent || "").replace(/\\D/g, "") : "";
@@ -117,7 +148,7 @@ export async function detectPage(page: Page, moodleOrigin: string): Promise<Dete
   const origin = url.origin;
   try {
     if (origin === moodleOrigin) {
-      const found = await page.evaluate<InPageResult>(inPage({ rules: [], numberDisplay: [], totpError: [], smsHint: [], emailInput: [], identity: [], fatal: MOODLE.fatalError, describe: false, headings: [], actions: [] }));
+      const found = await page.evaluate<InPageResult>(inPage({ rules: [], numberDisplay: [], numberShape: MS.numberShape, headingSelectors: [], totpError: [], smsHint: [], emailInput: [], identity: [], fatal: MOODLE.fatalError, describe: false, headings: [], actions: [] }));
       if (found.kind === "moodle_error") return { kind: "moodle_error", origin };
       if (url.pathname.startsWith(MOODLE.loginPathPrefix)) return { kind: "moodle_login", origin };
       if (url.pathname.startsWith(MOODLE.oidcPathPrefix)) return { kind: "moodle_oidc", origin };
@@ -127,6 +158,8 @@ export async function detectPage(page: Page, moodleOrigin: string): Promise<Dete
       inPage({
         rules: PAGE_RULES,
         numberDisplay: MS.numberDisplay,
+        numberShape: MS.numberShape,
+        headingSelectors: HEADING_SELECTORS,
         totpError: MS.totpError,
         smsHint: MS.smsHint,
         emailInput: MS.emailInput,
