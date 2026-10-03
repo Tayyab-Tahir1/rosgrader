@@ -32,6 +32,9 @@ test("the profile walks a grader through adding a key: pick, test, choose a mode
   const page = await signIn(browser, "grader.alpha@example.test");
   await page.goto("/profile");
   const panel = page.getByTestId("ai-assistant");
+  // the one-step setup comes first; the guided provider form is under More options
+  await expect(panel.getByTestId("quick-key-setup")).toBeVisible();
+  await panel.getByTestId("ai-more-options").locator("summary").click();
   await expect(page.getByTestId("ai-chatgpt-plan-note")).toContainText("Sign in with ChatGPT");
   await expect(panel.getByRole("option", { name: /ChatGPT plan/ })).toBeDisabled();
   // presets come with a link to get a free key

@@ -137,6 +137,10 @@ export function e2eServers({ microsoft }: { microsoft: boolean }): NonNullable<P
         // in-memory responses sheet (app/(app)/_lib/sheets.ts), never in production
         // the "custom" AI provider may point at the loopback fake (an admin opt-in, like the HPC server)
         ROSGRADER_AI_ALLOWED_HOSTS: "127.0.0.1",
+        // the built-in presets (Gemini, Groq, …) are sent to the loopback fake too — honoured only with ROSGRADER_E2E=1, a
+        // loopback http URL and never in production (lib/ai/providers.ts presetBaseUrlOverride)
+        ROSGRADER_E2E: "1",
+        ROSGRADER_AI_PRESET_BASE_URL_OVERRIDE: `http://127.0.0.1:${FAKE_AI_PORT}/v1`,
         // dev mail capture keeps invite links readable only because the e2e specs redeem them (default: redacted)
         MAIL_DEV_KEEP_TOKENS: "1",
         E2E_FAKE_SHEETS: "1",

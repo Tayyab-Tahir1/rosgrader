@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth/server";
 import { PRESETS } from "@/lib/ai/providers";
 import { getAiDefaults, listAiKeys, usageSummary } from "@/lib/ai/vault";
 import { getDb } from "@/lib/db/db";
+import { AppearanceSettings } from "@/components/theme/AppearanceSettings";
 import { emailPrefsOf } from "@/lib/notify/prefs";
 import { AiAssistant, type PresetView } from "./AiAssistant";
 import { GraderCodeForm } from "./GraderCodeForm";
@@ -30,15 +31,16 @@ export default async function ProfilePage() {
       <div className="grid gap-8 px-5 py-6">
         <dl className="grid max-w-xl divide-y divide-rule border-y border-rule">
           {rows.map(([term, value]) => (
-            <div key={term} className="grid grid-cols-[11rem_1fr] items-center gap-4 py-2 text-[0.8125rem]">
+            <div key={term} className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)] items-center gap-4 py-2 text-[0.8125rem]">
               <dt className="text-ink-2">{term}</dt>
-              <dd>{value}</dd>
+              <dd className="min-w-0 [overflow-wrap:anywhere]">{value}</dd>
             </div>
           ))}
         </dl>
         <InstallHint />
         <GraderCodeForm current={user.graderCode} locked={user.role !== "admin" && !!user.graderCode} />
         <NotificationsForm prefs={emailPrefsOf(db, user.id)} isAdmin={user.role === "admin"} />
+        <AppearanceSettings />
         <AiAssistant presets={presets} saved={listAiKeys(db, user.id)} usage={usageSummary(db, user.id)} courseDefault={getAiDefaults(db)} />
       </div>
     </>

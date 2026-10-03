@@ -10,6 +10,7 @@ import { navFor } from "@/components/shell/nav";
 import { SignOutItem } from "@/components/shell/SignOutItem";
 import { openProposalsForBanner, recentAdminAdditions } from "@/lib/auth/governance";
 import { actorOf, homeFor, requireUser } from "@/lib/auth/server";
+import { getAppearance } from "@/lib/db/appearance";
 import { getDb } from "@/lib/db/db";
 import { getSafetyMode } from "@/lib/safety/mode";
 import { storageAttention } from "@/lib/retention/attention";
@@ -35,6 +36,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   return (
     <AppShell
       user={{ name: user.fullName, email: user.email, role: user.role }}
+      appearance={getAppearance(getDb(), user.id)}
       nav={nav}
       homeHref={homeFor(user)}
       profileHref="/profile"

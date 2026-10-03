@@ -258,3 +258,16 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **Note**: "graded for this version" compares app time with Moodle time; large clock skew could delay one summary.
 - **Coordination**: one shared e2e lock (`/tmp/rosgrader-e2e.lock`) for all worktrees; merge order S20 → S21 → S13 to
   keep migration `when` increasing (drizzle skips a migration with an older `when`).
+
+## 2026-10-03 — S21 AI key setup and text size — ACCEPTED, merged (PR #24, `4ee537d`)
+- **Evidence (supervisor, fresh checkout `f5e728f`)**: journal idx/`when` monotonic (0018 → 0019 → 0020) · drizzle-kit
+  "No schema changes" · test:deploy 110 · web lint/typecheck · 1504 tests ✓ (also under test:clock at 3 dates) ·
+  build ✓ · e2e 119 + 8 (shared lock) · CI green.
+- **Built**: `detectProvider` (AIza→Gemini, gsk_→Groq, sk-or-→OpenRouter before sk-→OpenAI; a recognised prefix wins
+  over a mismatching pick); `<QuickKeySetup>` (get key → paste → test → save only after a passing test) in the grading
+  page and Profile; app-wide S/M/L text size and a separate code zoom (90–160 %) per user (migration 0020), mirrored to
+  a cookie/localStorage with a nonce'd pre-paint script; zoom-aware line maths in CodeViewer/CopyCodeViewer/CompareView.
+- **Review (Opus)**: 0 CRITICAL/HIGH/MEDIUM; LOW polish done (provider mismatch, test gaps, px padding, zoom anchor).
+  The e2e AI base-URL override only works with NODE_ENV development/test + ROSGRADER_E2E=1 + a loopback http host.
+- **Also fixed**: the long-standing review.spec.ts:134 flake (a hover popover took the Escape; test-only fix).
+- **Follow-up**: the top bar overflows at 320 px with Large text (pre-existing shell layout).
