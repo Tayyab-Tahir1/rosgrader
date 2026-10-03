@@ -41,7 +41,10 @@ rosgrader --update               # latest tag; or: rosgrader --update v0.10.0
    the running version or whose database schema is older than the database (use `--rollback` to go back);
 2. checks out the tag into `releases/<v>/`;
 3. `npm ci` for web and relay, the web build, the checker venv and its `requirements.txt` — **old version still
-   serving**;
+   serving**. Since v0.13 every node / npm / python3 call (dbtool too) runs with `PATH=/usr/local/bin:/usr/bin:/bin`
+   plus the CLI's own directory, so an nvm Node in your shell is never used. Before building, it refuses if npm or
+   `python3 -m venv` is missing, or if the system Node's major differs from the one the running release was built with
+   (recorded in `releases/<v>/.rg-node`; rerun with `RG_NODE_CHANGE=1` when a Node upgrade is intended);
 4. **stops web** (aborting with nothing changed if the stop fails), then backs up the database to
    `pre-update-<old>-to-<new>-*.sqlite` and records it in `shared/restore-point`. Taking the backup after the stop
    means it holds every grade the old release saved;
@@ -62,6 +65,18 @@ update/rollback copies and 14 dailies kept, the restore point's backup always; s
 health check has passed; installing the new CLI and pruning afterwards only warn if they fail, so a healthy update
 never leaves a stale lock. `shared/restore-point` is written at that moment, so a failed attempt never replaces the
 record of the last good update.
+
+### The update to v0.13: run it with the system PATH
+
+The CLI that runs `--update` is the one already installed, and before v0.13 it did not pin Node. An nvm Node first on
+the interactive shell's PATH (the 2026-10-03 failure: nvm Node 22) would then run dbtool and the build. Run this one
+update with the system PATH:
+
+```bash
+env PATH=/usr/local/bin:/usr/bin:/bin ~/.local/bin/rosgrader --update
+```
+
+It installs the v0.13 CLI, which pins the PATH itself, so later updates are plain `rosgrader --update` again.
 
 ### What the first update to an S13 release changes on newpc
 
