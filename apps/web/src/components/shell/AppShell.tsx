@@ -5,6 +5,7 @@ import { MakerCredit } from "@/components/brand/MakerCredit";
 import { appVersion, formatVersion } from "@/lib/version";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import type { NavItem } from "./nav";
+import { NotificationsBell } from "./NotificationsBell";
 import { SideNav } from "./SideNav";
 import { type ShellUser, UserMenu } from "./UserMenu";
 
@@ -41,6 +42,7 @@ export function AppShell(props: AppShellProps) {
         <span aria-hidden className="mx-1 hidden h-5 w-px bg-rule sm:block" />
         <div className="hidden items-center gap-0.5 sm:flex">{context}</div>
         <div className="ml-auto flex items-center gap-1">
+          <NotificationsBell />
           <ThemeToggle />
           <UserMenu user={user} profileHref={profileHref} aboutHref={aboutHref} signOut={signOut} />
         </div>

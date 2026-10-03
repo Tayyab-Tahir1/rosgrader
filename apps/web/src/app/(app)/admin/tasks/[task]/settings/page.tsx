@@ -5,10 +5,13 @@ import { loadTask } from "@/lib/allocation/access";
 import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { taskSettingsOf } from "@/lib/grades/settings";
+import { effectiveGradeBy, tallinnDay } from "@/lib/notify/grade-by";
+import { shortDate } from "../../../../_lib/view";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { availableSpecs } from "../../../../_lib/specs";
 import { TaskTabs } from "../TaskTabs";
-import { previewFormAction, saveMappingAction, saveSettingsAction } from "./actions";
+import { previewFormAction, saveGradeByAction, saveMappingAction, saveSettingsAction } from "./actions";
+import { GradeByForm } from "./GradeByForm";
 
 export const metadata: Metadata = { title: "Task settings" };
 
@@ -38,6 +41,13 @@ export default async function TaskSettingsPage({ params }: PageProps<"/admin/tas
         saveMapping={saveMappingAction}
         saveSettings={saveSettingsAction}
         previewForm={previewFormAction}
+      />
+      <GradeByForm
+        taskId={taskId}
+        readOnly={task.courseStatus === "archived"}
+        value={task.gradeByAt ? tallinnDay(task.gradeByAt) : ""}
+        defaultLabel={task.dueAt ? shortDate(effectiveGradeBy({ dueAt: task.dueAt, gradeByAt: null })) : null}
+        save={saveGradeByAction}
       />
     </>
   );

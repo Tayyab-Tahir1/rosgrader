@@ -11,6 +11,7 @@ import { readWeights, sheetsClientFromEnv } from "@/lib/google/sheets";
 import { weightFor } from "@/lib/google/weights";
 import { recomputeLatePenalties } from "@/lib/grades/adjustments";
 import { updateTaskMapping, updateTaskSettings } from "@/lib/grades/settings";
+import { setGradeBy } from "@/lib/notify/grade-by";
 
 export type SettingsState = { ok?: string; error?: string };
 
@@ -82,6 +83,20 @@ export async function saveSettingsAction(_prev: SettingsState, formData: FormDat
     } catch (error) {
       return { error: `Settings saved, but the late penalties could not be updated: ${error instanceof Error ? error.message : "unknown error"}` };
     }
+  } catch (error) {
+    return refusal(error);
+  }
+}
+
+/** "Grade by" date: YYYY-MM-DD from the date input, or empty for the default (due date + 7 days). */
+export async function saveGradeByAction(_prev: SettingsState, formData: FormData): Promise<SettingsState> {
+  const admin = await requireAdmin();
+  try {
+    const taskId = id(formData.get("taskId"));
+    const day = String(formData.get("gradeBy") ?? "").trim();
+    setGradeBy(getDb(), actorOf(admin), taskId, day === "" ? null : day);
+    revalidatePath(`/admin/tasks/${taskId}/settings`);
+    return { ok: day === "" ? "Grade-by date cleared: the default applies." : "Grade-by date saved." };
   } catch (error) {
     return refusal(error);
   }
