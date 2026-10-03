@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEMO_RUBRIC } from "./demo";
 import { hasErrors, lintRubric } from "./lint";
-import { gridRowKey, normKey, parseRubric, type Rubric, rubricSchema, unitsOf, withDerivedKeys } from "./model";
+import { gridRowKey, normKey, optionSchema, parseRubric, POINTS_LIMIT, type Rubric, rubricSchema, unitsOf, withDerivedKeys } from "./model";
 import { scoreRubric, validateAnswers } from "./scoring";
 import { nextDraft, publish, RubricInvalidError, RubricLockedError, statusAfterGrade } from "./versioning";
 
@@ -16,6 +16,15 @@ function fullAnswers(): Record<string, string | string[]> {
   }
   return answers;
 }
+
+describe("option points bounds", () => {
+  it("accept exactly ±POINTS_LIMIT and reject anything past it or non-finite", () => {
+    const option = (points: number) => optionSchema.safeParse({ id: "o", label: "Yes", points }).success;
+    expect(POINTS_LIMIT).toBe(1000);
+    expect([POINTS_LIMIT, -POINTS_LIMIT, 0, 0.5].map(option)).toEqual([true, true, true, true]);
+    expect([POINTS_LIMIT + 0.5, -POINTS_LIMIT - 0.5, Infinity, NaN].map(option)).toEqual([false, false, false, false]);
+  });
+});
 
 describe("rubric model", () => {
   it("the demo rubric satisfies the schema", () => {
