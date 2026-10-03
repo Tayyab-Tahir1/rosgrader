@@ -61,8 +61,7 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
           <Sparkles className="size-4 text-accent" aria-hidden /> AI assistant
         </h2>
         <p className="mt-1 text-[0.8125rem] text-ink-2">
-          Optional. Add your own free AI key to get suggestions for the grading-sheet rows that need you — suggestions only, you decide. Names, emails and student
-          codes are removed from everything that is sent. Your key is stored encrypted and never shown again; admins can&apos;t see it.
+          Optional. Add your own free AI key to get suggestions for the grading-sheet rows that need you — suggestions only, you decide.
         </p>
         {courseDefault.provider && (
           <p className="mt-1 text-xs text-ink-3">

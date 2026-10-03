@@ -32,8 +32,10 @@ export function AiSuggestionsPanel({
   if (!config.hasKey) {
     return (
       <section aria-labelledby="ai-setup-title" data-testid="ai-panel" className="mx-4 mt-3 grid gap-2 rounded-[var(--p-radius-2)] border border-dashed border-rule-strong px-3 py-2.5">
-        <h3 id="ai-setup-title" className="flex items-center gap-2 text-[0.8125rem] font-semibold">
-          <Sparkles className="size-4 text-accent" aria-hidden /> AI suggestions
+        <h3 id="ai-setup-title" className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.8125rem] font-semibold">
+          <span className="inline-flex items-center gap-2 whitespace-nowrap">
+            <Sparkles className="size-4 text-accent" aria-hidden /> AI suggestions
+          </span>
           <span className="text-xs font-normal text-ink-3">optional — free with your own key, set up in one step</span>
         </h3>
         <QuickKeySetup compact />

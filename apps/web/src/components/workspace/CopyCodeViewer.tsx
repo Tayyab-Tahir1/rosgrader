@@ -152,7 +152,7 @@ export function CopyCodeViewer({
       }}
     >
       <div className="relative h-full">
-        <CodeZoomControl className="absolute top-1.5 right-4 z-10" />
+        <CodeZoomControl className="absolute right-4 bottom-3 z-10 opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100" />
         <div ref={scroller} onKeyDown={onCodeZoomKey} tabIndex={0} className="code-text relative h-full overflow-auto bg-surface font-mono" aria-label={`Source of ${path}`}>
           <div className="relative min-w-max py-2">
             {active && (

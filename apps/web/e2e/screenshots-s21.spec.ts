@@ -2,7 +2,7 @@ import path from "node:path";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
-import { aiKeys, allocations, users } from "@/lib/db/schema";
+import { aiKeys, allocations, grades, users } from "@/lib/db/schema";
 import { closeContexts, newContext } from "./support/contexts";
 import { e2eDb, prepareReview, seedCourse } from "./support/seed";
 
@@ -12,6 +12,8 @@ import { e2eDb, prepareReview, seedCourse } from "./support/seed";
  */
 test.skip(!process.env.SCREENSHOTS, "set SCREENSHOTS=1");
 test.describe.configure({ mode: "serial" });
+// each test loops over 4 (or 12) viewport/scheme captures, each a fresh sign-in
+test.setTimeout(300_000);
 test.afterEach(closeContexts);
 const OUT = path.resolve(__dirname, "../../../docs/screens");
 const SCHEMES = ["light", "dark"] as const;
@@ -46,7 +48,9 @@ function bravoStudent(): number {
   const db = e2eDb();
   const bravo = demo.graders[1];
   db.delete(aiKeys).where(eq(aiKeys.userId, bravo.id)).run();
-  return db.select().from(allocations).where(and(eq(allocations.taskId, demo.tasks.t2.id), eq(allocations.graderId, bravo.id))).all()[0].studentId;
+  // an ungraded student: the suggestions panel sits on a sheet that can still be edited
+  const graded = new Set(db.select().from(grades).where(and(eq(grades.taskId, demo.tasks.t2.id), eq(grades.isCurrent, true))).all().map((g) => g.studentId));
+  return db.select().from(allocations).where(and(eq(allocations.taskId, demo.tasks.t2.id), eq(allocations.graderId, bravo.id))).all().find((a) => !graded.has(a.studentId))!.studentId;
 }
 
 test("grading page: one-step AI key setup in the suggestions panel", async ({ browser }) => {
@@ -56,6 +60,11 @@ test("grading page: one-step AI key setup in the suggestions panel", async ({ br
       const page = await open(browser, width, scheme);
       await page.goto(`/review/${demo.tasks.t2.id}/${student}`);
       await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
+      // a copy-group student: close the pop-up, and let the opened file render before the capture
+      const popup = page.getByTestId("copy-popup");
+      if (await popup.waitFor({ timeout: 5_000 }).then(() => true, () => false)) await popup.getByRole("button", { name: "Dismiss" }).click();
+      await expect(popup).toBeHidden();
+      if (width === 1440) await expect(page.locator("[data-line]").first()).toBeVisible({ timeout: 30_000 });
       const setup = page.getByTestId("quick-key-setup");
       await setup.scrollIntoViewIfNeeded();
       await expect(setup).toBeVisible();
