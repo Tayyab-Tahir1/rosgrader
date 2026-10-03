@@ -42,12 +42,14 @@ export function UserMenu({ user, profileHref, aboutHref, signOut }: { user: Shel
         <span className="hidden flex-col leading-tight lg:flex">
           <span className="text-[0.8125rem] font-medium">{user.name}</span>
         </span>
-        <RoleBadge role={user.role} />
+        {/* below sm the badge moves into the menu, so the bar fits 320 px at Large text */}
+        <RoleBadge role={user.role} className="hidden sm:inline-flex" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
         <DropdownMenuLabel>
           <span className="block font-medium">{user.name}</span>
           <span className="block truncate text-xs font-normal text-ink-3">{user.email}</span>
+          <RoleBadge role={user.role} className="mt-1 sm:hidden" />
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
