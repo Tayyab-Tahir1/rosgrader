@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.12.1 — 2026-10-03
+
+### Fixes
+
+- the sign-out page's button waits for hydration
+- keep the sign-out cover up until the page is left
+- sign-out always leaves the app
+
 ## v0.12.0 — 2026-10-03
 
 ### Features
