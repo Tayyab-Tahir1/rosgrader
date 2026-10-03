@@ -333,3 +333,16 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   names the role; the publish/sheets/usage fakes also require the e2e seam; dbtool sets busy_timeout first; an
   apply-lock test.
 - **Next**: S13 deflakes the failed-sign-out e2e; S25 demo videos; then v0.13.0.
+
+## 2026-10-03 — S13 sign-out e2e deflake (PR #31) and S25 demo videos (PR #30) — ACCEPTED, merged
+- **Evidence (supervisor, fresh checkout of main + #31 + #30)**: drizzle-kit "No schema changes" · deploy 247 ·
+  release 22 · web lint/typecheck · 1694 tests ✓ (also at 3 clock dates) · build ✓ · e2e 132 + 8 (demo specs skipped
+  without `DEMO=1`) · the failed-sign-out e2e passed 20 out of 20 repeat runs · CI green on both.
+- **#31**: `getByRole("alert")` also matched Next's empty route announcer (11 of 100 failures reproduced); the alert is
+  now found by its text, and only the action POST is routed. The test only; `sign-out.ts` is unchanged.
+- **#30**: admin video (4:20, 5.4 MB, 20 chapters) and grader video (4:07, 5.7 MB, 21 chapters) in
+  `public/demo/` with VTT chapters and posters; "How to use ROSGrader" on About; `proxy.ts` makes exactly the six
+  `/demo/{admin,grader}.{mp4,vtt,jpg}` paths public. Frames checked by the supervisor: only synthetic names, codes and
+  emails, safe mode on throughout.
+- **Follow-up**: review-gate.spec.ts:300 "database is locked" in the e2e seed helper → S13 (`deflake-seed-lock`).
+- **Next**: v0.13.0.
