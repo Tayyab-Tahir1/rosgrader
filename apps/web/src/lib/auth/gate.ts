@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
-import { type Invite, invites, type Role, type User, users } from "@/lib/db/schema";
+import { allocations, courses, type Invite, invites, pendingAllocations, pendingGraders, type Role, tasks, type User, users } from "@/lib/db/schema";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
 import { moodleBindAllowed } from "./microsoft/moodle-binding";
@@ -133,6 +133,47 @@ export function claimInvite(tx: Tx, invite: Invite, userId: number, now: Date): 
     tx.rollback();
   }
   audit(tx, { actorId: userId, action: "invite.redeem", target: `invite:${invite.id}`, meta: { role: invite.role } }, now);
+  if (invite.pendingGraderId !== null) claimPendingHistory(tx, invite, userId, now);
+}
+
+/**
+ * S19: the invite was made for a workbook grader without an account. Inside the redeeming transaction, their rows
+ * become the new user's allocations wherever nobody holds that student for that task yet; rows that clash with a
+ * live allocation stay as history (`history.clash`). The name is then claimed (`history.claimed`, with counts).
+ */
+function claimPendingHistory(tx: Tx, invite: Invite, userId: number, now: Date): void {
+  const pg = tx.select().from(pendingGraders).where(eq(pendingGraders.id, invite.pendingGraderId!)).get();
+  if (!pg || pg.claimedBy !== null) {
+    audit(tx, { actorId: userId, action: "history.claim_skipped", target: `invite:${invite.id}`, meta: { pendingGraderId: invite.pendingGraderId, claimedBy: pg?.claimedBy ?? null } }, now);
+    return;
+  }
+  // only live work moves: rows of removed tasks or archived courses stay as history
+  const rows = tx
+    .select({ id: pendingAllocations.id, taskId: pendingAllocations.taskId, studentId: pendingAllocations.studentId })
+    .from(pendingAllocations)
+    .innerJoin(tasks, eq(tasks.id, pendingAllocations.taskId))
+    .innerJoin(courses, eq(courses.id, tasks.courseId))
+    .where(and(eq(pendingAllocations.pendingGraderId, pg.id), isNull(tasks.removedAt), eq(courses.status, "active")))
+    .all();
+  let moved = 0;
+  let clashes = 0;
+  for (const row of rows) {
+    const live = tx
+      .select({ graderId: allocations.graderId })
+      .from(allocations)
+      .where(and(eq(allocations.taskId, row.taskId), eq(allocations.studentId, row.studentId)))
+      .get();
+    if (live) {
+      clashes += 1;
+      audit(tx, { actorId: userId, action: "history.clash", target: `task:${row.taskId}/student:${row.studentId}`, meta: { pendingGraderId: pg.id, excelName: pg.excelName, heldBy: live.graderId } }, now);
+      continue;
+    }
+    tx.insert(allocations).values({ taskId: row.taskId, studentId: row.studentId, graderId: userId, assignedBy: invite.createdBy, assignedAt: now }).run();
+    tx.delete(pendingAllocations).where(eq(pendingAllocations.id, row.id)).run();
+    moved += 1;
+  }
+  tx.update(pendingGraders).set({ claimedBy: userId, claimedAt: now }).where(eq(pendingGraders.id, pg.id)).run();
+  audit(tx, { actorId: userId, action: "history.claimed", target: `user:${userId}`, meta: { pendingGraderId: pg.id, excelName: pg.excelName, moved, clashes, inviteId: invite.id } }, now);
 }
 
 function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {

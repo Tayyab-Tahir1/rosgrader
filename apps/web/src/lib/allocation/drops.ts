@@ -5,7 +5,7 @@ import type { Db } from "@/lib/db/db";
 import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { activeUser, type StudentAccess } from "./access";
-import { priorGradings } from "./rotation";
+import { gradedBy, priorGradings } from "./rotation";
 
 export const DROP_REASON_MAX = 200;
 
@@ -112,7 +112,7 @@ export function rotationUnconfirmed(db: Pick<Db, "select">, userId: number, task
     .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
     .get();
   if (graded) return false;
-  return (priorGradings(db, taskId, [studentId]).get(studentId) ?? []).some((g) => g.graderId === userId);
+  return (priorGradings(db, taskId, [studentId]).get(studentId) ?? []).some((g) => gradedBy(g, userId));
 }
 
 export function assertRotationConfirmed(db: Pick<Db, "select">, userId: number, taskId: number, studentId: number): void {

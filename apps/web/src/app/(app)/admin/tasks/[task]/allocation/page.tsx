@@ -6,7 +6,7 @@ import { RemindGradersButton } from "@/components/allocation/RemindGradersButton
 import type { BoardGraderView, StudentRotation } from "@/components/allocation/types";
 import { PageHeader } from "@/components/shell/AppShell";
 import { loadBoard } from "@/lib/allocation/board";
-import type { PriorGrading } from "@/lib/allocation/rotation";
+import { gradedBy, type PriorGrading, unjoinedHistory } from "@/lib/allocation/rotation";
 import { taskListLabel } from "@/lib/allocation/rotation";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
@@ -26,9 +26,9 @@ function rotationOf(prior: PriorGrading[], studentId: number): StudentRotation {
   const pairs: Record<number, number> = {};
   const byGrader: StudentRotation["byGrader"] = {};
   const labels: Record<number, string> = {};
-  for (const p of prior) pairs[p.graderId] = (pairs[p.graderId] ?? 0) + 1;
+  for (const p of prior) if (p.by === "user") pairs[p.graderId] = (pairs[p.graderId] ?? 0) + 1;
   for (const graderId of Object.keys(pairs).map(Number)) {
-    const mine = prior.filter((p) => p.graderId === graderId);
+    const mine = prior.filter((p) => gradedBy(p, graderId));
     byGrader[graderId] = rotationEntries(mine, studentId, () => true);
     labels[graderId] = taskListLabel(mine.map((m) => m.taskTitle));
   }
@@ -57,6 +57,7 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
   }));
   const dropped = board.pool.filter((p) => p.kind !== "new").length;
   const fresh = board.pool.length - dropped;
+  const unjoined = unjoinedHistory(getDb(), board.task.courseId, board.pool.map((p) => p.studentId));
 
   return (
     <>
@@ -85,6 +86,12 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
         }
       />
       <TaskTabs taskId={taskId} active="allocation" />
+      {!readOnly && unjoined.students > 0 && (
+        <p role="status" data-testid="unjoined-history" className="mx-5 mt-3 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">
+          {unjoined.students} {unjoined.students === 1 ? "student has" : "students have"} imported history with {unjoined.names.join(", ")}, not yet joined —
+          invite them first (Admin → Users &amp; invites) to keep rotation history.
+        </p>
+      )}
       <GraderLoads graders={graders} />
       <AllocationBoard
         taskId={taskId}

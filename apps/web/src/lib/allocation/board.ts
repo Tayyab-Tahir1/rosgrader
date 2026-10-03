@@ -22,7 +22,7 @@ import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { loadTask } from "./access";
 import { fairTargets, type Plan, type PlanGrader, type PlanStudent, planDistribution } from "./distribute";
-import { compareTasks, type PriorGrading, pairCounts, priorGradings } from "./rotation";
+import { compareTasks, gradedBy, type PriorGrading, pairCounts, priorGradings } from "./rotation";
 
 type Reader = Pick<Db, "select">;
 
@@ -362,7 +362,7 @@ export function reassignStudent(
       .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
       .get();
     if (graded) throw new DomainError("already_graded", "This student is already graded");
-    const repeat = (priorGradings(tx, taskId, [studentId]).get(studentId) ?? []).some((p) => p.graderId === graderId);
+    const repeat = (priorGradings(tx, taskId, [studentId]).get(studentId) ?? []).some((p) => gradedBy(p, graderId));
     if (repeat && !opts.confirmRotation) {
       throw new DomainError("rotation_confirm_required", `${grader.fullName} graded this student before — confirm to assign anyway`);
     }

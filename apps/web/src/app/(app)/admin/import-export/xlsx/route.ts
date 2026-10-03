@@ -2,41 +2,15 @@ import { actorOf } from "@/lib/auth/server";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
 import { importGradingWorkbook } from "@/lib/excel/import";
-import { applyImport, type ImportPlan, planImport } from "@/lib/excel/plan";
+import { applyImport, planImport } from "@/lib/excel/plan";
+import { summarise } from "@/lib/excel/summary";
 import { adminFromRequest } from "../../../_lib/admin-route";
 import { currentCourse } from "../../../_lib/context";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const noStore = { "cache-control": "no-store" };
 
-export interface ImportSummary {
-  mode: "dry-run" | "apply";
-  applied?: { codes: number; allocations: number; marks: number };
-  matchedStudents: number;
-  unmatched: ImportPlan["unmatchedStudents"];
-  unknownTaskSheets: string[];
-  graders: ImportPlan["graderMatches"];
-  codes: { student: string; from: string | null; to: string | null; conflict: string | null }[];
-  allocations: { task: string; student: string; action: string; from: string | null; to: string }[];
-  marks: { task: string; student: string; action: string; done: boolean; comments: string | null }[];
-  overviewMismatches: ImportPlan["overviewMismatches"];
-  warnings: string[];
-}
-
-function summarise(plan: ImportPlan, mode: ImportSummary["mode"]): ImportSummary {
-  return {
-    mode,
-    matchedStudents: plan.matchedStudents,
-    unmatched: plan.unmatchedStudents,
-    unknownTaskSheets: plan.unknownTaskSheets,
-    graders: plan.graderMatches,
-    codes: plan.codeChanges.map((c) => ({ student: c.student.name, from: c.from, to: c.to, conflict: c.conflict })),
-    allocations: plan.allocationChanges.filter((a) => a.action !== "unchanged").map((a) => ({ task: a.task, student: a.student.name, action: a.action, from: a.from, to: a.to })),
-    marks: plan.markChanges.filter((m) => m.action !== "unchanged").map((m) => ({ task: m.task, student: m.student.name, action: m.action, done: m.done, comments: m.comments })),
-    overviewMismatches: plan.overviewMismatches,
-    warnings: plan.warnings,
-  };
-}
+export type { ImportSummary } from "@/lib/excel/summary";
 
 /** Import the grading workbook for the current course: `mode=dry-run` shows the diff, `mode=apply` writes it. */
 export async function POST(request: Request): Promise<Response> {
@@ -63,11 +37,16 @@ export async function POST(request: Request): Promise<Response> {
     const wb = await importGradingWorkbook(new Uint8Array(await file.arrayBuffer()));
     const db = getDb();
     const actor = actorOf(auth.admin);
-    if (mode === "apply") {
-      const result = applyImport(db, actor, course.id, wb, { overwriteAllocations: form.get("overwrite") === "on" });
-      return Response.json({ ...summarise(result.plan, mode), applied: result.applied }, { headers: noStore });
+    const overwriteAllocations = form.get("overwrite") === "on";
+    const checked = form.get("dryRunOverwrite");
+    if (mode === "apply" && checked !== null && (checked === "on") !== overwriteAllocations) {
+      return Response.json({ error: "“Replace app allocations” changed since the dry run — run the dry run again" }, { status: 409, headers: noStore });
     }
-    return Response.json(summarise(planImport(db, actor, course.id, wb), mode), { headers: noStore });
+    if (mode === "apply") {
+      const result = applyImport(db, actor, course.id, wb, { overwriteAllocations });
+      return Response.json(summarise(result.plan, mode, result.applied), { headers: noStore });
+    }
+    return Response.json(summarise(planImport(db, actor, course.id, wb, { overwriteAllocations }), mode), { headers: noStore });
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError) return Response.json({ error: error.message }, { status: 400, headers: noStore });
     return Response.json({ error: `Could not read the workbook: ${error instanceof Error ? error.message : "unknown error"}` }, { status: 400, headers: noStore });

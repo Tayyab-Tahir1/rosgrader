@@ -210,3 +210,10 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   verified by the supervisor.
 - **Next**: v0.11.1 → newpc → live check 2 (confirm Back target, number selector and cue wording) → trace off →
   S17 (grading sheets in one step).
+
+## 2026-10-03 — Live check 2 (v0.11.1) — sign-in confirmed
+- Two sign-ins with the user's real account: password → **"Approve sign in"** (new UI) → ROSGrader showed the number
+  (`#idRemoteNGC_DisplaySign` / `.displaySign`, cue matched, one candidate) → Authenticator → KMSI → Moodle ✔.
+- The passkey page did not appear in these attempts, so the Back path is still unconfirmed on the real tenant.
+- `RELAY_TRACE_PROOFS` turned off on newpc. Follow-up (next relay touch): add `#idRemoteNGC_DisplaySign` to
+  `MS.numberDisplay` explicitly and mark it ✔.

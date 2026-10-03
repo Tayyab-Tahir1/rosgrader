@@ -1,4 +1,5 @@
-import { Clock, LayoutGrid, Search, SlidersHorizontal, UserMinus } from "lucide-react";
+import { inArray } from "drizzle-orm";
+import { Clock, History, LayoutGrid, Search, SlidersHorizontal, UserMinus } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Table, Th } from "@/components/data/DataTable";
@@ -12,6 +13,7 @@ import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { type CellStatus, courseOverview, type MatrixCell } from "@/lib/grades/overview";
 import { formatPoints } from "@/lib/grades/score";
+import { externalGrades } from "@/lib/db/schema";
 import { cn } from "@/lib/utils";
 import { courseLabel, currentCourse } from "../../_lib/context";
 import { relative, shortDate } from "../../_lib/view";
@@ -25,7 +27,10 @@ function initials(name: string): string {
   return ((p[0]?.[0] ?? "") + (p.length > 1 ? p[p.length - 1][0] : "")).toUpperCase();
 }
 
-function Cell({ cell, grader, href }: { cell: MatrixCell; grader: string | null; href: string }) {
+/** A grade given in Moodle before the app (history only, never published). */
+type Imported = { grade: number | null; grader: string | null };
+
+function Cell({ cell, grader, href, imported }: { cell: MatrixCell; grader: string | null; href: string; imported?: Imported }) {
   const title = [
     STATUS_LABEL[cell.status],
     cell.detail === "draft" ? "draft in Moodle" : null,
@@ -34,6 +39,7 @@ function Cell({ cell, grader, href }: { cell: MatrixCell; grader: string | null;
     cell.adjusted ? "has adjustments" : null,
     cell.late ? "late" : null,
     cell.extensionUntil ? `extension until ${shortDate(cell.extensionUntil)}` : null,
+    imported ? `Imported (Moodle): ${imported.grade === null ? "no grade" : formatPoints(imported.grade)}${imported.grader ? ` by ${imported.grader}` : ""}` : null,
     cell.dropped ? `dropped by ${cell.dropped.by} ${relative(cell.dropped.at)}${cell.dropped.reason ? ` · ${cell.dropped.reason}` : ""} — needs reassignment` : null,
   ]
     .filter(Boolean)
@@ -54,6 +60,12 @@ function Cell({ cell, grader, href }: { cell: MatrixCell; grader: string | null;
           <span className={cn("font-mono text-xs tabular-nums", cell.overridden && "underline decoration-dotted")}>
             {formatPoints(cell.points)}
             {cell.adjusted && !cell.overridden && <span className="text-accent">*</span>}
+          </span>
+        )}
+        {cell.points === null && imported && (
+          <span className="inline-flex items-center gap-0.5 font-mono text-xs text-ink-3 tabular-nums" data-testid="imported-moodle">
+            <History className="size-3" aria-label="Imported (Moodle)" />
+            {imported.grade === null ? "—" : formatPoints(imported.grade)}
           </span>
         )}
         {grader && <span className="font-mono text-[0.6875rem] text-ink-3">{initials(grader)}</span>}
@@ -95,6 +107,12 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
   const droppedOnly = sp.dropped === "1";
   const o = courseOverview(getDb(), actorOf(admin), course.id);
   const graderNames = new Map(o.graders.map((g) => [g.id, g.name]));
+  const taskIds = o.tasks.map((t) => t.task.id);
+  const imported = new Map(
+    (taskIds.length ? getDb().select().from(externalGrades).where(inArray(externalGrades.taskId, taskIds)).all() : [])
+      .filter((x) => x.source === "moodle")
+      .map((x) => [`${x.taskId}:${x.studentId}`, { grade: x.grade, grader: x.graderLabel }]),
+  );
   const rows = o.rows.filter(
     (r) =>
       (!q || r.student.name.toLowerCase().includes(q) || (r.student.code ?? "").toLowerCase().includes(q)) &&
@@ -201,6 +219,7 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
                     cell={cell}
                     grader={cell.graderId ? (graderNames.get(cell.graderId) ?? null) : null}
                     href={cell.status === "missing" ? `/admin/students/${r.student.id}` : `/review/${o.tasks[i].task.id}/${r.student.id}?view=1`}
+                    imported={imported.get(`${o.tasks[i].task.id}:${r.student.id}`)}
                   />
                 ))}
               </tr>
