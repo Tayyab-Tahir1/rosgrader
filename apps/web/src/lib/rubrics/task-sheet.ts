@@ -230,6 +230,15 @@ export function sheetStatusOf({ hasLink, assigned, lastAttempt }: SheetStatusInp
   return assigned.max > 0 ? { kind: "sheet", version: assigned.version } : { kind: "points_missing", version: assigned.version };
 }
 
+/** The newest sheet-load attempt per task target; served by audit_log_target_action_idx (see the test). */
+export function lastLoadAttemptsQuery(db: Db, targets: string[]) {
+  return db
+    .select({ target: auditLog.target, action: auditLog.action, meta: auditLog.meta, newest: sql<number>`max(${auditLog.id})` })
+    .from(auditLog)
+    .where(and(inArray(auditLog.action, [...LOAD_ACTIONS]), inArray(auditLog.target, targets)))
+    .groupBy(auditLog.target);
+}
+
 /** Status for several tasks: one query for the assigned versions, one for the latest load attempt per task. */
 export function taskSheetStatuses(db: Db, taskIds: number[]): Map<number, SheetStatus> {
   const out = new Map<number, SheetStatus>();
@@ -245,15 +254,7 @@ export function taskSheetStatuses(db: Db, taskIds: number[]): Map<number, SheetS
       .map((a) => [a.taskId, { version: a.version, max: pointsMissingIn(a.content) ? 0 : 1 }]),
   );
   // SQLite returns the other columns of the row holding MAX(id) — the newest load attempt of each task.
-  // audit_log has no index on (target, action), so this scans the log once per page view; an index needs a
-  // migration and is a follow-up (S17 review).
-  const targets = taskIds.map((id) => `task:${id}`);
-  const attempts = db
-    .select({ target: auditLog.target, action: auditLog.action, meta: auditLog.meta, newest: sql<number>`max(${auditLog.id})` })
-    .from(auditLog)
-    .where(and(inArray(auditLog.action, [...LOAD_ACTIONS]), inArray(auditLog.target, targets)))
-    .groupBy(auditLog.target)
-    .all();
+  const attempts = lastLoadAttemptsQuery(db, taskIds.map((id) => `task:${id}`)).all();
   const last = new Map(attempts.map((a) => [a.target, { ok: a.action !== "rubric.load_failed", reason: typeof a.meta?.reason === "string" ? a.meta.reason : undefined }]));
   for (const id of taskIds) {
     out.set(id, sheetStatusOf({ hasLink: links.get(id) ?? false, assigned: assigned.get(id) ?? null, lastAttempt: last.get(`task:${id}`) ?? null }));

@@ -10,7 +10,7 @@ import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { rubricFromGoogleForm } from "./import-google";
 import type { GridItem, Rubric } from "./model";
 import { editRubric, getTaskRubricVersionId, getVersion, saveDraft } from "./repo";
-import { editorTaskFor, type LoadedForm, loadSheetForTask, recordLoadFailure, sheetStatusOf, taskSheetStatuses, updateFromLink, putVersionInUse } from "./task-sheet";
+import { editorTaskFor, lastLoadAttemptsQuery, type LoadedForm, loadSheetForTask, recordLoadFailure, sheetStatusOf, taskSheetStatuses, updateFromLink, putVersionInUse } from "./task-sheet";
 
 const ROOT = path.resolve(process.cwd(), "../..");
 const fixture = (name: string) => JSON.parse(readFileSync(path.join(ROOT, "fixtures/forms", `${name}.json`), "utf8"));
@@ -281,5 +281,16 @@ describe("grading sheets in one step", () => {
       expect(row?.target).toBe(`task:${taskId}`);
       expect(String(row?.meta?.reason).length).toBeLessThanOrEqual(300);
     });
+  });
+});
+
+describe("the Link broken query", () => {
+  it("is served by the audit_log (target, action) index, not a scan of the log", () => {
+    const db = memoryDb();
+    const { sql, params } = lastLoadAttemptsQuery(db, ["task:1", "task:2"]).toSQL();
+    const plan = db.$client.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[];
+    const details = plan.map((p) => p.detail).join("\n");
+    expect(details).toMatch(/USING (COVERING )?INDEX audit_log_target_action_idx/);
+    expect(details).not.toMatch(/SCAN audit_log(?! USING)/);
   });
 });
