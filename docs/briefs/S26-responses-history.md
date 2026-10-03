@@ -119,3 +119,15 @@ completed tasks information as well."
 - **Reviews:** a security-reviewer pass, with findings fixed. Focus on the upload limits, what graders can see, and
   injection through sheet cells shown in the UI.
 - **Report:** reply to `rosgrader-v0-12-improvements` with the PR, sha, CI and tails.
+
+## Addition (2026-10-04, user)
+"It should get the information from those and save it so my and other users should get the previous information
+properly." The linked sheet is the main path; the upload is the fallback.
+
+**Sync:**
+- A daily automatic sync (at night, Tallinn time), plus a **Sync now** button in Task → Settings.
+- Uses the same plan and apply code, idempotent.
+- Applies only the rows that match. Unmatched rows are listed per task, with a badge in Admin → Import/Export.
+- Every sync is audited.
+- Failures show on the task, like "Link broken", and are retried next time.
+- Without the service account the task shows "Connect Google to read past grading".
