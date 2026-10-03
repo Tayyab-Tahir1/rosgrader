@@ -254,7 +254,7 @@ describe("images via the Forms API", () => {
     const a = saveImportedRubric(db, admin, first.rubric, { sourceRef: first.formId });
     const second = await importGoogleForm(input, deps(fakeGoogle(apiFixture("task-3.1"))));
     const b = saveImportedRubric(db, admin, second.rubric, { sourceRef: second.formId });
-    expect(b).toEqual({ ...a, outcome: "unchanged" });
+    expect(b).toMatchObject({ rubricId: a.rubricId, versionId: a.versionId, outcome: "unchanged" });
   });
 });
 

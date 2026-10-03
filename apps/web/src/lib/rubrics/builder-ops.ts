@@ -185,3 +185,10 @@ export function addRow(item: GridItem, label = "New row"): GridItem {
 export function newMedia(upload: { id: string; kind: "image" | "video" }): Media {
   return { id: newId("m"), kind: upload.kind, mediaId: upload.id, alt: "" };
 }
+
+/** "Yes = +x / No = 0": on every row, the column labelled Yes (else the first one) is worth x, the others 0. */
+export function quickFillGrid(item: GridItem, x: number): GridItem {
+  const yes = item.columns.find((c) => /^\s*yes\s*$/i.test(c.label)) ?? item.columns[0];
+  if (!yes) return item;
+  return { ...item, rows: item.rows.map((r) => ({ ...r, points: Object.fromEntries(item.columns.map((c) => [c.id, c.id === yes.id ? x : 0])) })) };
+}

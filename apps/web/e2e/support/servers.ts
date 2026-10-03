@@ -144,6 +144,9 @@ export function e2eServers({ microsoft }: { microsoft: boolean }): NonNullable<P
         // dev mail capture keeps invite links readable only because the e2e specs redeem them (default: redacted)
         MAIL_DEV_KEEP_TOKENS: "1",
         E2E_FAKE_SHEETS: "1",
+        // synthetic Google Forms from fixtures/forms for "Load sheet" (S17) — also needs ROSGRADER_E2E=1 (set above)
+        // and a development/test NODE_ENV (lib/rubrics/form-source.ts isE2eSeamEnabled)
+        E2E_FAKE_FORMS: "1",
         // in-memory Moodle for Publish (e2e/zz-go-live.spec.ts); never in production
         E2E_FAKE_MOODLE_PUBLISH: "1",
         // Admin → Storage: `<DATA_DIR>/e2e-disk.json` stands in for the disk (lib/retention/usage.ts); never in production

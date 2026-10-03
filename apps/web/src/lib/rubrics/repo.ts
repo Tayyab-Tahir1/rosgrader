@@ -7,6 +7,7 @@ import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { auditLog, courses, grades, media, rubrics, rubricVersions, type RubricVersionRow, taskRubric, tasks, users } from "@/lib/db/schema";
 import { mapMedia, mediaOf, type Rubric, type RubricSource, rubricSchema, withDerivedKeys } from "./model";
+import { carryPoints, diffSheets, isUnchanged, type SheetDiff } from "./sheet-diff";
 import { assertEditable, nextDraft, publish, RubricLockedError, statusAfterGrade } from "./versioning";
 
 /**
@@ -335,20 +336,34 @@ export function markVersionGraded(db: Pick<Db, "select" | "update">, versionId: 
   db.update(rubricVersions).set({ status, frozenAt: now, updatedAt: now }).where(eq(rubricVersions.id, versionId)).run();
 }
 
-export type ImportOutcome = "created" | "new_version" | "updated_draft" | "unchanged";
+export type ImportOutcome = "created" | "new_version" | "updated_draft" | "unchanged" | "edited_draft" | "kept_draft" | "replaced_draft";
+
+export interface ImportOptions {
+  sourceRef: string;
+  taskId?: number | null;
+  /** Carry the current version's points over (the public form has none; off when Numeric weights were applied). */
+  keepPoints?: boolean;
+  /**
+   * The open draft was edited in the app: "refuse" (default) throws, "ask" reports `edited_draft` and writes nothing,
+   * "keep" leaves it (audited), "replace" overwrites it with the form (points carried when `keepPoints`).
+   */
+  onEditedDraft?: "refuse" | "ask" | "keep" | "replace";
+}
+
+export interface ImportSaved {
+  rubricId: number;
+  versionId: number;
+  outcome: ImportOutcome;
+  /** What the form changed against the latest version; null for a new sheet. */
+  diff: SheetDiff | null;
+}
 
 /**
  * Store an imported Google Form rubric. Idempotent by content: the same form imported twice changes
  * nothing; a changed form updates the open draft or starts version n+1 — never touches a published or
  * frozen version.
  */
-export function saveImportedRubric(
-  db: Db,
-  actor: Actor,
-  content: Rubric,
-  opts: { sourceRef: string; taskId?: number | null },
-  now: Date = new Date(),
-): { rubricId: number; versionId: number; outcome: ImportOutcome } {
+export function saveImportedRubric(db: Db, actor: Actor, content: Rubric, opts: ImportOptions, now: Date = new Date()): ImportSaved {
   assertAdmin(db, actor);
   // Re-import matches on the form id; without one, two different forms would collide.
   if (!opts.sourceRef.trim()) throw new DomainError("no_form_id", "The form's id could not be read — import refused");
@@ -364,30 +379,41 @@ export function saveImportedRubric(
     const created = createRubric(db, actor, { title: content.title, taskId: opts.taskId ?? null, source: "google_form", sourceRef: opts.sourceRef, content }, now);
     const row = versionRow(db, created.versionId);
     db.update(rubricVersions).set({ importedHash: row.contentHash }).where(eq(rubricVersions.id, created.versionId)).run();
-    return { ...created, outcome: "created" };
+    return { ...created, outcome: "created", diff: null };
   }
   return db.transaction((tx) => {
     const latest = tx.select().from(rubricVersions).where(eq(rubricVersions.rubricId, existing.id)).orderBy(desc(rubricVersions.version)).limit(1).get()!;
+    const current = fromRow(latest, null);
     // Pictures already stored for the same form item carry over, so an import without Forms API access
     // (or with a failed download) never loses them.
-    const known = new Map(mediaOf(fromRow(latest, null)).flatMap((m) => (m.mediaId && m.sourceRef ? [[`${m.id}|${m.sourceRef}`, m]] : [])));
+    const known = new Map(mediaOf(current).flatMap((m) => (m.mediaId && m.sourceRef ? [[`${m.id}|${m.sourceRef}`, m]] : [])));
     const withKnown = mapMedia(content, (m) => {
       const prev = m.mediaId ? undefined : known.get(`${m.id}|${m.sourceRef}`);
       return prev ? { ...m, mediaId: prev.mediaId, alt: prev.alt } : m;
     });
-    const prepared = prepare({ ...withKnown, source: "google_form", sourceRef: opts.sourceRef, version: latest.version, status: "draft" });
+    const withPoints = opts.keepPoints ? carryPoints(withKnown, current) : withKnown;
+    const prepared = prepare({ ...withPoints, source: "google_form", sourceRef: opts.sourceRef, version: latest.version, status: "draft" });
     assertMediaExist(tx, prepared);
     const hash = contentHash(prepared);
-    if (hash === latest.contentHash || hash === latest.importedHash) return { rubricId: existing.id, versionId: latest.id, outcome: "unchanged" as const };
+    const base = { rubricId: existing.id, diff: diffSheets(current, prepared) };
+    if (hash === latest.contentHash || hash === latest.importedHash || isUnchanged(current, prepared)) return { ...base, versionId: latest.id, outcome: "unchanged" as const };
     const target = { rubricId: existing.id };
     if (latest.status === "draft" && !isGraded(tx, latest.id)) {
-      // Never overwrite an admin's work: only a draft untouched since its own import is replaced.
-      if (latest.importedHash !== latest.contentHash) {
+      // Never overwrite an admin's work silently: only a draft untouched since its own import is replaced.
+      const edited = latest.importedHash !== latest.contentHash;
+      const choice = opts.onEditedDraft ?? "refuse";
+      if (edited && choice === "refuse") {
         throw new DomainError("draft_edited", `Draft v${latest.version} was edited after it was imported — publish or delete it before importing the form again.`);
       }
+      if (edited && choice === "ask") return { ...base, versionId: latest.id, outcome: "edited_draft" as const };
+      if (edited && choice === "keep") {
+        audit(tx, { actorId: actor.id, action: "rubric.import_kept", target: `rubric_version:${latest.id}`, meta: { ...target, sourceRef: opts.sourceRef } }, now);
+        return { ...base, versionId: latest.id, outcome: "kept_draft" as const };
+      }
+      const outcome = edited ? ("replaced_draft" as const) : ("updated_draft" as const);
       tx.update(rubricVersions).set({ content: prepared, contentHash: hash, importedHash: hash, updatedAt: now }).where(eq(rubricVersions.id, latest.id)).run();
-      audit(tx, { actorId: actor.id, action: "rubric.import", target: `rubric_version:${latest.id}`, meta: { ...target, outcome: "updated_draft", sourceRef: opts.sourceRef } }, now);
-      return { rubricId: existing.id, versionId: latest.id, outcome: "updated_draft" as const };
+      audit(tx, { actorId: actor.id, action: "rubric.import", target: `rubric_version:${latest.id}`, meta: { ...target, outcome, sourceRef: opts.sourceRef } }, now);
+      return { ...base, versionId: latest.id, outcome };
     }
     const version = latest.version + 1;
     const draft = { ...prepared, version };
@@ -398,7 +424,7 @@ export function saveImportedRubric(
       .get();
     tx.update(rubrics).set({ updatedAt: now }).where(eq(rubrics.id, existing.id)).run();
     audit(tx, { actorId: actor.id, action: "rubric.import", target: `rubric_version:${row.id}`, meta: { ...target, outcome: "new_version", version, sourceRef: opts.sourceRef } }, now);
-    return { rubricId: existing.id, versionId: row.id, outcome: "new_version" as const };
+    return { ...base, versionId: row.id, outcome: "new_version" as const };
   });
 }
 

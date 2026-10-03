@@ -1,8 +1,10 @@
 "use client";
 
-import { FileSearch, Link2, Save } from "lucide-react";
+import { DownloadCloud, FileSearch, Link2, Save } from "lucide-react";
 import { useActionState } from "react";
 import type { FormPreview, PreviewFormState, SettingsState } from "@/app/(app)/admin/tasks/[task]/settings/actions";
+import { SheetResult } from "@/app/(app)/admin/tasks/[task]/settings/SheetPanel";
+import type { SheetActionState } from "@/app/(app)/admin/tasks/sheet-actions";
 import { Table, Td, Th } from "@/components/data/DataTable";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,6 +24,11 @@ interface Props {
   saveMapping: (p: SettingsState, fd: FormData) => Promise<SettingsState>;
   saveSettings: (p: SettingsState, fd: FormData) => Promise<SettingsState>;
   previewForm: (p: PreviewFormState, fd: FormData) => Promise<PreviewFormState>;
+  /** "Load sheet": the pasted link → published sheet in use, in one step. */
+  loadSheet: (p: SheetActionState, fd: FormData) => Promise<SheetActionState>;
+  putInUse: (taskId: number, versionId: number) => Promise<{ error?: string; ok?: string }>;
+  /** The sheet in use and "Update from link". */
+  sheetPanel?: React.ReactNode;
 }
 
 function Note({ state }: { state: { ok?: string; error?: string } }) {
@@ -90,8 +97,9 @@ function PreviewTable({ preview }: { preview: FormPreview }) {
 }
 
 /** Task configuration: links (form / sheet / spec) with a parse preview, and grading options. */
-export function TaskSettingsForms({ taskId, readOnly, mapping, settings, specs, saveMapping, saveSettings, previewForm }: Props) {
+export function TaskSettingsForms({ taskId, readOnly, mapping, settings, specs, saveMapping, saveSettings, previewForm, loadSheet, putInUse, sheetPanel }: Props) {
   const [mapState, mapAction, mapPending] = useActionState(saveMapping, {});
+  const [loadState, loadAction, loading] = useActionState(loadSheet, {});
   const [setState, setAction, setPending] = useActionState(saveSettings, {});
   const [preview, previewAction, previewing] = useActionState(previewForm, {});
   return (
@@ -117,14 +125,20 @@ export function TaskSettingsForms({ taskId, readOnly, mapping, settings, specs, 
                 ))}
               </datalist>
             </div>
-            <div className="flex items-center gap-3">
-              <Button type="submit" size="sm" disabled={mapPending}>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" size="sm" formAction={loadAction} disabled={loading || mapPending} data-testid="load-sheet">
+                <DownloadCloud aria-hidden /> {loading ? "Loading the sheet…" : "Load sheet"}
+              </Button>
+              <Button type="submit" size="sm" variant="outline" disabled={mapPending || loading}>
                 <Link2 aria-hidden /> Save links
               </Button>
               <Note state={mapState} />
             </div>
+            <p className="text-xs text-ink-3">Load sheet reads the form, publishes it and makes it this task&apos;s grading sheet. Points are set in the app.</p>
+            <SheetResult state={loadState} taskId={taskId} choiceAction={loadAction} putInUse={putInUse} />
           </fieldset>
         </form>
+        {sheetPanel}
         <form action={previewAction} className="mt-4 border-t border-rule pt-4">
           <input type="hidden" name="taskId" value={taskId} />
           <Button type="submit" size="sm" variant="outline" disabled={previewing || !mapping.formUrl}>

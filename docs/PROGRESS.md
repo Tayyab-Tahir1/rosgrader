@@ -271,3 +271,15 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   The e2e AI base-URL override only works with NODE_ENV development/test + ROSGRADER_E2E=1 + a loopback http host.
 - **Also fixed**: the long-standing review.spec.ts:134 flake (a hover popover took the Escape; test-only fix).
 - **Follow-up**: the top bar overflows at 320 px with Large text (pre-existing shell layout).
+
+## 2026-10-03 — S17 grading sheets in one step — ACCEPTED, merged (PR #25)
+- **Evidence (supervisor, fresh checkout `891c806`)**: test:deploy 110 · drizzle-kit "No schema changes" (no migration) ·
+  web lint/typecheck · 1570 tests ✓ (also under test:clock at 3 dates) · build ✓ · e2e 122 + 8 (shared lock) · CI green.
+- **Built**: Load sheet (form link → parse → publish → assign, one transaction, audited); Update from link with a diff
+  and "Use the new version"; Publish → Use now; sheet status per task row ("Sheet vN", "Not loaded", "Link broken",
+  "Points missing") and Load all; points quick fill and a total preview.
+- **Review (Opus)**: 1 fix round. Redirect SSRF (followed redirects before the host check) → manual redirects with a
+  per-hop allowlist check, max 5 hops, final host checked before the status; "Keep my edits" is a no-op; re-loading
+  the same form shows the diff instead of switching; e2e seam is an allowlist (development/test + ROSGRADER_E2E=1).
+- **Follow-ups**: index audit_log (target, action) for the "Link broken" query (migration); share one e2e-seam helper
+  between lib/ai/providers.ts and lib/rubrics/form-source.ts.

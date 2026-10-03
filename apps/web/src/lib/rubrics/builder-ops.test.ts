@@ -11,6 +11,7 @@ import {
   newItem,
   removeColumn,
   removeItem,
+  quickFillGrid,
   updateItem,
 } from "./builder-ops";
 import { DEMO_RUBRIC } from "./demo";
@@ -72,5 +73,27 @@ describe("builder operations", () => {
     expect(g.rows.every((row) => !(grid.columns[0].id in row.points))).toBe(true);
     const r = withDerivedKeys(updateItem(r0, section.id, grid.id, () => g));
     expect(unitsOf(r).find((u) => u.row === "Axle height is 0.05 m")?.key).toBe(`${grid.title} [Axle height is 0.05 m]`);
+  });
+});
+
+describe("quickFillGrid (Yes = +x / No = 0)", () => {
+  const grid = (labels: string[]): GridItem => ({
+    id: "g",
+    type: "grid",
+    title: "Criteria",
+    columns: labels.map((label, i) => ({ id: `c-${i}`, label })),
+    rows: [0, 1].map((i) => ({ id: `r-${i}`, label: `Row ${i}`, key: "", keyNorm: "", required: true, points: { "c-0": 7, "c-1": 7 } })),
+  });
+
+  it("gives the “Yes” column x and every other column 0, on every row", () => {
+    const out = quickFillGrid(grid(["No", "Yes", "Partly"]), 2);
+    expect(out.rows.map((r) => r.points)).toEqual([
+      { "c-0": 0, "c-1": 2, "c-2": 0 },
+      { "c-0": 0, "c-1": 2, "c-2": 0 },
+    ]);
+  });
+
+  it("uses the first column when none is called Yes", () => {
+    expect(quickFillGrid(grid(["Done", "Not done"]), 1.5).rows[0].points).toEqual({ "c-0": 1.5, "c-1": 0 });
   });
 });
