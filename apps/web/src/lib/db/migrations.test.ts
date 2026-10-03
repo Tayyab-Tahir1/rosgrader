@@ -42,6 +42,15 @@ describe("migrations", () => {
     }
   });
 
+  it("journal entries are idx 0..n, each tag carries its idx, and `when` strictly increases (the migrator skips older ones)", () => {
+    const entries = journal.entries as { idx: number; tag: string; when: number }[];
+    entries.forEach((e, i) => {
+      expect(e.idx).toBe(i);
+      expect(e.tag.slice(0, 4)).toBe(String(i).padStart(4, "0"));
+      if (i > 0) expect(e.when).toBeGreaterThan(entries[i - 1].when);
+    });
+  });
+
   it("a fresh database migrates every entry and gets the governance tables and columns", () => {
     const sqlite = new Database(":memory:");
     migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
