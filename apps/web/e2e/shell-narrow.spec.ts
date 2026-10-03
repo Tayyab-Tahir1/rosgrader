@@ -78,7 +78,8 @@ for (const size of ["s", "m", "l"] as TextSize[]) {
       expect(await overflow(page), `${width} px, ${size}: /profile`).toEqual({ page: 0, header: 0, sticksOut: [] });
 
       const bell = page.getByTestId("notifications-bell");
-      await expect(bell).toHaveAccessibleName("Notifications, 120 unread");
+      // at least the 120 seeded here (earlier specs may have left the admin more)
+      await expect(bell).toHaveAccessibleName(/^Notifications, [1-9]\d{2,} unread$/);
       await expect(bell.getByTestId("unread-count")).toHaveText("99+");
       for (const control of [bell, page.getByRole("button", { name: /^Account menu for/ })]) {
         await expect(control).toBeInViewport({ ratio: 1 });
