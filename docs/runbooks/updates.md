@@ -35,7 +35,9 @@ rosgrader --update               # latest tag; or: rosgrader --update v0.10.0
 
 `--update` does, in order, logging to `shared/update.log`:
 
-1. takes the lock `shared/update.lock` (refuses if a previous update is half-done); refuses a target **older** than
+1. takes the lock `shared/update.lock` (refuses if a previous update is half-done, and while the web app's daily
+   cleanup holds `shared/cleanup.lock` with a live pid: "try again in a minute"; a stale cleanup lock is ignored and
+   left for the app to clear); refuses a target **older** than
    the running version or whose database schema is older than the database (use `--rollback` to go back);
 2. checks out the tag into `releases/<v>/`;
 3. `npm ci` for web and relay, the web build, the checker venv and its `requirements.txt` — **old version still
@@ -43,7 +45,8 @@ rosgrader --update               # latest tag; or: rosgrader --update v0.10.0
 4. **stops web** (aborting with nothing changed if the stop fails), then backs up the database to
    `pre-update-<old>-to-<new>-*.sqlite` and records it in `shared/restore-point`. Taking the backup after the stop
    means it holds every grade the old release saved;
-5. runs the migrations, switches `current`, installs the release's unit files and CLI, restarts `rosgrader.target`;
+5. runs the migrations and checks that the database is then at exactly the release's migration level (any other
+   level fails the update, which rolls back like a failed migration), switches `current`, installs the release's unit files and CLI, restarts `rosgrader.target`;
 6. waits (up to 90 s) for web `/healthz`, relay `/healthz` and checker `/health`;
 7. **if anything fails after step 4 starts** (including a failed `systemctl` call, Ctrl-C, SIGTERM or a dropped ssh
    session): first saves the live database as `failed-update-<old>-to-<new>-*.sqlite` (so grades the new release saved
@@ -53,10 +56,33 @@ rosgrader --update               # latest tag; or: rosgrader --update v0.10.0
    not happen. After a successful restore the lock records that, so running `recover` again only restarts. A build or stop failure changes
    nothing at all.
 
-Then it prunes to the last 3 releases (always keeping `current` and `previous`). The lock is released as soon as the
+Then it prunes to the last 3 releases (always keeping `current` and `previous`) and prunes the backups (newest 5
+update/rollback copies and 14 dailies kept, the restore point's backup always; see
+[deploy-newpc.md](deploy-newpc.md#backups-and-restore)). The lock is released as soon as the
 health check has passed; installing the new CLI and pruning afterwards only warn if they fail, so a healthy update
 never leaves a stale lock. `shared/restore-point` is written at that moment, so a failed attempt never replaces the
 record of the last good update.
+
+### What the first update to an S13 release changes on newpc
+
+Read this before the first `rosgrader --update` to a release that contains S13. The update itself works as above;
+in addition:
+
+- It installs `rosgrader-tailscaled.service` into `~/.config/systemd/user/` and reloads systemd, but does **not**
+  enable or start it. The app keeps running behind the `:8443` Funnel until you do the steps in
+  [move-server.md](move-server.md#stable-address-the-rosgrader-tailscale-node).
+- It installs `~/.local/bin/rosgrader-move` next to `~/.local/bin/rosgrader` (for `rosgrader export`, `import` and
+  `tailscale`).
+- After the switch, `prune_backups` runs for the first time. It keeps the newest 14 `daily-*`, the newest **5** of
+  `pre-update-*` / `pre-rollback-*` / `failed-update-*` together (a `.sqlite` and its `.sqlite.files` count as one),
+  every `manual-*` and always the backup named in `shared/restore-point`. Older update copies, which were kept
+  forever until now, are **deleted**. To keep one, rename it before updating, e.g.
+  `mv ~/Projects/rosgrader/shared/backups/pre-update-v0.9.0-to-v0.9.1-….sqlite ~/Projects/rosgrader/shared/backups/keep-pre-update-v0.9.0-to-v0.9.1-….sqlite`
+  (names that do not match the patterns are never touched).
+- The cleanup interlock is active: `--update`, `--rollback`, `backup` (and the timer's `backup --daily`), `export`
+  and `import` refuse while the web app's daily cleanup holds `shared/cleanup.lock` with a live pid ("try again in
+  a minute"). A lock with a dead pid, or a pid reused by another process (its start time in the lock differs from
+  `/proc/<pid>/stat`), is ignored and left for the app to clear.
 
 ## 3. Roll back
 
@@ -82,6 +108,8 @@ switch records a new restore point, so rolling back and forward repeatedly never
 | "a previous update did not finish" | The machine or the session died mid-update (SIGKILL, power loss). Run `rosgrader recover`: it reads target, previous and phase from the lock, saves the live database as `failed-update-*`, restores the restore point if migrations ran, returns to the previous release and clears the lock. If the interruption happened before anything was stopped it just clears the lock (`recover` or `unlock`). `rosgrader unlock` alone never undoes anything; use it only after checking by hand. Both refuse while the update's process is alive. |
 | "RESTORE FAILED" / "RESTORE ABORTED" | The live database was not touched (or could not be saved first). The services stay stopped and the lock stays. Fix the cause (disk space, permissions on `shared/backups`), then `rosgrader recover`. |
 | "cannot fetch tags … would clobber existing tag" | A release tag was moved on GitHub after newpc saw it. Do not deploy it. Find out who moved it; tags are immutable, so publish a new patch release instead. |
+| "the daily cleanup is running (pid N)" | The web app's 04:00 cleanup is deleting caches. Wait a minute and run the command again. |
+| "a previous update (target ) was interrupted while started" | A `rosgrader export` or `import` died (they take the same lock with an empty target). Nothing was migrated: check `systemctl --user start rosgrader-web` (an export stops web briefly), then `rosgrader unlock`. |
 | "build failed" | Nothing changed. The log's last lines are printed; the full output is in `shared/update.log`. Fix, tag a new patch release, update again. |
 | Rolled back, but health also fails | The lock stays. `rosgrader logs web`, `rosgrader status`; the env file or a unit may be wrong. |
 | Update succeeded, app misbehaves | `rosgrader --rollback` (read the data-loss warning). |

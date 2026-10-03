@@ -149,6 +149,10 @@ export function e2eServers({ microsoft }: { microsoft: boolean }): NonNullable<P
         E2E_FAKE_FORMS: "1",
         // in-memory Moodle for Publish (e2e/zz-go-live.spec.ts); never in production
         E2E_FAKE_MOODLE_PUBLISH: "1",
+        // Admin → Storage: `<DATA_DIR>/e2e-disk.json` stands in for the disk (lib/retention/usage.ts); never in production
+        E2E_FAKE_DISK: "1",
+        // no 04:00 cleanup in the middle of a run: specs start it themselves ("Run cleanup now")
+        ROSGRADER_RETENTION_SCHEDULE: "0",
         // Safe mode (S5): "0" leaves the decision to the admin setting, which starts as safe — so the whole suite runs
         // in safe mode (grades are test grades) with only the synthetic sandbox targets allowlisted.
         ROSGRADER_SAFE_MODE: "0",

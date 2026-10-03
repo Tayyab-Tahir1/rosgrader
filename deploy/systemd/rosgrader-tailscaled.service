@@ -1,0 +1,23 @@
+[Unit]
+Description=ROSGrader's own Tailscale node "rosgrader" (userspace networking; https://rosgrader.<tailnet>.ts.net)
+Documentation=file:%h/Projects/rosgrader/current/docs/runbooks/move-server.md
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+# A second tailscaled next to the machine's own, so the app's address belongs to the app and moves with it
+# (rosgrader export/import carry its state). Not part of rosgrader.target: app restarts and updates leave the node up.
+# Not enabled by install.sh: `systemctl --user enable --now rosgrader-tailscaled`, then `rosgrader tailscale up`.
+[Service]
+Type=simple
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStartPre=/bin/mkdir -p %h/Projects/rosgrader/shared/tailscale
+ExecStart=/usr/bin/env tailscaled --tun=userspace-networking --statedir=%h/Projects/rosgrader/shared/tailscale --socket=%h/Projects/rosgrader/shared/tailscale/tailscaled.sock --port=0
+Restart=on-failure
+RestartSec=5
+UMask=0077
+LimitCORE=0
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

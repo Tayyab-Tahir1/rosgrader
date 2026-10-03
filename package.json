@@ -7,7 +7,7 @@
   "scripts": {
     "release": "node scripts/release.mjs",
     "test:release": "node --test scripts/release-lib.test.mjs scripts/release.test.mjs",
-    "test:deploy": "node --test deploy/test/dbtool.test.mjs deploy/test/install.test.mjs deploy/test/rosgrader.test.mjs deploy/test/safety.test.mjs deploy/test/safety2.test.mjs deploy/test/units.test.mjs"
+    "test:deploy": "node --test deploy/test/dbtool.test.mjs deploy/test/install.test.mjs deploy/test/rosgrader.test.mjs deploy/test/safety.test.mjs deploy/test/safety2.test.mjs deploy/test/units.test.mjs deploy/test/move.test.mjs deploy/test/move2.test.mjs deploy/test/portability.test.mjs"
   },
   "engines": {
     "node": ">=20.9"

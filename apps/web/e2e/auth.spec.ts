@@ -92,7 +92,7 @@ test("signing out ends the session", async ({ page }) => {
   await signInAsAdmin(page);
   await page.getByRole("button", { name: /Account menu/ }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL(/\/login\?signedout=1$/);
   await page.goto("/admin/users");
   await expect(page).toHaveURL(/\/login/);
 });

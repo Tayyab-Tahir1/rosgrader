@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import multiprocessing
 import os
+import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -11,12 +15,28 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
-from .analyse import analyse, error_report
+from .analyse import WORK_PREFIX, analyse, error_report, remove_tree, sweep_stale_work, work_root
 from .models import Report
 from .sandbox import SandboxConfig, availability
 from .spec import SpecError, available_tasks, load_form, load_spec
 
-app = FastAPI(title="ROSGrader checker", version=__version__)
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # temp dirs of analyses killed by a crash or a restart (a timed-out child is cleaned up by its parent); a bad work
+    # root (e.g. someone else's /tmp/rosgrader-checker) must not crash-loop the service: analyses then report it
+    try:
+        removed = sweep_stale_work()
+        if removed:
+            log.info("removed %d stale work dir(s)", removed)
+    except (OSError, ValueError) as exc:
+        log.error("startup sweep of the work root failed: %s", exc)
+    yield
+
+
+log = logging.getLogger("checker")
+
+
+app = FastAPI(title="ROSGrader checker", version=__version__, lifespan=_lifespan)
 
 
 class AnalyseRequest(BaseModel):
@@ -58,9 +78,9 @@ def analyse_timeout() -> float:
         return 180.0
 
 
-def _child(conn: Connection, task_id: str, submission: str, peers: list[str], build: bool) -> None:
+def _child(conn: Connection, task_id: str, submission: str, peers: list[str], build: bool, work: str) -> None:
     try:
-        report = analyse(task_id, Path(submission), [Path(p) for p in peers], build=build)
+        report = analyse(task_id, Path(submission), [Path(p) for p in peers], build=build, tmp_root=Path(work))
         conn.send(report.model_dump_json())
     except BaseException as exc:  # noqa: BLE001 - reported to the parent as an error report
         conn.send(f"ERROR {type(exc).__name__}: {exc}"[:500])
@@ -74,19 +94,24 @@ def analyse_isolated(task_id: str, submission: Path, peers: list[Path], build: b
     timeout = analyse_timeout() if timeout is None else timeout
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_child, args=(child, task_id, str(submission), [str(p) for p in peers], build),
+    # the child works inside a dir the parent owns, so a child killed at the timeout leaves nothing behind
+    work = Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir=work_root()))
+    proc = ctx.Process(target=_child, args=(child, task_id, str(submission), [str(p) for p in peers], build, str(work)),
                        daemon=True)
-    proc.start()
-    child.close()
     try:
-        payload = parent.recv() if parent.poll(timeout) else None
-    except EOFError:
-        payload = "ERROR child exited without a report"
+        proc.start()
+        child.close()
+        try:
+            payload = parent.recv() if parent.poll(timeout) else None
+        except EOFError:
+            payload = "ERROR child exited without a report"
+        finally:
+            if proc.is_alive():
+                proc.kill()
+            proc.join(5)
+            parent.close()
     finally:
-        if proc.is_alive():
-            proc.kill()
-        proc.join(5)
-        parent.close()
+        remove_tree(work)
     if payload is None:
         return error_report(task_id, submission, "timeout", "analysis.timeout",
                             f"Analysis exceeded {timeout:g} s")

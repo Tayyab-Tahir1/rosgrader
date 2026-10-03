@@ -438,14 +438,28 @@ function failed(r: Extract<RunResult, { ok: false }>, archive: string, stage: st
 
 const STALE_TMP_MS = 60 * 60_000;
 
-/** Temp dirs (extractions, checker inputs) left by a crash or a killed server; normal runs clean up after themselves. */
-async function sweepStaleTmp(tmpRoot: string, now = Date.now()): Promise<void> {
+/**
+ * Temp dirs (extractions, checker inputs) left by a crash or a killed server; normal runs clean up after themselves.
+ * Also run by the daily cleanup (lib/retention), which passes `measure` to count the bytes freed.
+ */
+export async function sweepStaleTmp(
+  tmpRoot: string,
+  now = Date.now(),
+  measure?: (dir: string) => Promise<number>,
+): Promise<{ removed: number; bytes: number }> {
+  let removed = 0;
+  let bytes = 0;
   for (const name of await readdir(tmpRoot).catch(() => [] as string[])) {
     if (!/^(archive|checker)-/.test(name)) continue;
     const p = path.join(tmpRoot, name);
     const st = await lstat(p).catch(() => null);
-    if (st?.isDirectory() && now - st.mtimeMs > STALE_TMP_MS) await forceRemove(p);
+    if (st?.isDirectory() && now - st.mtimeMs > STALE_TMP_MS) {
+      if (measure) bytes += await measure(p);
+      await forceRemove(p);
+      removed += 1;
+    }
   }
+  return { removed, bytes };
 }
 
 /** rm -rf, after giving the owner rights back (extracted modes may be 000). */

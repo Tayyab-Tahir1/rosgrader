@@ -114,6 +114,8 @@ export const courses = sqliteTable(
     reviewerChosenAt: timestamp("reviewer_chosen_at"),
     createdAt: timestamp("created_at").notNull(),
     lastSyncedAt: timestamp("last_synced_at"),
+    archivedAt: timestamp("archived_at"), // S13: when it was archived (retention counts from here)
+    endsAt: timestamp("ends_at"), // S13: Moodle's course end date, if Moodle has one
   },
   (t) => [uniqueIndex("courses_moodle_course_id_unique").on(t.moodleCourseId)],
 );
@@ -226,6 +228,7 @@ export const submissions = sqliteTable(
     /** True while the parent task is removed from Moodle: the row is kept for history but not actionable. */
     stale: integer("stale", { mode: "boolean" }).notNull().default(false),
     syncedAt: timestamp("synced_at"),
+    filesPurgedAt: timestamp("files_purged_at"), // S13: cached files removed by retention (re-downloaded on open)
   },
   (t) => [uniqueIndex("submissions_task_student_unique").on(t.taskId, t.studentId)],
 );
@@ -755,10 +758,10 @@ export type MediaRow = typeof media.$inferSelect;
 export type RubricRow = typeof rubrics.$inferSelect;
 export type RubricVersionRow = typeof rubricVersions.$inferSelect;
 
-// S14: admins' Moodle connections (schema-access.ts). S19: workbook graders without an account and grades given
-// outside the app (schema-history.ts). S20: in-app notifications and email preferences (schema-notify.ts).
-// S21: graders' own AI keys and their usage (schema-ai.ts).
+// Split-out tables: S14 Moodle connections (access), S19 outside grades (history), S20 notifications, S21 graders'
+// AI keys and usage (ai), S13 cleanup runs (retention).
 export * from "./schema-access";
 export * from "./schema-ai";
 export * from "./schema-history";
 export * from "./schema-notify";
+export * from "./schema-retention";

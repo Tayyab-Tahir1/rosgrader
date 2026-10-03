@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
 import { headers } from "next/headers";
 import { TEXT_SCRIPT } from "@/components/theme/text-script";
@@ -22,7 +22,12 @@ export const metadata: Metadata = {
   title: { default: "ROSGrader", template: "%s · ROSGrader" },
   description: "Grading hub for IAS0220 Robot Guidance and Software.",
   robots: { index: false, follow: false },
+  // installable app (S13): app/manifest.ts is linked automatically
+  appleWebApp: { capable: true, title: "ROSGrader", statusBarStyle: "black-translucent" },
+  icons: { apple: "/icons/apple-touch-icon.png" },
 };
+
+export const viewport: Viewport = { themeColor: "#16191d" };
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   // Reading the per-request CSP nonce also makes every page dynamic, which nonce-based CSP requires.

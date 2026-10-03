@@ -51,6 +51,8 @@ case "$op" in
   level) if [ -f "$1" ]; then level "$1"; else echo 0; fi ;;
   backup) if [ -e "${base}/FAIL_BACKUP" ]; then echo "disk full" >&2; exit 1; fi; cp "$1" "$2" ;;
   migrate) n=$(grep -c '"tag"' "$WEBDIR/drizzle/meta/_journal.json")
+    # A test can make migrate land on the wrong level (a broken release).
+    if [ -f "${base}/MIGRATE_TO" ]; then n=$(cat "${base}/MIGRATE_TO"); fi
     if [ "$(level "$1" || echo 0)" -lt "$n" ]; then
       if [ -f "$1" ]; then sed -i.bak "s/^level=.*/level=$n/" "$1" && rm -f "$1.bak"; else echo "level=$n" > "$1"; fi
     fi

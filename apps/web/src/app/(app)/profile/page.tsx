@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/shell/AppShell";
+import { InstallHint } from "@/components/pwa/InstallHint";
 import { RoleBadge } from "@/components/shell/RoleBadge";
 import { requireUser } from "@/lib/auth/server";
 import { PRESETS } from "@/lib/ai/providers";
@@ -36,6 +37,7 @@ export default async function ProfilePage() {
             </div>
           ))}
         </dl>
+        <InstallHint />
         <GraderCodeForm current={user.graderCode} locked={user.role !== "admin" && !!user.graderCode} />
         <NotificationsForm prefs={emailPrefsOf(db, user.id)} isAdmin={user.role === "admin"} />
         <AppearanceSettings />

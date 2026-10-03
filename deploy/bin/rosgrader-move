@@ -1,0 +1,546 @@
+#!/usr/bin/env bash
+# rosgrader-move — move ROSGrader to another machine (export / import) and drive its own Tailscale node.
+# Called by `rosgrader export|import|tailscale`; see docs/runbooks/move-server.md.
+#
+#   export [--out FILE]                    stop web briefly, write one encrypted archive (DB, data, env, node state)
+#   import FILE [--force] [--no-tailscale] restore such an archive after `install.sh --no-update`, then deploy it
+#   tailscale up|serve [--funnel] | status|down   the "rosgrader" node run by rosgrader-tailscaled.service
+#
+# Archive format (.rgx): `age -p` output when age is installed, otherwise one header line
+#   RGX1 openssl-aes-256-cbc-pbkdf2-sha256 iter=600000 macsalt=<32 hex> hmac-sha256=<64 hex>
+# followed by `openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt` output (encryption key: PBKDF2-SHA256 with
+# openssl's own random salt). Encrypt-then-MAC: the HMAC-SHA256 covers the whole ciphertext, with a key derived
+# separately (PBKDF2-SHA256, 600000 rounds, the independent random macsalt), and is checked before any decryption.
+# Secrets (passphrase, auth key) are read from the terminal only, never from argv or the environment; tests pass a
+# file descriptor number in RG_PASSPHRASE_FD / RG_CONFIRM_FD instead (that forces the openssl format).
+set -euo pipefail
+set +x
+umask 077
+export LC_ALL=C
+
+ROOT=${ROSGRADER_ROOT:-$HOME/Projects/rosgrader}
+RELEASES=$ROOT/releases
+CURRENT=$ROOT/current
+SHARED=$ROOT/shared
+DATA=$SHARED/data
+DB=$DATA/rosgrader.sqlite
+LOG=$SHARED/update.log
+LOCK=$SHARED/update.lock
+CLEANUP_LOCK=$SHARED/cleanup.lock
+TS_DIR=$SHARED/tailscale
+SOCK=$TS_DIR/tailscaled.sock
+CONF_DIR=${RG_CONF_DIR:-$HOME/.config/rosgrader}
+ENV_FILE=$CONF_DIR/env
+SYSTEMCTL=${RG_SYSTEMCTL:-systemctl}
+TAILSCALE=${RG_TAILSCALE:-tailscale}
+AGE=${RG_AGE:-age}
+WEB_PORT=${RG_WEB_PORT:-7810}
+TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+ITER=600000
+FORMAT='RGX1 openssl-aes-256-cbc-pbkdf2-sha256'
+INSTANCE_KEYS="DATA_DIR CHECKER_DATA_ROOT CHECKER_PORT CHECKER_URL ROSGRADER_RELAY_URL CHECKER_WORK_ROOT CHECKER_TASKS_DIR CHECKER_FORMS_DIR"
+# Keys an archive may set: the ones the web app, the relay, the checker and install.sh read. Anything else (runtime knobs
+# such as PYTHONPYCACHEPREFIX, NODE_ICU_DATA or TMPDIR that change what gets loaded or where) is dropped on import.
+ALLOW_KEY_RE='^(ROSGRADER_[A-Z0-9_]+|RELAY_[A-Z0-9_]+|CHECKER_[A-Z0-9_]+|MOODLE_[A-Z0-9_]+|SMTP_[A-Z0-9_]+|MAIL_[A-Z0-9_]+|MS_(TENANT_ID|CLIENT_ID|CLIENT_SECRET|AUTHORITY)|GOOGLE_SA_JSON)$'
+# Second layer, checked first: keys an archive may never set (the whole archive is refused). They would change what
+# the services or this CLI execute or trust, or switch on development / test behaviour.
+DENY_KEY_RE='^(PATH|NODE_OPTIONS|NODE_PATH|NODE_ENV|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|LD_.*|DYLD_.*|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|PYTHONUSERBASE|PYTHONWARNINGS|BASH_ENV|ENV|HOME|SHELL|BROWSER|OPENSSL_CONF|OPENSSL_MODULES|GCONV_PATH|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|NODE_USE_ENV_PROXY|LOCPATH|HOSTALIASES|NODE_COMPILE_CACHE|NODE_REDIRECT_WARNINGS|PYTHONINSPECT|ROSGRADER_ROOT|ROSGRADER_DEV_LOGIN|ROSGRADER_E2E|ROSGRADER_AI_PRESET_BASE_URL_OVERRIDE|MAIL_TRANSPORT|MAIL_DEV_KEEP_TOKENS|RELAY_TRACE_PROOFS|CHECKER_UPDATE_GOLDEN|TEST_NOW|E2E_.*|RG_.*)$'
+MIN_TAILSCALE=1.60.0
+MAX_ITER=2000000   # an archive header may not make import run an unbounded key derivation
+
+# Resolve our own location through symlinks: the sibling `rosgrader` runs the update after an import.
+SELF=$0
+case $SELF in */*) ;; *) SELF=$(command -v -- "$SELF" || printf '%s' "$SELF") ;; esac
+while [ -L "$SELF" ]; do
+  link=$(readlink "$SELF")
+  case $link in /*) SELF=$link ;; *) SELF=$(dirname "$SELF")/$link ;; esac
+done
+HERE=$(cd "$(dirname "$SELF")" && pwd)
+
+LOCK_HELD=0
+WEB_STOPPED=0
+STAGE=""
+TMP_OUT=""
+KEY_DIR=""
+SECRET=""
+
+stamp() { date '+%Y-%m-%dT%H:%M:%S%z'; }
+file_stamp() { date '+%Y%m%d-%H%M%S'; }
+log() { mkdir -p "$SHARED" && printf '%s %s\n' "$(stamp)" "$*" >>"$LOG"; }
+info() { printf '%s\n' "$*"; log "$*"; }
+warn() { printf 'rosgrader: %s\n' "$*" >&2; log "WARN $*"; }
+die() { warn "$*"; exit 1; }
+sctl() { "$SYSTEMCTL" --user "$@"; }
+
+usage() {
+  echo "Usage: rosgrader export|import|tailscale ..."
+  sed -n '5,7p' "$SELF" | sed 's/^# */  /'
+}
+
+cleanup() {
+  local code=$?
+  set +e
+  trap '' INT TERM HUP
+  SECRET=""
+  if [ "$WEB_STOPPED" = 1 ]; then
+    sctl start rosgrader-web || warn "could not start rosgrader-web again: run 'systemctl --user start rosgrader-web'"
+  fi
+  [ -n "$TMP_OUT" ] && rm -f -- "$TMP_OUT"
+  [ -n "$STAGE" ] && [ -d "$STAGE" ] && rm -rf -- "${STAGE:?}"
+  [ -n "$KEY_DIR" ] && [ -d "$KEY_DIR" ] && rm -rf -- "${KEY_DIR:?}"
+  [ "$LOCK_HELD" = 1 ] && rm -rf -- "${LOCK:?}"
+  return "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# ---- small tools --------------------------------------------------------------------------------------------------
+
+ver_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]; }
+
+if command -v sha256sum >/dev/null 2>&1; then SHA256=(sha256sum); else SHA256=(shasum -a 256); fi
+
+# "<hex>  ./path" for every regular file under $1 except MANIFEST, in a fixed order.
+make_manifest() {
+  (cd "$1" && find . -type f ! -path ./MANIFEST -print0 | LC_ALL=C sort -z | xargs -0 "${SHA256[@]}")
+}
+
+current_version() { if [ -L "$CURRENT" ]; then basename "$(readlink "$CURRENT")"; fi; }
+
+dbtool() {
+  local rel=$1
+  shift
+  if [ -n "${RG_DBTOOL:-}" ]; then "$RG_DBTOOL" "$rel" "$@"; else node "$rel/deploy/dbtool.cjs" "$rel" "$@"; fi
+}
+
+preflight() {
+  local v
+  v=$(node -p 'process.versions.node' 2>/dev/null || true)
+  ver_ge "${v:-0}" 20.9.0 || die "Node >= 20.9 is required (found ${v:-none}); install it system-wide first"
+  v=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || true)
+  ver_ge "${v:-0}" 3.10.0 || die "Python >= 3.10 is required (found ${v:-none})"
+  command -v "${RG_BWRAP:-bwrap}" >/dev/null 2>&1 \
+    || warn "WARNING: bubblewrap (bwrap) is not installed: the checker cannot build submissions (sudo apt install bubblewrap)"
+}
+
+# Same rule as in rosgrader: with start= and /proc/<pid>/stat, live means field 22 (after the LAST ')') matches.
+cleanup_pid() {
+  local p t f
+  p=$(sed -n 's/^pid=//p' "$CLEANUP_LOCK/state" 2>/dev/null | head -n 1 || true)
+  t=$(sed -n 's/^start=//p' "$CLEANUP_LOCK/state" 2>/dev/null | head -n 1 || true)
+  f=${RG_PROC_ROOT:-/proc}/$p/stat
+  [[ $p =~ ^[0-9]+$ ]] || return 1
+  if [[ $t =~ ^[0-9]+$ ]] && [ -r "$f" ]; then
+    [ "$(sed -n '1s/.*) //p' "$f" | cut -d' ' -f20)" = "$t" ] && printf '%s' "$p"
+    return
+  fi
+  kill -0 "$p" 2>/dev/null && printf '%s' "$p"
+}
+
+# sweep_stale NAME... — remove our own staging dirs in shared/ (plaintext secrets and data) left by a crash more than
+# an hour ago. Real directories only (find -type d never follows or matches a symlink), owned by this user.
+sweep_stale() {
+  local d n args=()
+  [ -d "$SHARED" ] || return 0
+  for n in "$@"; do args+=(-o -name "$n"); done
+  while IFS= read -r d; do
+    [ -n "$d" ] && [ -d "$d" ] && [ ! -L "$d" ] || continue
+    rm -rf -- "${d:?}" && log "removed a stale staging dir ${d##*/}"
+  done < <(find "${SHARED:?}" -mindepth 1 -maxdepth 1 -type d \( "${args[@]:1}" \) -user "$(id -u)" -mmin +60 -print 2>/dev/null || true)
+}
+
+# The same mkdir lock as `rosgrader --update`: an export or import never overlaps an update, a rollback or the cleanup.
+take_lock() {
+  local pid
+  mkdir -p "$SHARED"
+  mkdir "$LOCK" 2>/dev/null \
+    || die "an update, rollback or export is in progress, or one was interrupted (see 'rosgrader status'); not starting"
+  if pid=$(cleanup_pid); then rm -rf -- "${LOCK:?}"; die "the daily cleanup is running (pid $pid); try again in a minute"; fi
+  LOCK_HELD=1
+  sweep_stale '.export.*' '.import.*' '.tskey.*'   # we hold the lock: no export or import is running
+  # phase=started: if this process dies, `rosgrader recover` / `unlock` only clear the lock (nothing to roll back).
+  printf 'pid=%s\nkind=%s\ntarget=\nphase=started\n' "$$" "$1" >"$LOCK/state"
+}
+
+release_lock() { rm -rf -- "${LOCK:?}"; LOCK_HELD=0; }
+
+# read_secret PROMPT — into SECRET, from the terminal (or fd RG_PASSPHRASE_FD). Never echoed, never exported.
+read_secret() {
+  local fd=${RG_PASSPHRASE_FD:-}
+  printf '%s' "$1" >&2
+  if [ -n "$fd" ]; then
+    [[ $fd =~ ^[0-9]+$ ]] || die "RG_PASSPHRASE_FD must be a file descriptor number"
+    IFS= read -r -u "$fd" SECRET || SECRET=""
+  else
+    [ -r /dev/tty ] || die "no terminal to read the secret from"
+    IFS= read -r -s SECRET </dev/tty || SECRET=""
+  fi
+  printf '\n' >&2
+}
+
+# confirm WORD PROMPT — succeeds only if WORD is typed exactly.
+confirm() {
+  local fd=${RG_CONFIRM_FD:-} answer=""
+  printf '%s\nType %s to continue: ' "$2" "$1" >&2
+  if [ -n "$fd" ]; then
+    [[ $fd =~ ^[0-9]+$ ]] || die "RG_CONFIRM_FD must be a file descriptor number"
+    IFS= read -r -u "$fd" answer || answer=""
+  else
+    IFS= read -r answer </dev/tty || answer=""
+  fi
+  [ "$answer" = "$1" ]
+}
+
+use_age() { [ -z "${RG_PASSPHRASE_FD:-}" ] && command -v "$AGE" >/dev/null 2>&1; }
+
+# hmac FILE OFFSET SALT ITER [EXPECTED] — HMAC-SHA256 of FILE from OFFSET on; the passphrase arrives on fd 3.
+# With EXPECTED it compares in constant time and only sets the exit status.
+hmac() {
+  node -e '
+const fs = require("fs"), c = require("crypto");
+const [file, off, salt, iter, expect] = process.argv.slice(1);
+const pass = fs.readFileSync(3, "utf8").replace(/\n$/, "");
+const h = c.createHmac("sha256", c.pbkdf2Sync(pass, Buffer.from(salt, "hex"), Number(iter), 32, "sha256"));
+const fd = fs.openSync(file, "r"), buf = Buffer.alloc(1 << 20);
+let pos = Number(off), n;
+while ((n = fs.readSync(fd, buf, 0, buf.length, pos)) > 0) { h.update(buf.subarray(0, n)); pos += n; }
+const mac = h.digest();
+if (expect !== undefined) process.exit(expect.length === 64 && c.timingSafeEqual(mac, Buffer.from(expect, "hex")) ? 0 : 1);
+process.stdout.write(mac.toString("hex"));' "$@" 3< <(printf '%s\n' "$SECRET")
+}
+
+# ---- export -------------------------------------------------------------------------------------------------------
+
+# copy_entries SRC DST — top-level entries of SRC except the live DB files, tmp/ and sockets/symlinks.
+copy_entries() {
+  local e name
+  mkdir -p "$2"
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$e" ] || continue
+    name=${e##*/}
+    case $name in rosgrader.sqlite | rosgrader.sqlite-* | tmp | tailscaled.sock) continue ;; esac
+    [ -L "$e" ] || [ -S "$e" ] || [ -p "$e" ] && continue
+    cp -Rp -- "$e" "$2/" || return 1
+  done
+}
+
+cmd_export() {
+  local out="" outdir cur n hdr salt mac size
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --out) out=${2:?--out needs a file}; shift 2 ;;
+      *) die "export: unknown argument '$1' (usage: rosgrader export [--out FILE])" ;;
+    esac
+  done
+  preflight
+  cur=$(current_version)
+  [ -n "$cur" ] || die "nothing is deployed here; nothing to export"
+  [[ $cur =~ $TAG_RE ]] || die "the current release '$cur' is not a release tag"
+  [ -f "$DB" ] || die "no database at $DB"
+  [ -f "$ENV_FILE" ] || die "no env file at $ENV_FILE"
+  if [ -z "$out" ]; then mkdir -p "$SHARED/exports"; out=$SHARED/exports/rosgrader-$cur-$(file_stamp).rgx; fi
+  [ ! -L "$out" ] && [ ! -e "$out" ] || die "$out already exists (or is a symlink); choose a new file"
+  outdir=$(dirname "$out")
+  [ -d "$outdir" ] && [ -w "$outdir" ] || die "cannot write to $outdir"
+  take_lock export
+
+  if use_age; then
+    info "encrypting with age: it asks for the passphrase itself (use 12+ characters)"
+  else
+    read_secret "Passphrase for the archive (12+ characters): "
+    [ "${#SECRET}" -ge 12 ] || die "the passphrase must be at least 12 characters"
+    local first=$SECRET
+    read_secret "Repeat the passphrase: "
+    [ "$first" = "$SECRET" ] || { first=""; die "the passphrases do not match"; }
+    first=""
+  fi
+
+  STAGE=$(mktemp -d "$SHARED/.export.XXXXXX")
+  mkdir -p "$STAGE/p/db" "$STAGE/p/data"
+  info "stopping rosgrader-web for a consistent copy"
+  sctl stop rosgrader-web || die "could not stop rosgrader-web; nothing was exported"
+  WEB_STOPPED=1
+  dbtool "$RELEASES/$cur" backup "$DB" "$STAGE/p/db/rosgrader.sqlite" || die "database backup failed; nothing was exported"
+  copy_entries "$DATA" "$STAGE/p/data" || die "copying $DATA failed; nothing was exported"
+  cp -- "$ENV_FILE" "$STAGE/p/env"
+  if [ -d "$TS_DIR" ]; then copy_entries "$TS_DIR" "$STAGE/p/tailscale" || die "copying $TS_DIR failed"; fi
+  sctl start rosgrader-web || warn "could not start rosgrader-web again: run 'systemctl --user start rosgrader-web'"
+  WEB_STOPPED=0
+  info "rosgrader-web is running again; packing and encrypting"
+
+  n=$(find "$STAGE/p" ! -type f ! -type d | wc -l | tr -d ' ')
+  if [ "$n" != 0 ]; then
+    warn "skipping $n symlink(s) or special file(s) in the data (only regular files are exported)"
+    find "$STAGE/p" ! -type f ! -type d -exec rm -f -- {} +
+  fi
+  printf 'tag=%s\nsha=%s\n' "$cur" "$(git -C "$RELEASES/$cur" rev-parse --short HEAD 2>/dev/null || echo unknown)" >"$STAGE/p/VERSION"
+  make_manifest "$STAGE/p" >"$STAGE/p/MANIFEST"
+
+  TMP_OUT=$(mktemp "$outdir/.rosgrader-export.XXXXXX")
+  if use_age; then
+    (cd "$STAGE/p" && COPYFILE_DISABLE=1 tar -cf - .) | "$AGE" -p -o "$TMP_OUT" || die "encryption failed"
+  else
+    salt=$(openssl rand -hex 16)
+    hdr="$FORMAT iter=$ITER macsalt=$salt hmac-sha256="
+    printf '%s%064d\n' "$hdr" 0 >"$TMP_OUT"
+    (cd "$STAGE/p" && COPYFILE_DISABLE=1 tar -cf - .) \
+      | openssl enc -aes-256-cbc -pbkdf2 -iter "$ITER" -salt -pass fd:3 3< <(printf '%s\n' "$SECRET") >>"$TMP_OUT" \
+      || die "encryption failed"
+    mac=$(hmac "$TMP_OUT" "$((${#hdr} + 65))" "$salt" "$ITER") || die "computing the MAC failed"
+    [[ $mac =~ ^[0-9a-f]{64}$ ]] || die "computing the MAC failed"
+    printf '%s%s\n' "$hdr" "$mac" | dd of="$TMP_OUT" conv=notrunc 2>/dev/null || die "writing the header failed"
+  fi
+  SECRET=""
+  chmod 600 "$TMP_OUT"
+  [ ! -L "$out" ] && [ ! -e "$out" ] || die "$out appeared meanwhile; not overwriting it"
+  mv -f -- "$TMP_OUT" "$out"
+  TMP_OUT=""
+  size=$(du -h "$out" | cut -f1)
+  info "export written: $out ($size)"
+  echo "It holds secrets, student data and the node identity: copy it to the new machine, import it, then delete it."
+}
+
+# ---- import -------------------------------------------------------------------------------------------------------
+
+has_data() {
+  [ -L "$CURRENT" ] || [ -e "$DB" ] || [ -n "$(ls -A "$DATA" 2>/dev/null)" ]
+}
+
+# Decrypt $1 into $STAGE/archive.tar. The MAC is checked first: a wrong passphrase or a changed byte stops here.
+decrypt() {
+  local file=$1 hdr re iter salt mac
+  hdr=$(head -c 256 "$file" | head -n 1 | tr -d '\000' || true)
+  if [[ $hdr == age-encryption.org/* ]]; then
+    command -v "$AGE" >/dev/null 2>&1 || die "this archive was made with age; install age (sudo apt install age) to import it"
+    "$AGE" -d -o "$STAGE/archive.tar" "$file" || die "wrong passphrase, or the file was changed; nothing was restored"
+    return 0
+  fi
+  re="^$FORMAT iter=([0-9]{6,8}) macsalt=([0-9a-f]{32}) hmac-sha256=([0-9a-f]{64})\$"
+  [[ $hdr =~ $re ]] || die "$file is not a ROSGrader export"
+  iter=${BASH_REMATCH[1]} salt=${BASH_REMATCH[2]} mac=${BASH_REMATCH[3]}
+  [ "$iter" -le "$MAX_ITER" ] || die "the archive asks for $iter key-derivation rounds (at most $MAX_ITER rounds are accepted); refusing it"
+  read_secret "Passphrase of the archive: "
+  hmac "$file" "$((${#hdr} + 1))" "$salt" "$iter" "$mac" || die "wrong passphrase, or the file was changed; nothing was restored"
+  tail -c +"$((${#hdr} + 2))" "$file" \
+    | openssl enc -d -aes-256-cbc -pbkdf2 -iter "$iter" -pass fd:3 -out "$STAGE/archive.tar" 3< <(printf '%s\n' "$SECRET") \
+    || die "decryption failed; nothing was restored"
+  SECRET=""
+}
+
+# Refuse anything but regular files and directories inside the allowlisted top-level names, before extracting.
+check_listing() {
+  local tarf=$1 line name
+  while IFS= read -r line; do
+    case $line in -* | d*) ;; *) die "the archive contains a link or special file; refusing it" ;; esac
+    case $line in *" link to "* | *" -> "*) die "the archive contains a link; refusing it" ;; esac
+  done < <(tar -tvf "$tarf")
+  while IFS= read -r name; do
+    case $name in /*) die "the archive contains an absolute path; refusing it" ;; esac
+    case "/$name/" in */../*) die "the archive contains a '..' path; refusing it" ;; esac
+    name=${name#./}
+    case $name in "" | . | VERSION | MANIFEST | env | db | db/ | db/rosgrader.sqlite | data | data/* | tailscale | tailscale/*) ;;
+      *) die "the archive contains an unexpected member; refusing it" ;; esac
+  done < <(tar -tf "$tarf")
+}
+
+# Strict parse of the archived env: KEY=value lines (one per key), # comments, blank lines. Prints the kept lines;
+# the names of the keys not on the allowlist are collected in DROPPED.
+DROPPED=""
+parse_archived_env() {
+  local line key seen=" " re='^[A-Z][A-Z0-9_]*=' no=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    no=$((no + 1))
+    case $line in *$'\r'*) die "the archived env file has an invalid line $no; refusing the archive" ;; esac
+    case $line in "" | "#"*) printf '%s\n' "$line"; continue ;; esac
+    [[ $line =~ $re ]] || die "the archived env file has an invalid line $no; refusing the archive"
+    # systemd's EnvironmentFile joins a line ending in a backslash with the next one.
+    case $line in *\\) die "the archived env file has a value ending in a backslash (line $no); refusing the archive" ;; esac
+    key=${line%%=*}
+    [[ $key =~ $DENY_KEY_RE ]] && die "the archived env file may not set $key (line $no); refusing the archive"
+    case $seen in *" $key "*) die "the archived env file sets $key twice; refusing the archive" ;; esac
+    seen="$seen$key "
+    case " $INSTANCE_KEYS " in *" $key "*) continue ;; esac
+    if ! [[ $key =~ $ALLOW_KEY_RE ]]; then DROPPED="$DROPPED $key"; continue; fi
+    printf '%s\n' "$line"
+  done <"$1"
+}
+
+# Write the merged env: the archive's lines plus this machine's instance keys (from the env install.sh created).
+write_env() {
+  local merged=$1 key line tmp
+  for key in $INSTANCE_KEYS; do
+    line=$(grep -m 1 "^$key=" "$ENV_FILE" 2>/dev/null || true)
+    case $line in *$'\r'*) line="" ;; esac
+    if [ -n "$line" ]; then printf '%s\n' "$line" >>"$merged"; fi
+  done
+  tmp=$(mktemp "$CONF_DIR/.env.XXXXXX")
+  cat -- "$merged" >"$tmp"
+  chmod 600 "$tmp"
+  mv -f -- "$tmp" "$ENV_FILE"
+}
+
+cmd_import() {
+  local file="" force=0 tailscale=1 x tag sha aside="" restore_ts=0 code=0 key
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --force) force=1; shift ;;
+      --no-tailscale) tailscale=0; shift ;;
+      -*) die "import: unknown option '$1' (usage: rosgrader import FILE [--force] [--no-tailscale])" ;;
+      *) [ -z "$file" ] || die "import takes one file"; file=$1; shift ;;
+    esac
+  done
+  preflight
+  [ -n "$file" ] || die "usage: rosgrader import FILE [--force] [--no-tailscale]"
+  [ -f "$file" ] && [ ! -L "$file" ] || die "$file is not a regular file"
+  [ -f "$ENV_FILE" ] || die "no $ENV_FILE yet: run deploy/install.sh --no-update on this machine first"
+  if has_data; then
+    [ "$force" = 1 ] || die "this machine already has data (a deployment, a database or files in $DATA). Use --force to replace it."
+    confirm REPLACE "This REPLACES the deployment, database, files and env on this machine (the old ones are moved to $SHARED/replaced-*)." \
+      || die "not confirmed; nothing was changed"
+  else
+    force=0
+  fi
+  take_lock import
+
+  STAGE=$(mktemp -d "$SHARED/.import.XXXXXX")
+  decrypt "$file"
+  check_listing "$STAGE/archive.tar"
+  x=$STAGE/x
+  mkdir "$x"
+  tar -xf "$STAGE/archive.tar" -C "$x" --no-same-owner --no-same-permissions || die "unpacking failed; nothing was restored"
+  rm -f -- "$STAGE/archive.tar"
+  [ -z "$(find "$x" ! -type f ! -type d | head -n 1)" ] || die "the archive unpacked a link or special file; refusing it"
+  [ -z "$(find "$x" -type f -links +1 | head -n 1)" ] || die "the archive unpacked a hard link; refusing it"
+  [ -f "$x/MANIFEST" ] && [ -f "$x/VERSION" ] && [ -f "$x/env" ] && [ -f "$x/db/rosgrader.sqlite" ] \
+    || die "the archive is incomplete (MANIFEST, VERSION, env and db are required)"
+  make_manifest "$x" | cmp -s - "$x/MANIFEST" || die "the files do not match the archive's MANIFEST; nothing was restored"
+  tag=$(sed -n 's/^tag=//p' "$x/VERSION" | head -n 1)
+  sha=$(sed -n 's/^sha=//p' "$x/VERSION" | head -n 1)
+  [[ $tag =~ $TAG_RE ]] || die "the archive's VERSION does not name a release tag; refusing it"
+  [[ $sha =~ ^([0-9a-f]{4,40}|unknown)$ ]] || sha=unknown
+  parse_archived_env "$x/env" >"$STAGE/env.merged"
+  for key in $DROPPED; do info "not imported: $key"; done
+
+  if [ -d "$x/tailscale" ]; then
+    if [ "$tailscale" = 1 ]; then
+      confirm MOVED "The archive holds the Tailscale node 'rosgrader'. Two machines with the same node identity fight over it: STOP IT ON THE OLD MACHINE FIRST (systemctl --user disable --now rosgrader-tailscaled)." \
+        || die "the old node was not confirmed stopped; nothing was restored (or use --no-tailscale)"
+      restore_ts=1
+    else
+      info "--no-tailscale: the node state in the archive is not restored"
+    fi
+  fi
+
+  # Every refusal comes before the first change to this machine.
+  if [ "$restore_ts" = 1 ]; then
+    [ ! -S "$SOCK" ] || die "rosgrader-tailscaled is running on this machine; stop it first (systemctl --user disable --now rosgrader-tailscaled). Nothing was changed."
+    if [ "$force" = 0 ] && [ -n "$(ls -A "$TS_DIR" 2>/dev/null)" ]; then
+      die "$TS_DIR already holds a node state; move it away first, or use --force (it is kept aside) or --no-tailscale. Nothing was changed."
+    fi
+  fi
+  info "importing $tag (sha $sha) from $(basename "$file")"
+  if [ "$force" = 1 ]; then
+    sctl stop rosgrader.target || die "could not stop the services; nothing was changed"
+    aside=$SHARED/replaced-$(file_stamp)
+    mkdir -p "$aside"
+    [ -d "$DATA" ] && mv -- "$DATA" "$aside/data"
+    cp -p -- "$ENV_FILE" "$aside/env"
+    if [ "$restore_ts" = 1 ] && [ -d "$TS_DIR" ]; then mv -- "$TS_DIR" "$aside/tailscale"; fi
+    rm -f -- "$CURRENT" "$ROOT/previous"
+    info "the old data is kept in $aside (delete it once the import is verified)"
+  fi
+  write_env "$STAGE/env.merged"
+  mkdir -p "$DATA"
+  chmod 700 "$SHARED" "$DATA"
+  if [ -d "$x/data" ]; then cp -Rp -- "$x/data/." "$DATA/"; fi
+  rm -f -- "$DB-wal" "$DB-shm"
+  cp -p -- "$x/db/rosgrader.sqlite" "$DB.import.tmp" && mv -f -- "$DB.import.tmp" "$DB"
+  if [ "$restore_ts" = 1 ]; then
+    mkdir -p "$TS_DIR" && chmod 700 "$TS_DIR"
+    cp -Rp -- "$x/tailscale/." "$TS_DIR/"
+  fi
+  rm -rf -- "${STAGE:?}"
+  STAGE=""
+  release_lock
+  if [ "$restore_ts" = 1 ]; then x="env and node state"; else x="env"; fi
+  info "restored the database, data and $x; deploying $tag"
+
+  "$HERE/rosgrader" --update "$tag" || code=$?
+  echo
+  "$HERE/rosgrader" status || true
+  if [ "$code" = 0 ]; then
+    info "import finished: $tag is running. Delete the archive file now that it is imported."
+    [ "$restore_ts" = 1 ] && echo "Start the node: systemctl --user enable --now rosgrader-tailscaled && rosgrader tailscale status"
+  else
+    warn "the import restored the data but deploying $tag failed (exit $code); see 'rosgrader logs' and docs/runbooks/move-server.md"
+  fi
+  return "$code"
+}
+
+# ---- tailscale ----------------------------------------------------------------------------------------------------
+
+ts() { "$TAILSCALE" "--socket=$SOCK" "$@"; }
+
+# ts_serve 1|0 — serve :443 -> web inside the tailnet; with 1 also open it to the internet (Funnel).
+ts_serve() {
+  ts serve --bg --https=443 "http://127.0.0.1:$WEB_PORT" || die "tailscale serve failed"
+  if [ "$1" = 0 ]; then
+    info "https://rosgrader.<tailnet>.ts.net serves 127.0.0.1:$WEB_PORT inside the tailnet only. To open it to the internet: rosgrader tailscale serve --funnel"
+    return 0
+  fi
+  info "NOTICE: Funnel makes ROSGrader reachable from the public internet at https://rosgrader.<tailnet>.ts.net (rosgrader tailscale serve without --funnel keeps it inside the tailnet)"
+  ts funnel --bg 443 || die "tailscale funnel failed (is Funnel allowed for tag:rosgrader in the tailnet policy?)"
+  info "https://rosgrader.<tailnet>.ts.net now serves 127.0.0.1:$WEB_PORT (funnel on :443)"
+}
+
+cmd_tailscale() {
+  local sub=${1:-} v funnel=0
+  [ $# -gt 0 ] && shift
+  case $sub in up | status | down | serve) ;; *) usage >&2; exit 2 ;; esac
+  while [ $# -gt 0 ]; do
+    case $sub:$1 in
+      up:--funnel | serve:--funnel) funnel=1; shift ;;
+      up:--no-funnel | serve:--no-funnel) funnel=0; shift ;;   # the old opt-out, now the default
+      *) die "tailscale $sub: unknown argument '$1'" ;;
+    esac
+  done
+  sweep_stale '.tskey.*'
+  [ -d "$LOCK" ] || sweep_stale '.export.*' '.import.*'   # never while an export or import may be running
+  [ -e "$SOCK" ] || die "no tailscaled socket at $SOCK: start the node first with 'systemctl --user enable --now rosgrader-tailscaled'"
+  case $sub in
+    status) ts status && ts funnel status ;;
+    down) ts down ;;
+    serve) ts_serve "$funnel" ;;
+    up)
+      v=$("$TAILSCALE" version 2>/dev/null | head -n 1 | tr -d ' ')
+      [[ $v =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] && ver_ge "$v" "$MIN_TAILSCALE" \
+        || die "tailscale ${v:-?} is too old: 1.60 or newer is needed (for --auth-key=file:)"
+      read_secret "Auth key for the rosgrader node (tskey-auth-...): "
+      [[ $SECRET =~ ^tskey-[A-Za-z0-9_-]+$ ]] || { SECRET=""; die "that does not look like a Tailscale auth key (tskey-...)"; }
+      KEY_DIR=$(mktemp -d "$SHARED/.tskey.XXXXXX")
+      chmod 700 "$KEY_DIR"
+      printf '%s\n' "$SECRET" >"$KEY_DIR/key"
+      chmod 600 "$KEY_DIR/key"
+      SECRET=""
+      ts up --hostname=rosgrader "--auth-key=file:$KEY_DIR/key" || die "tailscale up failed"
+      rm -rf -- "${KEY_DIR:?}"
+      KEY_DIR=""
+      ts_serve "$funnel"
+      ;;
+  esac
+}
+
+main() {
+  local cmd=${1:-}
+  [ $# -gt 0 ] && shift
+  log "run: move ${cmd:-} $*"
+  case $cmd in
+    export) cmd_export "$@" ;;
+    import) cmd_import "$@" ;;
+    tailscale) cmd_tailscale "$@" ;;
+    -h | --help | help) usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

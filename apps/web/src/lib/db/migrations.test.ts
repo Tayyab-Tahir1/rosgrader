@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -289,6 +289,35 @@ describe("migrations", () => {
       insert.run(1);
       insert.run(2);
       expect(() => insert.run(1)).toThrow(/UNIQUE/);
+    });
+  });
+
+  describe("0021 (S13 retention) on an existing 0020 database", () => {
+    it("adds the retention columns and backfills archived_at from the latest course.archive audit entry, else the migration time", () => {
+      const sqlite = new Database(":memory:");
+      migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(20) });
+      sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1)").run();
+      const course = sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at) values (?, ?, ?, ?)");
+      course.run(1, "Archived, audited", "archived", 100);
+      course.run(2, "Archived, no audit row", "archived", 200);
+      course.run(3, "Active", "active", 300);
+      const log = sqlite.prepare("insert into audit_log (actor_id, action, target, at) values (1, ?, ?, ?)");
+      log.run("course.archive", "course:1", 1_000);
+      log.run("course.unarchive", "course:1", 2_000);
+      log.run("course.archive", "course:1", 3_000);
+      log.run("course.archive", "course:3", 4_000);
+      const before = Date.now() - 5_000; // SQLite's clock is the real one, even when a test fakes Date
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      const rows = sqlite.prepare("select id, archived_at, ends_at from courses order by id").all() as { id: number; archived_at: number | null }[];
+      expect(rows[0]).toEqual({ id: 1, archived_at: 3_000, ends_at: null });
+      // no audit row: archived "now" (the retention clock starts at the migration), never back-dated to created_at
+      expect(rows[2]).toEqual({ id: 3, archived_at: null, ends_at: null });
+      const realNow = performance.timeOrigin + performance.now();
+      expect(rows[1].archived_at).toBeGreaterThan(Math.min(before, realNow - 60_000));
+      expect(rows[1].archived_at).toBeLessThanOrEqual(realNow + 1_000);
+      const columns = (sqlite.prepare("pragma table_info(submissions)").all() as { name: string }[]).map((c) => c.name);
+      expect(columns).toContain("files_purged_at");
+      expect(sqlite.prepare("select count(*) n from retention_runs").get()).toEqual({ n: 0 });
     });
   });
 });
