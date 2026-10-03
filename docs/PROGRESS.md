@@ -283,3 +283,22 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   the same form shows the diff instead of switching; e2e seam is an allowlist (development/test + ROSGRADER_E2E=1).
 - **Follow-ups**: index audit_log (target, action) for the "Link broken" query (migration); share one e2e-seam helper
   between lib/ai/providers.ts and lib/rubrics/form-source.ts.
+
+## 2026-10-03 — S13 portability and retention — ACCEPTED, merged (PR #23)
+- **Evidence (supervisor, fresh checkout `73995cd`)**: journal idx 0..21 with increasing `when` · drizzle-kit "No schema
+  changes" · test:deploy 239 · test:release 22 · checker pytest 306 · web lint/typecheck · 1627 tests ✓ (also under
+  test:clock at 3 dates) · build ✓ · e2e 126 + 8 (shared lock) · CI green.
+- **Built**: retention (daily after 04:00 under the cleanup lock; purge only for a real publish of the current version
+  of a non-test grade; archived courses only after N days archived *and* published; safe mode limits purging and
+  "Delete files" to allowlisted sandbox courses; mail_outbox prune of sent/suppressed/failed > 90 days; notifications
+  never pruned); Admin → Storage with "Courses to review" (in-app only); PWA manifest + static-only service worker;
+  logout Clear-Site-Data "cache"; `rosgrader-move` (export/import with an env allowlist, transient rgmove-* rehearsal,
+  opt-in Funnel); update guard (a migration that doesn't apply rolls the update back). install.sh and the 7 default
+  units byte-identical (frozen-hash test). Migration 0021.
+- **Review (Opus)**: 3 fix rounds. Safe mode ignored (HIGH), archived-course early purge (HIGH), stale publish vs
+  newer resubmission, proxy static-file bypass tightened, env import moved from a denylist to an allowlist (a crafted
+  archive could run code via PYTHONPYCACHEPREFIX), cleanup-lock races (serialised, token-owned, "error" on ENOSPC).
+- **newpc on the next update** (see docs/runbooks/updates.md): installs rosgrader-tailscaled.service (not enabled) and
+  rosgrader-move, prunes update copies beyond 5, adds the cleanup interlock. The move itself is a manual runbook.
+- **Follow-ups**: s21-comfort.spec.ts:68 "database is locked" once in CI (test writes the DB directly while the
+  server writes).
