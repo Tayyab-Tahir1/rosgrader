@@ -346,3 +346,12 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   emails, safe mode on throughout.
 - **Follow-up**: review-gate.spec.ts:300 "database is locked" in the e2e seed helper → S13 (`deflake-seed-lock`).
 - **Next**: v0.13.0.
+
+## 2026-10-03 — v0.13.0 released and live on newpc
+- Release commit `0bb4f66`, tag `v0.13.0` pushed. newpc updated from v0.12.1 (DB level 22 → 23; pre-update backup
+  taken; v0.11.1 pruned). Status: web, relay and checker active and healthy; `/healthz` 200; About shows v0.13.0
+  and "How to use ROSGrader"; the six demo files return 200 signed out (range requests 206), and other `/demo/*` paths
+  redirect to login. TinyURL 301 → :8443. Safe mode still forced (`ROSGRADER_SAFE_MODE` unset).
+- The user was emailed the summary, video links and their remaining steps (test, invite, Moodle ID-number check,
+  rotate the Gmail app password, go live when they decide).
+- **Open**: S13 `deflake-seed-lock` (test-only); S24 custom domain on hold.
