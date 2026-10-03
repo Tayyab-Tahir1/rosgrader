@@ -37,6 +37,8 @@ export function AreaField({ label, className, ...props }: { label: string } & Co
  * A points field. Enter / Shift+Enter jump to the next / previous points field of the sheet (fast entry down a
  * column of options without tabbing through the move and remove buttons).
  */
+const POINTS_MAX = 1000;
+
 export function PointsInput({ value, onChange, label, disabled, id }: { value: number; onChange: (v: number) => void; label: string; disabled?: boolean; id?: string }) {
   return (
     <Input
@@ -44,8 +46,8 @@ export function PointsInput({ value, onChange, label, disabled, id }: { value: n
       type="number"
       inputMode="decimal"
       step="0.5"
-      min={-1000}
-      max={1000}
+      min={-POINTS_MAX}
+      max={POINTS_MAX}
       value={Number.isFinite(value) ? value : 0}
       aria-label={id ? undefined : label}
       aria-keyshortcuts="Enter Shift+Enter"
@@ -53,7 +55,8 @@ export function PointsInput({ value, onChange, label, disabled, id }: { value: n
       disabled={disabled}
       onChange={(e) => {
         const n = e.target.valueAsNumber;
-        onChange(Number.isFinite(n) ? n : 0);
+        // The sheet schema allows −1000…1000 per option; clamp here so autosave never sends an invalid sheet.
+        onChange(Number.isFinite(n) ? Math.min(POINTS_MAX, Math.max(-POINTS_MAX, n)) : 0);
       }}
       onKeyDown={(e) => {
         if (e.key !== "Enter") return;

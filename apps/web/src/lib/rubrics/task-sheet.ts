@@ -32,9 +32,8 @@ export interface OtherTask {
   version: number;
 }
 
-export type LoadSheetResult =
-  | { kind: "loaded"; versionId: number; version: number; outcome: ImportOutcome; pointsMissing: boolean }
-  | { kind: "edited_draft"; versionId: number; diff: SheetDiff | null };
+/** "loaded" (now in use), or — for a task whose sheet already comes from this form — what Update from link returns. */
+export type LoadSheetResult = { kind: "loaded"; versionId: number; version: number; outcome: ImportOutcome; pointsMissing: boolean } | UpdateResult;
 
 export type UpdateResult =
   | { kind: "unchanged" }
@@ -96,7 +95,18 @@ function versionToUse(db: Db, versionId: number): number {
   return published?.id ?? versionId;
 }
 
-/** Paste the link once: save it, import, publish and assign — in one transaction. */
+function sourceRefOf(db: Db, versionId: number): string | null {
+  return (
+    db.select({ sourceRef: rubrics.sourceRef }).from(rubricVersions).innerJoin(rubrics, eq(rubrics.id, rubricVersions.rubricId)).where(eq(rubricVersions.id, versionId)).get()
+      ?.sourceRef ?? null
+  );
+}
+
+/**
+ * Paste the link once. A task without a sheet from this form gets it in one step: save the link, import, publish
+ * and assign, in one transaction. A task whose sheet already comes from this form is never switched silently: the
+ * load behaves like Update from link (a changed form is offered as a new version).
+ */
 export function loadSheetForTask(
   db: Db,
   actor: Actor,
@@ -108,6 +118,8 @@ export function loadSheetForTask(
     const task = tx.select().from(tasks).where(eq(tasks.id, input.taskId)).get();
     if (!task) throw new DomainError("not_found", "Task not found");
     updateTaskMapping(tx, actor, input.taskId, { formUrl: input.formUrl, responsesSheetId: task.responsesSheetId ?? "", specId: task.specId ?? "" }, now);
+    const inUse = getTaskRubricVersionId(tx, input.taskId);
+    if (inUse !== null && sourceRefOf(tx, inUse) === input.form.formId) return updateInTx(tx, actor, input, inUse, now);
     const saved = saveImportedRubric(
       tx,
       actor,
@@ -115,9 +127,11 @@ export function loadSheetForTask(
       { sourceRef: input.form.formId, taskId: input.taskId, keepPoints: !input.form.weightsApplied, onEditedDraft: input.onEditedDraft ?? "ask" },
       now,
     );
-    if (saved.outcome === "edited_draft") {
+    if (saved.outcome === "edited_draft" || saved.outcome === "kept_draft") {
+      // "Keep my edits" never changes what graders use; with no sheet in use there is nothing to keep using.
+      if (saved.outcome === "kept_draft" && inUse === null) throw new DomainError("draft_kept", "Publish your draft first — then use it for this task.");
       audit(tx, { actorId: actor.id, action: "rubric.load_sheet", target: `task:${input.taskId}`, meta: { versionId: saved.versionId, outcome: saved.outcome } }, now);
-      return { kind: "edited_draft" as const, versionId: saved.versionId, diff: saved.diff };
+      return saved.outcome === "kept_draft" ? { kind: "kept" as const } : { kind: "edited_draft" as const, versionId: saved.versionId, diff: saved.diff };
     }
     const versionId = versionToUse(tx, saved.versionId);
     putVersionInUse(tx, actor, { taskId: input.taskId, versionId }, now);
@@ -138,6 +152,38 @@ function alsoUsedBy(db: Db, rubricId: number, exceptTaskId: number): OtherTask[]
     .all();
 }
 
+/** Re-import into the sheet in use (`inUse`, same form): never changes what graders use. */
+function updateInTx(tx: Db, actor: Actor, input: { taskId: number; form: LoadedForm; onEditedDraft?: "keep" | "replace" }, inUse: number, now: Date): UpdateResult {
+  const saved = saveImportedRubric(
+    tx,
+    actor,
+    input.form.rubric,
+    { sourceRef: input.form.formId, keepPoints: !input.form.weightsApplied, onEditedDraft: input.onEditedDraft ?? "ask" },
+    now,
+  );
+  // Every successful read is audited: it is what clears "Link broken" on the Tasks list.
+  audit(tx, { actorId: actor.id, action: "rubric.update_from_link", target: `task:${input.taskId}`, meta: { versionId: saved.versionId, outcome: saved.outcome } }, now);
+  switch (saved.outcome) {
+    case "unchanged":
+      // The form matches a newer version that was never put in use: offer it again (not an admin's unfinished draft).
+      if (saved.versionId === inUse || !isPending(tx, saved.versionId)) return { kind: "unchanged" };
+      break;
+    case "kept_draft":
+      return { kind: "kept" };
+    case "edited_draft":
+      return { kind: "edited_draft", versionId: saved.versionId, diff: saved.diff };
+  }
+  const row = versionInfo(tx, saved.versionId);
+  return {
+    kind: "new_version",
+    versionId: row.id,
+    version: row.version,
+    diff: diffSheets(parsed(versionInfo(tx, inUse).content) ?? rubricSchema.parse(row.content), rubricSchema.parse(row.content)),
+    pointsMissing: pointsMissingIn(row.content),
+    alsoUsedBy: alsoUsedBy(tx, row.rubricId, input.taskId),
+  };
+}
+
 /**
  * Re-read the task's form: "Nothing changed", or a new draft version (points carried over) that the admin then
  * puts in use with "Use the new version". An edited draft is never overwritten without the admin's choice.
@@ -153,43 +199,10 @@ export function updateFromLink(
     assertTaskWritable(tx, input.taskId);
     const inUse = getTaskRubricVersionId(tx, input.taskId);
     if (inUse === null) throw new DomainError("no_sheet", "This task has no grading sheet yet — Load the sheet first.");
-    const sheet = tx
-      .select({ sourceRef: rubrics.sourceRef })
-      .from(rubricVersions)
-      .innerJoin(rubrics, eq(rubrics.id, rubricVersions.rubricId))
-      .where(eq(rubricVersions.id, inUse))
-      .get();
-    if (sheet?.sourceRef !== input.form.formId) {
+    if (sourceRefOf(tx, inUse) !== input.form.formId) {
       throw new DomainError("different_form", "The saved link is a different form than the sheet in use — use Load sheet to switch to it.");
     }
-    const saved = saveImportedRubric(
-      tx,
-      actor,
-      input.form.rubric,
-      { sourceRef: input.form.formId, keepPoints: !input.form.weightsApplied, onEditedDraft: input.onEditedDraft ?? "ask" },
-      now,
-    );
-    // Every successful read is audited: it is what clears "Link broken" on the Tasks list.
-    audit(tx, { actorId: actor.id, action: "rubric.update_from_link", target: `task:${input.taskId}`, meta: { versionId: saved.versionId, outcome: saved.outcome } }, now);
-    switch (saved.outcome) {
-      case "unchanged":
-        // The form matches a newer version that was never put in use: offer it again (not an admin's unfinished draft).
-        if (saved.versionId === inUse || !isPending(tx, saved.versionId)) return { kind: "unchanged" as const };
-        break;
-      case "kept_draft":
-        return { kind: "kept" as const };
-      case "edited_draft":
-        return { kind: "edited_draft" as const, versionId: saved.versionId, diff: saved.diff };
-    }
-    const row = versionInfo(tx, saved.versionId);
-    return {
-      kind: "new_version" as const,
-      versionId: row.id,
-      version: row.version,
-      diff: diffSheets(parsed(versionInfo(tx, inUse).content) ?? rubricSchema.parse(row.content), rubricSchema.parse(row.content)),
-      pointsMissing: pointsMissingIn(row.content),
-      alsoUsedBy: alsoUsedBy(tx, row.rubricId, input.taskId),
-    };
+    return updateInTx(tx, actor, input, inUse, now);
   });
 }
 
@@ -232,6 +245,8 @@ export function taskSheetStatuses(db: Db, taskIds: number[]): Map<number, SheetS
       .map((a) => [a.taskId, { version: a.version, max: pointsMissingIn(a.content) ? 0 : 1 }]),
   );
   // SQLite returns the other columns of the row holding MAX(id) — the newest load attempt of each task.
+  // audit_log has no index on (target, action), so this scans the log once per page view; an index needs a
+  // migration and is a follow-up (S17 review).
   const targets = taskIds.map((id) => `task:${id}`);
   const attempts = db
     .select({ target: auditLog.target, action: auditLog.action, meta: auditLog.meta, newest: sql<number>`max(${auditLog.id})` })
@@ -244,4 +259,25 @@ export function taskSheetStatuses(db: Db, taskIds: number[]): Map<number, SheetS
     out.set(id, sheetStatusOf({ hasLink: links.get(id) ?? false, assigned: assigned.get(id) ?? null, lastAttempt: last.get(`task:${id}`) ?? null }));
   }
   return out;
+}
+
+/**
+ * The task the sheet editor offers "Use for <task> now" and Update from link for: the requested one (?task=) only if
+ * it is linked to this sheet (its own task, or graded with one of its versions); otherwise the sheet's own task.
+ */
+export function editorTaskFor(db: Db, rubricId: number, requested: string | undefined): { id: number; title: string; hasLink: boolean } | null {
+  const own = db.select({ taskId: rubrics.taskId }).from(rubrics).where(eq(rubrics.id, rubricId)).get()?.taskId ?? null;
+  const graded = db
+    .select({ taskId: taskRubric.taskId })
+    .from(taskRubric)
+    .innerJoin(rubricVersions, eq(rubricVersions.id, taskRubric.rubricVersionId))
+    .where(eq(rubricVersions.rubricId, rubricId))
+    .all()
+    .map((r) => r.taskId);
+  const asked = Number(requested);
+  const linked = new Set([...(own ? [own] : []), ...graded]);
+  const id = Number.isSafeInteger(asked) && linked.has(asked) ? asked : own;
+  if (!id) return null;
+  const task = db.select({ id: tasks.id, title: tasks.title, formUrl: tasks.formUrl }).from(tasks).where(eq(tasks.id, id)).get();
+  return task ? { id: task.id, title: task.title, hasLink: !!task.formUrl } : null;
 }

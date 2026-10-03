@@ -122,6 +122,15 @@ describe("RubricBuilder points entry", () => {
     expect(screen.getByRole("spinbutton", { name: "Row 2 points for No" })).toHaveValue(0);
   });
 
+  it("clamps typed points to the allowed range (−1000…1000)", () => {
+    render(<RubricBuilder initial={gridSheet()} editable onSave={ok} autosaveMs={60_000} />);
+    const field = screen.getByRole("spinbutton", { name: "Row 1 points for Yes" });
+    fireEvent.change(field, { target: { value: "5000" } });
+    expect(field).toHaveValue(1000);
+    fireEvent.change(field, { target: { value: "-99999" } });
+    expect(field).toHaveValue(-1000);
+  });
+
   it("Enter jumps from one points field to the next", () => {
     render(<RubricBuilder initial={gridSheet()} editable onSave={ok} autosaveMs={60_000} />);
     const first = screen.getByRole("spinbutton", { name: "Row 1 points for Yes" });

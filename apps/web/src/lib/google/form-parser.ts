@@ -245,7 +245,10 @@ export function normalizeFormUrl(input: string): string {
     if (pub) return `https://docs.google.com/forms/d/e/${pub[1]}/viewform`;
     throw new FormParseError("Only published forms (…/forms/d/e/<id>/viewform) can be read without sign-in");
   }
-  if (url.hostname === "forms.gle") return url.toString();
+  if (url.hostname === "forms.gle") {
+    if (url.port || url.username || url.password) throw new FormParseError("Form links can't carry a port or a user name");
+    return `https://forms.gle${url.pathname}`;
+  }
   throw new FormParseError("Unsupported form URL host");
 }
 
@@ -275,6 +278,47 @@ async function readBody(res: Response, maxBytes: number): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const MAX_REDIRECTS = 5;
+const FORM_HOSTS = new Set(["docs.google.com", "forms.gle"]);
+
+/**
+ * A hop may be requested only on https, the default port, without user info, and on a Google Forms host. A hop to
+ * another Google host is the sign-in wall ("not public"); anything else is refused before it is requested.
+ */
+function assertHop(raw: string): URL {
+  const url = new URL(raw);
+  if (url.protocol === "https:" && !url.port && !url.username && !url.password && FORM_HOSTS.has(url.hostname)) return url;
+  if (url.protocol === "https:" && !url.port && url.hostname.endsWith(".google.com")) throw new FormNotPublicError();
+  throw new FormParseError("The form link redirected outside Google Forms");
+}
+
+/**
+ * Request a form page, following redirects by hand: every hop is checked before it is requested (no http,
+ * loopback, other hosts or ports), at most 5 hops, and the final page must come from docs.google.com — checked
+ * before its status, so nothing about another host ever reaches a message.
+ */
+async function requestForm(target: string, fetchImpl: FetchLike, signal: AbortSignal): Promise<{ res: Response; url: string }> {
+  let current = target;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    assertHop(current);
+    const res = await fetchImpl(current, { headers: { "accept-language": "en" }, redirect: "manual", signal });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      await res.body?.cancel();
+      if (!location) throw new FormParseError("The form link redirected without a location");
+      current = new URL(location, current).toString();
+      continue;
+    }
+    const final = res.url || current;
+    if (new URL(final).hostname !== "docs.google.com") {
+      await res.body?.cancel();
+      throw new FormNotPublicError();
+    }
+    return { res, url: final };
+  }
+  throw new FormParseError("Too many redirects reading the form");
+}
+
 /** Download a public form and parse its structure. `fetchImpl` is injectable for tests. */
 export async function fetchForm(
   url: string,
@@ -283,15 +327,12 @@ export async function fetchForm(
 ): Promise<Rubric> {
   const target = normalizeFormUrl(url);
   const signal = AbortSignal.timeout(opts.timeoutMs ?? FETCH_TIMEOUT_MS);
-  let res: Response;
+  let final: string;
   let text: string;
   try {
-    res = await fetchImpl(target, { headers: { "accept-language": "en" }, redirect: "follow", signal });
+    const { res, url: finalUrl } = await requestForm(target, fetchImpl, signal);
+    final = finalUrl;
     if (!res.ok) throw new FormParseError(`Form request failed with HTTP ${res.status}`);
-    if (res.url) {
-      const host = new URL(res.url).hostname;
-      if (host !== "docs.google.com") throw new FormNotPublicError();
-    }
     text = await readBody(res, opts.maxBytes ?? MAX_FORM_BYTES);
   } catch (error) {
     if (error instanceof FormParseError) throw error;
@@ -299,6 +340,6 @@ export async function fetchForm(
     throw new FormParseError("Google Forms could not be reached");
   }
   const data = extractLoadData(text);
-  const hint = /\/d\/e\/([^/]+)\//.exec(res.url || target)?.[1];
+  const hint = /\/d\/e\/([^/]+)\//.exec(final)?.[1];
   return parseForm(data, hint);
 }

@@ -13,10 +13,14 @@ const E2E = { NODE_ENV: "development", ROSGRADER_E2E: "1", E2E_FAKE_FORMS: "1" }
 describe("the e2e form seam", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("is on only outside production with ROSGRADER_E2E=1", () => {
+  it("is on only in development or test with ROSGRADER_E2E=1 (an allowlist)", () => {
     expect(isE2eSeamEnabled({ NODE_ENV: "development", ROSGRADER_E2E: "1" })).toBe(true);
-    expect(isE2eSeamEnabled({ NODE_ENV: "production", ROSGRADER_E2E: "1" })).toBe(false);
+    expect(isE2eSeamEnabled({ NODE_ENV: "test", ROSGRADER_E2E: "1" })).toBe(true);
+    for (const NODE_ENV of ["production", "Production", " production", "staging", " development", undefined]) {
+      expect(isE2eSeamEnabled({ NODE_ENV, ROSGRADER_E2E: "1" })).toBe(false);
+    }
     expect(isE2eSeamEnabled({ NODE_ENV: "development" })).toBe(false);
+    expect(isE2eSeamEnabled({ NODE_ENV: "development", ROSGRADER_E2E: "true" })).toBe(false);
   });
 
   it("production ignores E2E_FAKE_FORMS and fetches the real form (here: a stubbed network)", async () => {

@@ -14,7 +14,7 @@ import { formsAuthFromEnv } from "@/lib/rubrics/forms-api";
 import { formFetcher } from "@/lib/rubrics/form-source";
 import { importGoogleForm } from "@/lib/rubrics/import-google";
 import type { SheetDiff } from "@/lib/rubrics/sheet-diff";
-import { type LoadedForm, loadSheetForTask, type OtherTask, recordLoadFailure, updateFromLink, putVersionInUse } from "@/lib/rubrics/task-sheet";
+import { type LoadedForm, loadSheetForTask, type OtherTask, putVersionInUse, recordLoadFailure, updateFromLink, type UpdateResult } from "@/lib/rubrics/task-sheet";
 import { RubricInvalidError, RubricLockedError } from "@/lib/rubrics/versioning";
 
 /** What the sheet panel shows after Load sheet / Update from link (plain data for the client). */
@@ -92,7 +92,7 @@ async function load(actor: Actor, taskId: number, formUrl: string, choice?: "kee
     const form = await readForm(actor, formUrl, task.responsesSheetId);
     const out = loadSheetForTask(db, actor, { taskId, formUrl, form, onEditedDraft: choice });
     refresh(taskId);
-    if (out.kind === "edited_draft") return { editedDraft: true, diff: out.diff, editHref: editHrefOf(out.versionId, taskId) };
+    if (out.kind !== "loaded") return updateView(out, taskId);
     return {
       ok: out.pointsMissing ? `Loaded v${out.version} — set the points.` : `Loaded v${out.version}; graders see it now.`,
       pointsMissing: out.pointsMissing,
@@ -100,6 +100,24 @@ async function load(actor: Actor, taskId: number, formUrl: string, choice?: "kee
     };
   } catch (error) {
     return failure(actor, taskId, error);
+  }
+}
+
+/** What the panel shows for an update (also a Load on a task whose sheet already comes from the same form). */
+function updateView(out: UpdateResult, taskId: number): SheetActionState {
+  switch (out.kind) {
+    case "unchanged":
+      return { ok: "Nothing changed." };
+    case "kept":
+      return { ok: "Kept your edits — the form was not applied, and graders keep the version in use." };
+    case "edited_draft":
+      return { editedDraft: true, diff: out.diff, editHref: editHrefOf(out.versionId, taskId) };
+    case "new_version":
+      return {
+        diff: out.diff,
+        pointsMissing: out.pointsMissing,
+        newVersion: { versionId: out.versionId, version: out.version, editHref: editHrefOf(out.versionId, taskId), alsoUsedBy: out.alsoUsedBy },
+      };
   }
 }
 
@@ -116,6 +134,7 @@ export async function loadSavedSheetAction(taskId: number): Promise<{ ok: boolea
   const task = getDb().select({ formUrl: tasks.formUrl }).from(tasks).where(eq(tasks.id, id)).get();
   const out = await load(actorOf(admin), id, task?.formUrl ?? "");
   if (out.editedDraft) return { ok: false, message: "The sheet's draft was edited in the app — open the task to choose." };
+  if (out.newVersion) return { ok: false, message: `The form changed — open the task to use version ${out.newVersion.version}.` };
   return { ok: !out.error, message: out.error ?? out.ok ?? "" };
 }
 
@@ -131,20 +150,7 @@ export async function updateFromLinkAction(_prev: SheetActionState, formData: Fo
     const form = await readForm(actor, task.formUrl, task.responsesSheetId);
     const out = updateFromLink(getDb(), actor, { taskId, form, onEditedDraft: choiceOf(formData.get("choice")) });
     refresh(taskId);
-    switch (out.kind) {
-      case "unchanged":
-        return { ok: "Nothing changed." };
-      case "kept":
-        return { ok: "Kept your edits — the form was not applied." };
-      case "edited_draft":
-        return { editedDraft: true, diff: out.diff, editHref: editHrefOf(out.versionId, taskId) };
-      case "new_version":
-        return {
-          diff: out.diff,
-          pointsMissing: out.pointsMissing,
-          newVersion: { versionId: out.versionId, version: out.version, editHref: editHrefOf(out.versionId, taskId), alsoUsedBy: out.alsoUsedBy },
-        };
-    }
+    return updateView(out, taskId);
   } catch (error) {
     return failure(actor, taskId, error);
   }

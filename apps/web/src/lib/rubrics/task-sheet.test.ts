@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { Actor } from "@/lib/auth/types";
+import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { auditLog, courses, rubricVersions, rubrics, taskRubric, tasks } from "@/lib/db/schema";
 import { parseForm } from "@/lib/google/form-parser";
@@ -10,7 +10,7 @@ import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { rubricFromGoogleForm } from "./import-google";
 import type { GridItem, Rubric } from "./model";
 import { editRubric, getTaskRubricVersionId, getVersion, saveDraft } from "./repo";
-import { type LoadedForm, loadSheetForTask, recordLoadFailure, sheetStatusOf, taskSheetStatuses, updateFromLink, putVersionInUse } from "./task-sheet";
+import { editorTaskFor, type LoadedForm, loadSheetForTask, recordLoadFailure, sheetStatusOf, taskSheetStatuses, updateFromLink, putVersionInUse } from "./task-sheet";
 
 const ROOT = path.resolve(process.cwd(), "../..");
 const fixture = (name: string) => JSON.parse(readFileSync(path.join(ROOT, "fixtures/forms", `${name}.json`), "utf8"));
@@ -79,25 +79,59 @@ describe("grading sheets in one step", () => {
       expect(db.select().from(rubricVersions).all()).toEqual([]);
     });
 
-    it("an edited draft makes Load ask first; “replace” then loads the form into it and uses it", () => {
+    it("Load on a task whose sheet comes from the same form never switches it: it offers the new version", () => {
       const first = loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: loaded() });
-      const rubricId = Number(getVersion(db, admin, first.kind === "loaded" ? first.versionId : -1).id);
-      const { versionId: draftId } = editRubric(db, admin, rubricId);
+      const v1 = first.kind === "loaded" ? first.versionId : -1;
+      expect(loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: loaded() })).toEqual({ kind: "unchanged" });
+      const changed = loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: loaded("task-2", (r) => void (firstGrid(r).title = "Renamed")) });
+      expect(changed).toMatchObject({ kind: "new_version", version: 2, diff: { renamed: [expect.stringMatching(/→ “Renamed”/)] } });
+      expect(getTaskRubricVersionId(db, taskId)).toBe(v1);
+    });
+
+    it("an edited draft makes Load ask; “keep” never changes what graders use, “replace” only prepares a version", () => {
+      const first = loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: loaded() });
+      const v1 = first.kind === "loaded" ? first.versionId : -1;
+      const { versionId: draftId } = editRubric(db, admin, Number(getVersion(db, admin, v1).id));
       const draft = getVersion(db, admin, draftId);
       draft.description = "Work in progress";
       saveDraft(db, admin, draftId, draft);
       const changed = () => loaded("task-2", (r) => void (firstGrid(r).title = "Renamed"));
       expect(loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: changed() })).toMatchObject({ kind: "edited_draft", versionId: draftId });
-      expect(getTaskRubricVersionId(db, taskId)).toBe(first.kind === "loaded" ? first.versionId : -1);
-      expect(loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: changed(), onEditedDraft: "replace" })).toMatchObject({ kind: "loaded", versionId: draftId });
-      expect(getVersion(db, admin, draftId).status).toBe("published");
+      expect(loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: changed(), onEditedDraft: "keep" })).toEqual({ kind: "kept" });
+      expect(getTaskRubricVersionId(db, taskId)).toBe(v1);
+      expect(getVersion(db, admin, draftId)).toMatchObject({ status: "draft", description: "Work in progress" });
+      expect(loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: changed(), onEditedDraft: "replace" })).toMatchObject({ kind: "new_version", versionId: draftId });
+      expect(getTaskRubricVersionId(db, taskId)).toBe(v1);
+      expect(getVersion(db, admin, draftId).status).toBe("draft");
     });
 
-    it("loading the same link again keeps the version in use", () => {
+    it("“keep” on a task without a sheet refuses (publish the draft first) and assigns nothing", () => {
+      const other = loadSheetForTask(db, admin, { taskId: otherTaskId, formUrl: URL_OF("task-2"), form: loaded() });
+      const { versionId: draftId } = editRubric(db, admin, Number(getVersion(db, admin, other.kind === "loaded" ? other.versionId : -1).id));
+      const draft = getVersion(db, admin, draftId);
+      draft.description = "Half done";
+      saveDraft(db, admin, draftId, draft);
+      const changed = () => loaded("task-2", (r) => void (firstGrid(r).title = "Renamed"));
+      expect(() => loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: changed(), onEditedDraft: "keep" })).toThrow(/Publish your draft first/);
+      expect(getTaskRubricVersionId(db, taskId)).toBeNull();
+      expect(getVersion(db, admin, draftId).status).toBe("draft");
+    });
+
+    it("refuses non-admins with nothing written", () => {
+      const grader: Actor = { id: insertUser(db, "grader").id, role: "grader" };
+      expect(() => loadSheetForTask(db, grader, { taskId, formUrl: URL_OF("task-2"), form: loaded() })).toThrow(AccessDeniedError);
+      expect(() => putVersionInUse(db, grader, { taskId, versionId: 1 })).toThrow(AccessDeniedError);
+      expect(db.select().from(rubricVersions).all()).toEqual([]);
+      expect(db.select().from(auditLog).all()).toEqual([]);
+      expect(db.select().from(tasks).where(eq(tasks.id, taskId)).get()?.formUrl).toBeNull();
+    });
+
+    it("putVersionInUse is atomic: a refused assignment leaves the draft unpublished", () => {
       const first = loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: loaded() });
-      const again = loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: loaded() });
-      expect(again).toMatchObject({ kind: "loaded", outcome: "unchanged", versionId: first.kind === "loaded" ? first.versionId : -1 });
-      expect(db.select().from(rubricVersions).all()).toHaveLength(1);
+      const { versionId: draftId } = editRubric(db, admin, Number(getVersion(db, admin, first.kind === "loaded" ? first.versionId : -1).id));
+      db.update(courses).set({ status: "archived" }).where(eq(courses.id, courseId)).run();
+      expect(() => putVersionInUse(db, admin, { taskId, versionId: draftId })).toThrow(/archived/);
+      expect(getVersion(db, admin, draftId).status).toBe("draft");
     });
   });
 
@@ -198,6 +232,21 @@ describe("grading sheets in one step", () => {
 
     it("refuses a task without a link or sheet", () => {
       expect(() => updateFromLink(db, admin, { taskId, form: loaded() })).toThrow(/Load the sheet first/);
+    });
+  });
+
+  describe("the editor's task", () => {
+    it("accepts ?task= only for a task linked to the sheet, else falls back to the sheet's own task", () => {
+      const first = loadSheetForTask(db, admin, { taskId, formUrl: URL_OF("task-2"), form: loaded() });
+      const rubricId = Number(getVersion(db, admin, first.kind === "loaded" ? first.versionId : -1).id);
+      const unrelated = db.insert(tasks).values({ courseId, slug: "task-x", title: "Unrelated", createdAt: new Date() }).returning().get().id;
+      expect(editorTaskFor(db, rubricId, String(taskId))).toMatchObject({ id: taskId, title: "Task 2", hasLink: true });
+      expect(editorTaskFor(db, rubricId, String(unrelated))).toMatchObject({ id: taskId });
+      expect(editorTaskFor(db, rubricId, "abc")).toMatchObject({ id: taskId });
+      loadSheetForTask(db, admin, { taskId: otherTaskId, formUrl: URL_OF("task-2"), form: loaded() });
+      // the sheet's own task is now the other one (last assigned); the first task is still linked through task_rubric
+      expect(editorTaskFor(db, rubricId, String(taskId))).toMatchObject({ id: taskId });
+      expect(editorTaskFor(db, rubricId, undefined)).toMatchObject({ id: otherTaskId });
     });
   });
 
