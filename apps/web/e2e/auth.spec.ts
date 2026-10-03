@@ -88,11 +88,36 @@ test("an uninvited identity is refused and lands on /not-invited", async ({ page
   await expect(page).toHaveURL(/\/login\?next=%2Fadmin%2Foverview$/);
 });
 
-test("signing out ends the session", async ({ page }) => {
+test("signing out from the user menu leaves the app with a full page load, and the session stays ended", async ({ page }) => {
   await signInAsAdmin(page);
+  // a client-side navigation would keep this; a full page load drops it
+  await page.evaluate(() => Object.assign(window, { __beforeSignOut: true }));
   await page.getByRole("button", { name: /Account menu/ }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await expect(page).toHaveURL(/\/login\?signedout=1$/);
+  await expect(page).toHaveURL(/\/login\?signedout=1$/, { timeout: 5_000 });
+  await expect(page.getByRole("button", { name: /Account menu/ })).toHaveCount(0);
+  expect(await page.evaluate(() => "__beforeSignOut" in window)).toBe(false);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/login/);
+  await expect(page.getByRole("button", { name: /Account menu/ })).toHaveCount(0);
+  await page.goto("/queue");
+  await expect(page).toHaveURL(/\/login\?next=%2Fqueue$/);
+  await page.goto("/admin/users");
+  await expect(page).toHaveURL(/\/login/);
+});
+
+test("a sign-out request that fails still leaves the app: the sign-out page says so", async ({ page }) => {
+  await signInAsAdmin(page);
+  // server actions are POSTs with a Next-Action header; drop them as a dead network would
+  await page.route("**/*", (route) => (route.request().method() === "POST" && route.request().headers()["next-action"] ? route.abort("failed") : route.continue()));
+  await page.getByRole("button", { name: /Account menu/ }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/logout\?error=1$/, { timeout: 5_000 });
+  await expect(page.getByRole("button", { name: /Account menu/ })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toContainText(/could not sign you out/i);
+  await page.unroute("**/*");
+  await page.getByRole("button", { name: /sign out/i }).click();
+  await expect(page).toHaveURL(/\/login\?signedout=1$/, { timeout: 5_000 });
   await page.goto("/admin/users");
   await expect(page).toHaveURL(/\/login/);
 });

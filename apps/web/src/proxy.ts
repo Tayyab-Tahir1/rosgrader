@@ -39,8 +39,6 @@ export function proxy(request: NextRequest) {
   const response = nextWithCsp(request);
   // a new worker version must be picked up at once
   if (pathname === "/sw.js") response.headers.set("Cache-Control", "no-cache");
-  // signed out (logout redirects here): drop cached static assets too; cookies and stored preferences stay
-  if (pathname === "/login" && request.nextUrl.searchParams.get("signedout") === "1") response.headers.set("Clear-Site-Data", '"cache"');
   // Only on plain navigations: login/logout server actions (POST) set or clear the cookie themselves.
   if (token && request.method === "GET") {
     const expires = new Date(Date.now() + SESSION_TTL_MS);
