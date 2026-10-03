@@ -39,10 +39,11 @@ function migrate(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new Database(file);
   try {
-    // Same pragmas as the app's openDb, so the migrations run under the same rules.
+    // Same pragmas, in the same order, as the app's openDb, so the migrations run under the same rules: busy_timeout
+    // first, so the WAL switch waits for another connection (better-sqlite3 also defaults to 5 s; this says so).
+    db.pragma("busy_timeout = 5000");
     db.pragma("journal_mode = WAL");
     db.pragma("foreign_keys = ON");
-    db.pragma("busy_timeout = 5000");
     run(drizzle(db), { migrationsFolder: path.join(webDir, "drizzle") });
   } finally {
     db.close();
