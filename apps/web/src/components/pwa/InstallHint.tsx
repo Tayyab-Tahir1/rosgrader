@@ -19,7 +19,7 @@ const isIosSafari = () => /iP(hone|ad|od)/.test(navigator.userAgent) && /Safari/
 /**
  * Registers the service worker (static assets only, public/sw.js) and offers "Install ROSGrader" — only when the
  * browser supports installing and the app is not already installed. With `signedOut`, it first tells the worker to
- * drop its cache (the sign-out page also sends Clear-Site-Data "cache").
+ * drop its cache (pages are never cached: they are no-store; the worker only keeps static assets).
  */
 export function InstallHint({ signedOut = false }: { signedOut?: boolean }) {
   const [hint, setHint] = useState<Hint>(null);

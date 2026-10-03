@@ -79,8 +79,9 @@ describe("proxy: installable app and static files (S13)", () => {
     expect(proxy(request("/manifest.webmanifest.evil")).headers.get("location")).toMatch(/\/login/);
   });
 
-  it("clears the browser cache (only the cache) on the signed-out login page", () => {
-    expect(proxy(request("/login?signedout=1")).headers.get("clear-site-data")).toBe('"cache"');
-    expect(proxy(request("/login")).headers.get("clear-site-data")).toBeNull();
+  it("never sends Clear-Site-Data (in real Chrome it can hold the sign-out redirect back for a long time)", () => {
+    for (const p of ["/login?signedout=1", "/login", "/logout", "/sw.js", "/manifest.webmanifest"]) expect(proxy(request(p)).headers.get("clear-site-data"), p).toBeNull();
+    const rsc = new NextRequest(new URL("/login?signedout=1", "http://localhost:3000"), { headers: { RSC: "1" } });
+    expect(proxy(rsc).headers.get("clear-site-data")).toBeNull();
   });
 });

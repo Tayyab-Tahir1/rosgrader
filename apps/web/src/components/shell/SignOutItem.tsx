@@ -1,23 +1,20 @@
 "use client";
 
 import { LogOut } from "lucide-react";
-import { useRef } from "react";
 import { logout } from "@/app/logout/actions";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { signOutAndLeave } from "./sign-out";
 
-/** Menu item that posts the logout server action; submits before the menu unmounts the form. */
+/** Menu item that signs out: covers the app at once, runs the logout action, then leaves with a full page load. */
 export function SignOutItem() {
-  const form = useRef<HTMLFormElement>(null);
   return (
-    <form ref={form} action={logout}>
-      <DropdownMenuItem
-        onSelect={(event) => {
-          event.preventDefault();
-          form.current?.requestSubmit();
-        }}
-      >
-        <LogOut /> Sign out
-      </DropdownMenuItem>
-    </form>
+    <DropdownMenuItem
+      onSelect={(event) => {
+        event.preventDefault();
+        void signOutAndLeave(logout);
+      }}
+    >
+      <LogOut /> Sign out
+    </DropdownMenuItem>
   );
 }

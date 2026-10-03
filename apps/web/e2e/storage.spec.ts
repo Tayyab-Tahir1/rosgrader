@@ -68,17 +68,17 @@ test("the manifest and the service worker load signed out; other files still nee
   expect(gated.headers().location).toMatch(/\/login\?next=/);
 });
 
-test("signing out lands on the login page that clears the browser cache", async ({ browser }) => {
+test("signing out lands on the login page, which empties the service worker's cache", async ({ browser }) => {
   const admin = await signIn(browser, "admin.bootstrap@example.test");
   // something in the worker's cache, as after browsing (the dev server's assets are not content-hashed)
   await admin.evaluate(async () => (await caches.open("rosgrader-static-v1")).put("/icons/icon-192.png", new Response("x")));
   expect(await admin.evaluate(async () => (await caches.keys()).length)).toBeGreaterThan(0);
   await admin.goto("/logout");
   await admin.getByRole("button", { name: /sign out/i }).click();
-  await expect(admin).toHaveURL(/\/login\?signedout=1$/);
-  // Chromium consumes Clear-Site-Data itself (it never reaches page responses), so read it over plain HTTP
+  await expect(admin).toHaveURL(/\/login\?signedout=1$/, { timeout: 5_000 });
+  // no Clear-Site-Data (it can hold the redirect back in a real browser); InstallHint empties the worker's cache
   const res = await admin.request.get("/login?signedout=1", { maxRedirects: 0 });
-  expect(res.headers()["clear-site-data"]).toBe('"cache"');
+  expect(res.headers()["clear-site-data"]).toBeUndefined();
   await expect.poll(() => admin.evaluate(async () => (await caches.keys()).length)).toBe(0);
   await admin.goto("/admin/storage");
   await expect(admin).toHaveURL(/\/login\?next=/);
