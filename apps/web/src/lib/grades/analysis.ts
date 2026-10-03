@@ -263,7 +263,7 @@ const toolsOf = (deps: FilesDeps): ArchiveTools | null => (deps.archiveTools ===
 
 /**
  * One download per submission at a time: opening a student starts the file download and the analysis together,
- * and both would otherwise write the same `.part` file.
+ * and both would otherwise download the same files twice and race to rename them into place.
  */
 const inflight = new Map<string, Promise<FetchedSubmission>>();
 

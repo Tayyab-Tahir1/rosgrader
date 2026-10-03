@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
@@ -219,7 +220,8 @@ export class MoodleClient {
   }
 
   /**
-   * Stream a submission file to `destPath` (written via a `.part` file and renamed on success).
+   * Stream a submission file to `destPath` (written to a dot-leading random temp file beside it and renamed on success;
+   * cached names never start with a dot, so no student file — not even `<name>.part` — can be that temp file).
    * Aborts with `MoodleFileTooLargeError` as soon as the byte cap is crossed. Returns the byte count.
    */
   async downloadFile(
@@ -252,7 +254,7 @@ export class MoodleClient {
     }
 
     await mkdir(path.dirname(destPath), { recursive: true });
-    const partPath = `${destPath}.part`;
+    const partPath = path.join(path.dirname(destPath), `.${randomBytes(8).toString("hex")}.part`);
     let written = 0;
     const limiter = new Transform({
       transform(chunk: Buffer, _enc, cb) {

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -149,6 +149,24 @@ describe("MoodleClient.downloadFile", () => {
     expect(n).toBe(900);
     expect(readFileSync(dest)).toHaveLength(900);
     expect(existsSync(`${dest}.part`)).toBe(false);
+  });
+
+  it("downloads through a dot-leading random temp name, so a student file named <dest>.part is never touched", async () => {
+    const dir = tmp();
+    const dest = path.join(dir, "x.zip");
+    writeFileSync(`${dest}.part`, "the student's own file");
+    const f = createFakeMoodle([loadCourseFixture("course-37892-2026-autumn")]);
+    expect(await f.client.downloadFile(fileurl, GOOD_TOKEN, dest)).toBe(900);
+    // a failed download cleans up its own temp file only
+    await expect(f.client.downloadFile(fileurl, GOOD_TOKEN, path.join(dir, "x.zip"), 500)).rejects.toBeInstanceOf(MoodleFileTooLargeError);
+    const noLength = new MoodleClient({
+      baseUrl: FAKE_BASE_URL,
+      fetch: async () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(600)); c.enqueue(new Uint8Array(600)); c.close(); } })),
+    });
+    await expect(noLength.downloadFile(fileurl, GOOD_TOKEN, dest, 1000)).rejects.toBeInstanceOf(MoodleFileTooLargeError);
+    expect(readFileSync(`${dest}.part`, "utf8")).toBe("the student's own file");
+    expect(readFileSync(dest)).toHaveLength(900);
+    expect(readdirSync(dir).sort()).toEqual(["x.zip", "x.zip.part"]);
   });
 
   it("rewrites plain pluginfile URLs to webservice/pluginfile.php and adds the token", () => {
