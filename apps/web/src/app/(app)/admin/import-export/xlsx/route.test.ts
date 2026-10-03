@@ -82,4 +82,20 @@ describe("POST /admin/import-export/xlsx and the dry-run fingerprint", () => {
     const replaced = await dryRun(file, { overwrite: "on" });
     expect((await post(file, { mode: "apply", fingerprint: replaced.fingerprint, overwrite: "on", dryRunOverwrite: "on" })).status).toBe(200);
   });
+
+  it("answers a database failure generically (503) and does not echo SQLite's text", async () => {
+    const file = await workbook();
+    const { fingerprint } = await dryRun(file);
+    const failing = Object.assign(new Error("database is locked (internal detail)"), { name: "SqliteError" });
+    const spy = vi.spyOn(m.db!, "transaction").mockImplementation(() => {
+      throw failing;
+    });
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await post(file, { mode: "apply", fingerprint });
+    expect(res.status).toBe(503);
+    expect(JSON.stringify(await res.json())).not.toContain("internal detail");
+    expect(quiet).toHaveBeenCalled();
+    spy.mockRestore();
+    quiet.mockRestore();
+  });
 });

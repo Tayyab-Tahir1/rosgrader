@@ -62,6 +62,11 @@ export async function POST(request: Request): Promise<Response> {
   } catch (error) {
     if (error instanceof DomainError && error.code === "stale_dry_run") return Response.json({ error: error.message }, { status: 409, headers: noStore });
     if (error instanceof DomainError || error instanceof AccessDeniedError) return Response.json({ error: error.message }, { status: 400, headers: noStore });
+    // a database failure is not the workbook's fault, and its text is internal: log it, answer generically
+    if (error instanceof Error && error.name === "SqliteError") {
+      console.error("xlsx import: database error", error);
+      return Response.json({ error: "The database is busy — try again in a moment" }, { status: 503, headers: noStore });
+    }
     return Response.json({ error: `Could not read the workbook: ${error instanceof Error ? error.message : "unknown error"}` }, { status: 400, headers: noStore });
   }
 }

@@ -51,6 +51,7 @@ describe("openDb and a writer in another process (the e2e tests write while the 
     const file = path.join(tempDir(), "rosgrader.sqlite");
     expect(openDb(file).get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout).toBe(5000);
     expect(openDb(file, { busyTimeoutMs: 30_000 }).get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout).toBe(30_000);
+    for (const bad of [Number.NaN, Infinity, -1]) expect(() => openDb(file, { busyTimeoutMs: bad })).toThrow(/Invalid busy timeout/);
   });
 
   it("opening an already-migrated, already-settled database takes no write lock (a writer elsewhere does not block it)", async () => {

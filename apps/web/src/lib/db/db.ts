@@ -37,7 +37,9 @@ export function openDb(file: string, opts: { busyTimeoutMs?: number } = {}): Db 
   }
   const sqlite = new Database(file);
   // first, so every statement below (the WAL switch and the migrations included) waits rather than fails
-  sqlite.pragma(`busy_timeout = ${Math.max(0, Math.trunc(opts.busyTimeoutMs ?? 5000))}`);
+  const busy = opts.busyTimeoutMs ?? 5000;
+  if (!Number.isFinite(busy) || busy < 0) throw new Error(`Invalid busy timeout: ${busy}`);
+  sqlite.pragma(`busy_timeout = ${Math.trunc(busy)}`);
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
   const db = drizzle(sqlite, { schema });
