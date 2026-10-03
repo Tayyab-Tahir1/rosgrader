@@ -122,14 +122,20 @@ test("a slow sign-out keeps the app covered, even after Escape closes the menu",
 
 test("a sign-out request that fails still leaves the app: the sign-out page says so", async ({ page }) => {
   await signInAsAdmin(page);
-  // server actions are POSTs with a Next-Action header; drop them as a dead network would
-  await page.route("**/*", (route) => (route.request().method() === "POST" && route.request().headers()["next-action"] ? route.abort("failed") : route.continue()));
+  // the run's first visit to /logout: under next dev the route compiles now, not inside the 5 s below
+  expect((await page.request.get("/logout")).ok()).toBe(true);
+  // Server actions POST to the current page with a Next-Action header: drop those as a dead network would. Intercept
+  // only that URL, so the navigation to /logout?error=1 never waits in Playwright's request interception (CI once saw
+  // that navigation start and not finish within 5 s while every request was routed).
+  const actionUrl = (url: URL) => url.pathname === "/admin/overview";
+  await page.route(actionUrl, (route) => (route.request().method() === "POST" && route.request().headers()["next-action"] ? route.abort("failed") : route.continue()));
   await page.getByRole("button", { name: /Account menu/ }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/logout\?error=1$/, { timeout: 5_000 });
   await expect(page.getByRole("button", { name: /Account menu/ })).toHaveCount(0);
-  await expect(page.getByRole("alert")).toContainText(/could not sign you out/i);
-  await page.unroute("**/*");
+  // by its text: Next's route announcer is a second (empty) role="alert" element once it has announced a navigation
+  await expect(page.getByRole("alert").filter({ hasText: /could not sign you out/i })).toBeVisible();
+  await page.unroute(actionUrl);
   await page.getByRole("button", { name: /sign out/i }).click();
   await expect(page).toHaveURL(/\/login\?signedout=1$/, { timeout: 5_000 });
   await page.goto("/admin/users");
