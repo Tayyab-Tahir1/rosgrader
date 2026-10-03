@@ -47,3 +47,32 @@ safe mode) with the course's Moodle connection. The latest real grade per studen
 grader is stored as Moodle reports it ("Moodle user #…"), never linked to an app user. The timeline and overview
 show these as **Imported (Moodle)**. They are never published or sent back. Re-running updates only changed rows
 (audit `history.moodle_import`).
+
+## 5. Past grading from the responses sheets
+
+Each task's Google Forms responses sheet ("Form responses 1" and "Numeric" tabs) holds the gradings given so far.
+ROSGrader keeps them as history, labelled **Imported (responses sheet)** — never editable, published or appended.
+
+**Linked sheet (main path).** A task whose responses sheet ID is set under Task → Settings → Links is synced every
+night (01:00–06:00 Tallinn, once per night) and on demand with **Sync now** under Task → Settings → Past grading.
+It needs the service account (`GOOGLE_SA_JSON`, see [google-service-account.md](google-service-account.md)) with the
+sheet shared to it as Viewer; without one the panel says "Connect Google to read past grading". A failed sync (not
+shared, not found, network) shows on the panel with the reason, keeps what was imported and is retried the next
+night. `ROSGRADER_RESPONSES_SYNC_SCHEDULE=0` turns the nightly run off (Sync now still works). Audit:
+`history.sync_responses` with the counts, or `history.sync_failed`.
+
+**Upload (fallback).** Download the sheet as .xlsx and use **Admin → Import/Export → Import a responses sheet
+(.xlsx)**: pick the task, dry run (counts and samples), then Apply. Apply refuses with "changed since the dry run"
+when anything moved in between (audit `history.import_responses`). Max 10 MB, 5000 rows.
+
+**Matching — never guessed.** Students by their stored 6-digit code only; a row whose code matches nobody is not
+imported and is listed on the task (and counted on the Import/Export badge). Graders by email, then by their code's
+digits, then by a pending grader's name (their rows move to them when they claim the invite); otherwise the row is
+kept under the sheet's grader email and listed as an unmatched grader. Running again changes nothing; a row edited in
+the sheet updates its entry. When a student was graded more than once on a task, the latest is the result and the
+earlier ones show as "earlier grading". Imported gradings by users and pending graders count as "graded this student
+before" for rotation.
+
+**Who sees what.** Admins see everything, including "Comments to the teachers". A grader sees the past gradings of the
+students allocated to them now (any task) in the review workspace, and their own under My queue → History — grade,
+answers, the comment to the student and who graded; never the comment to the teachers.

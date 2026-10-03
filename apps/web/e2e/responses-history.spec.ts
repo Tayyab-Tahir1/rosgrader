@@ -1,0 +1,117 @@
+import { and, eq, ne } from "drizzle-orm";
+import { type Browser, expect, type Page, test } from "@playwright/test";
+import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
+import { allocations, students } from "@/lib/db/schema";
+import { syntheticResponsesXlsx } from "@/lib/history/responses/testing/xlsx";
+import { closeContexts, newContext } from "./support/contexts";
+import { e2eDb, seedCourse } from "./support/seed";
+
+/**
+ * S26 on a synthetic course and a synthetic responses sheet (.xlsx): the admin uploads it into Task 1 (dry run, then
+ * apply); the grader who graded sees it under My queue → History; a grader with the student allocated now sees it in
+ * the review workspace without the comment to the teachers; the admin's task settings show the stored count.
+ */
+test.describe.configure({ mode: "serial" });
+
+const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const TEACHERS_NOTE = "Synthetic note for the teachers only.";
+
+let demo: DemoCourse;
+let codes: [string, string];
+test.beforeAll(() => {
+  demo = seedCourse();
+  const db = e2eDb();
+  // the demo's codes are longer than 6 digits; the sheet matches 6-digit codes only — give two students fresh ones
+  const start = 900_000 + (Date.now() % 40_000) * 2;
+  codes = [String(start), String(start + 1)];
+  db.update(students).set({ code: codes[0], codeSource: "manual" }).where(eq(students.id, demo.students[0].id)).run();
+  db.update(students).set({ code: codes[1], codeSource: "manual" }).where(eq(students.id, demo.students[1].id)).run();
+});
+test.afterEach(closeContexts);
+
+async function signIn(browser: Browser, email: string): Promise<Page> {
+  const page = await (await newContext(browser)).newPage();
+  await page.goto("/login");
+  await page.getByLabel("Or type any email").fill(email);
+  await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+  return page;
+}
+
+async function sheet(): Promise<Buffer> {
+  return Buffer.from(
+    await syntheticResponsesXlsx([
+      {
+        at: "05/03/2026 14:30:05",
+        email: "grader.alpha@example.test",
+        graderCode: "900001",
+        studentCode: codes[0],
+        answers: ["Yes", "Yes", "No"],
+        commentStudent: "Synthetic comment to the student.",
+        commentTeachers: TEACHERS_NOTE,
+        grade: 72.5,
+      },
+      { at: "06/03/2026 09:00:00", email: "someone.unknown@example.test", graderCode: "777777", studentCode: codes[1], answers: ["Yes", "No", "No"], grade: 55 },
+      { at: "06/03/2026 10:00:00", email: "grader.alpha@example.test", graderCode: "900001", studentCode: "199999", answers: ["No", "No", "No"], grade: 10 },
+    ]),
+  );
+}
+
+test("1. admin uploads a responses sheet: dry run lists the counts, apply stores it, re-apply changes nothing", async ({ browser }) => {
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto("/admin/import-export");
+  const section = admin.getByRole("region", { name: /Import a responses sheet/ });
+  await section.getByRole("combobox", { name: "Task" }).selectOption({ label: "Task 1" });
+  await section.locator('input[type="file"]').setInputFiles({ name: "Task 1 responses.xlsx", mimeType: XLSX, buffer: await sheet() });
+  await section.getByRole("button", { name: "Dry run" }).click();
+  const summary = section.getByTestId("responses-summary");
+  await expect(summary).toContainText("Dry run — nothing was written.");
+  await expect(summary).toContainText("2 matched · 1 unmatched student · 1 unmatched grader");
+  await section.getByRole("button", { name: "Apply" }).click();
+  await expect(summary).toContainText("Applied: 2 new, 0 updated, 0 unchanged.");
+
+  await section.getByRole("button", { name: "Dry run" }).click();
+  await expect(summary).toContainText("0 to add, 0 to update, 2 unchanged");
+
+  await admin.goto(`/admin/tasks/${demo.tasks.t1.id}/settings`);
+  const panel = admin.getByTestId("past-grading");
+  await expect(panel).toContainText("2 past gradings stored for this task.");
+  await expect(panel).toContainText("Connect Google to read past grading");
+  await expect(panel.getByRole("button", { name: "Sync now" })).toBeDisabled(); // no sheet linked in this course
+});
+
+test("2. the grader who graded sees it under My queue → History", async ({ browser }) => {
+  const alpha = await signIn(browser, "grader.alpha@example.test");
+  await alpha.goto("/queue");
+  const history = alpha.getByTestId("past-gradings");
+  await expect(history).toContainText("History · My past grading");
+  await expect(history).toContainText(`${demo.students[0].fullName} · Task 1 · by Grader Alpha`);
+  await expect(history).toContainText("72.50 points");
+  await expect(history).not.toContainText(TEACHERS_NOTE);
+});
+
+test("3. a grader with the student allocated now sees it while reviewing; the admin also sees the teachers' note", async ({ browser }) => {
+  const db = e2eDb();
+  const alloc = db
+    .select({ taskId: allocations.taskId, graderId: allocations.graderId })
+    .from(allocations)
+    .where(and(eq(allocations.studentId, demo.students[0].id), ne(allocations.taskId, demo.tasks.t1.id)))
+    .get() ?? db.select({ taskId: allocations.taskId, graderId: allocations.graderId }).from(allocations).where(eq(allocations.studentId, demo.students[0].id)).get();
+  expect(alloc).toBeTruthy();
+  const grader = demo.graders.find((g) => g.id === alloc!.graderId)!;
+  const page = await signIn(browser, grader.email);
+  await page.goto(`/review/${alloc!.taskId}/${demo.students[0].id}?view=1`);
+  // a grader who graded this student before (the import counts) is asked first
+  const openAnyway = page.getByRole("button", { name: "Open anyway" });
+  const past = page.getByTestId("past-gradings");
+  await expect(past.or(openAnyway)).toBeVisible();
+  if (await openAnyway.isVisible()) await openAnyway.click();
+  await expect(past).toContainText("72.50 points");
+  await expect(past).toContainText("Imported (responses sheet)");
+  await expect(past).toContainText("To the student: Synthetic comment to the student.");
+  await expect(past).not.toContainText(TEACHERS_NOTE);
+
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto(`/review/${alloc!.taskId}/${demo.students[0].id}?view=1`);
+  await expect(admin.getByTestId("past-grading-teachers")).toContainText(TEACHERS_NOTE);
+});
