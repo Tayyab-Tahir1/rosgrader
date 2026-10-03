@@ -79,7 +79,7 @@ function byGraderLines(db: Pick<Db, "select">, notGraded: Map<number, number>): 
 
 const isDueOver = (task: Pick<Task, "dueAt">, now: Date) => !task.dueAt || task.dueAt.getTime() < now.getTime();
 
-function checkReviewWaiting(tx: Writer, task: Task, p: TaskProgress, gradeBy: Date, now: Date): number {
+function checkReviewWaiting(tx: Writer, task: Task, p: TaskProgress, gradeBy: Date | null, now: Date): number {
   if (p.needs === 0) return 0;
   const reviewer = effectiveReviewer(tx, task.courseId!);
   if (!reviewer) return 0;
@@ -88,7 +88,7 @@ function checkReviewWaiting(tx: Writer, task: Task, p: TaskProgress, gradeBy: Da
     const key = `review_waiting:${task.id}:done:${generation(p)}:${reviewer.id}`;
     return notify(tx, { kind: "review_waiting", taskId: task.id, reviewerId: reviewer.id, dedupeKey: key, data: { reason: "complete", waiting: p.waiting, notGraded: 0, byGrader: [] } }, now);
   }
-  if (gradeDueStage(gradeBy, now) !== "today") return 0;
+  if (!gradeBy || gradeDueStage(gradeBy, now) !== "today") return 0;
   const already = tx
     .select({ id: notifications.id })
     .from(notifications)
@@ -117,22 +117,22 @@ function daysLeft(gradeBy: Date, now: Date): number {
   return Math.round((ms(tallinnDay(gradeBy)) - ms(tallinnDay(now))) / DAY_MS);
 }
 
-function checkGradeDue(tx: Writer, task: Task, p: TaskProgress, gradeBy: Date, now: Date): number {
-  const stage = gradeDueStage(gradeBy, now);
+function checkGradeDue(tx: Writer, task: Task, p: TaskProgress, gradeBy: Date | null, now: Date): number {
+  const stage = gradeBy && gradeDueStage(gradeBy, now);
   if (!stage) return 0;
   let written = 0;
   for (const [graderId, remaining] of p.notGraded) {
     if (graderId === 0) continue;
-    written += notify(tx, { kind: "grade_due", taskId: task.id, graderId, stage, remaining, gradeBy, daysLeft: daysLeft(gradeBy, now) }, now);
+    written += notify(tx, { kind: "grade_due", taskId: task.id, graderId, stage, remaining, gradeBy: gradeBy!, daysLeft: daysLeft(gradeBy!, now) }, now);
   }
   return written;
 }
 
 /**
  * Runs on every mail-worker tick: `review_waiting` (once per task completion, or once on the grade-by date) and
- * `grade_due` (2 days before and on the grade-by date). Live tasks of active courses with a grade-by date (explicit or
- * due date + 7 days) only; tasks more than 7 days past it are skipped. Idempotent: every message has a dedupe key,
- * checked against `notifications` (see lib/notify/notify.ts).
+ * `grade_due` (2 days before and on the grade-by date). Live tasks of active courses only; tasks more than 7 days past
+ * their grade-by date are skipped, and a task without any date gets only the completion message. Idempotent: every
+ * message has a dedupe key, checked against `notifications` (see lib/notify/notify.ts).
  */
 export function runNotifyChecks(db: Db, now: Date = new Date()): { reviewWaiting: number; gradeDue: number } {
   const live = db
@@ -142,12 +142,17 @@ export function runNotifyChecks(db: Db, now: Date = new Date()): { reviewWaiting
     .where(and(eq(courses.status, "active"), isNull(tasks.removedAt)))
     .all()
     .map((r) => r.task);
+  // one aggregate query: only tasks someone holds students on can ever be complete or have work left
+  const allocated = new Set(db.selectDistinct({ taskId: allocations.taskId }).from(allocations).all().map((r) => r.taskId));
   const result = { reviewWaiting: 0, gradeDue: 0 };
   for (const task of live) {
     const gradeBy = effectiveGradeBy(task);
-    // cheap pre-filter, before any per-task query: no date at all, long past it, or not due and no reminder window
-    if (!gradeBy || now.getTime() - gradeBy.getTime() > STALE_AFTER_GRADE_BY_MS) continue;
-    if (!isDueOver(task, now) && !gradeDueStage(gradeBy, now)) continue;
+    // cheap pre-filter, before any per-task query. Tasks long past their grade-by date are left alone; the completion
+    // check needs allocations and a passed (or no) due date; the date-based stages need a grade-by window.
+    if (gradeBy && now.getTime() - gradeBy.getTime() > STALE_AFTER_GRADE_BY_MS) continue;
+    const completionWork = allocated.has(task.id) && isDueOver(task, now);
+    const dateWork = gradeBy !== null && gradeDueStage(gradeBy, now) !== null;
+    if (!completionWork && !dateWork) continue;
     try {
       db.transaction(
         (tx) => {

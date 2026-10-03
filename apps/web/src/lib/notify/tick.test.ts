@@ -181,6 +181,16 @@ describe("review_waiting", () => {
     expect(mails("review_waiting")).toHaveLength(0);
   });
 
+  it("a task with neither a due date nor a grade-by still gets its one completion message", () => {
+    const w = world(2);
+    db.update(tasks).set({ dueAt: null, gradeByAt: null }).where(eq(tasks.id, w.task.id)).run();
+    for (const st of w.s) makeGrade(db, w.task.id, st.id, w.grader.id, 8);
+    runNotifyChecks(db, BEFORE);
+    runNotifyChecks(db, new Date(BEFORE.getTime() + 60_000));
+    expect(mails("review_waiting")).toHaveLength(1);
+    expect(mails("grade_due")).toHaveLength(0);
+  });
+
   it("not before the task's due date, even when every submission is graded", () => {
     const w = world(1);
     db.update(tasks).set({ dueAt: at("2026-10-12T20:59:00Z") }).where(eq(tasks.id, w.task.id)).run();

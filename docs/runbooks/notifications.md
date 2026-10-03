@@ -33,8 +33,9 @@ At most one message per task "completion":
   that too, the "fully graded" message may go once more. Grade saves, rescores, returns and the reviewer's own *Edit
   and approve* never trigger it again.
 - **Tasks more than 7 days past their grade-by date are not checked at all** (no late "fully graded" message — the
-  grade-by-date message already went). Tasks of archived courses, tasks removed from Moodle and tasks with neither a
-  due date nor a grade-by date are skipped too.
+  grade-by-date message already went). Tasks of archived courses and tasks removed from Moodle are skipped too. A task
+  with neither a due date nor a grade-by date still gets the "fully graded" message (only the date-based messages need
+  a date).
 
 ## Grade-by date
 
