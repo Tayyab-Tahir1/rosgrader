@@ -297,9 +297,12 @@ describe("preflight", () => {
   test("refuses a Node older than 20.9 and a python3 older than 3.10, and warns without bwrap", async () => {
     const fake = path.join(sb.base, "oldbin");
     exe(path.join(fake, "node"), 'echo "18.19.0"');
-    const n = await runTty(sb, ["import", "/nonexistent.rgx"], { env: { PATH: `${fake}:${process.env.PATH}` }, cli: MOVE });
+    // The system Node (RG_SYS_PATH stands in for /usr/local/bin:/usr/bin:/bin) is checked, not the caller's PATH.
+    const n = await runTty(sb, ["import", "/nonexistent.rgx"], { env: { RG_SYS_PATH: `${fake}:/usr/bin:/bin` }, cli: MOVE });
     assert.notEqual(n.code, 0);
     assert.match(n.out, /Node >= 20\.9/);
+    const nvm = await runTty(sb, ["import", "/nonexistent.rgx"], { env: { PATH: `${fake}:${process.env.PATH}` }, cli: MOVE });
+    assert.doesNotMatch(nvm.out, /Node >= 20\.9/, "an nvm Node first on PATH is not the one checked");
     const fake2 = path.join(sb.base, "oldpy");
     exe(path.join(fake2, "python3"), 'echo "3.8.10"');
     const p = await runTty(sb, ["import", "/nonexistent.rgx"], { env: { PATH: `${fake2}:${process.env.PATH}` }, cli: MOVE });
