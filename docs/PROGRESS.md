@@ -355,3 +355,15 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - The user was emailed the summary, video links and their remaining steps (test, invite, Moodle ID-number check,
   rotate the Gmail app password, go live when they decide).
 - **Open**: S13 `deflake-seed-lock` (test-only); S24 custom domain on hold.
+
+## 2026-10-03 — S13 seed-lock deflake — ACCEPTED, merged (PR #32)
+- **Evidence (supervisor, fresh checkout merged with main)**: deploy 247 · lint/typecheck · 1697 tests ✓ (also at a
+  clock date) · build ✓ · e2e 132 + 8 · review-gate + s21-comfort `--repeat-each=5 --workers=1` 55/55, no "database
+  is locked" · CI green. (Repeats with 4 workers fail review-gate:70 by design: the spec is serial on one shared
+  synthetic student.)
+- **Cause**: the seed helper's DEFERRED read-then-write transactions lose the WAL snapshot race to the e2e server
+  ("database is locked" at once; busy_timeout is not consulted). `e2eDb()` now wraps openDb in
+  `immediateTransactions` (BEGIN IMMEDIATE by default). A guard test keeps every e2e DB open on that path. Test-only:
+  no release needed.
+- **Possible follow-up**: the app's own deferred write transactions would hit the same error if a second process
+  wrote to the DB concurrently. Today only the web process writes, so this does not apply.
