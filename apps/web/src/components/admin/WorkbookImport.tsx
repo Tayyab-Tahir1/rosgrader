@@ -1,8 +1,8 @@
 "use client";
 
-import { FileSpreadsheet, ShieldCheck, Upload } from "lucide-react";
+import { FileSpreadsheet, ShieldCheck, Upload, UserRoundPlus } from "lucide-react";
 import { useRef, useState } from "react";
-import type { ImportSummary } from "@/app/(app)/admin/import-export/xlsx/route";
+import type { ImportSummary } from "@/lib/excel/summary";
 import { Table, Td, Th } from "@/components/data/DataTable";
 import { Button } from "@/components/ui/button";
 
@@ -39,6 +39,15 @@ function List<T>({ title, rows, head, cells }: { title: string; rows: T[]; head:
   );
 }
 
+const yesNo = (v: boolean | null) => (v === null ? null : v ? "yes" : "no");
+
+function graderCell(g: ImportSummary["graders"][number]): string {
+  if (g.status === "matched") return g.userName;
+  if (g.status === "ambiguous") return `ambiguous: ${g.candidates.map((c) => c.userName).join(", ")}`;
+  if (g.status === "pending") return "no account yet — kept until they join";
+  return "no active user";
+}
+
 /** Upload the grading workbook: dry run shows the diff; apply writes it (one transaction, audited). */
 export function WorkbookImport({ disabled, courseId }: { disabled: boolean; courseId: number }) {
   const form = useRef<HTMLFormElement>(null);
@@ -46,6 +55,12 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [checkedName, setCheckedName] = useState<string | null>(null);
+  /** The Replace choice the last dry run was made with; Apply sends it so the server can refuse a different one. */
+  const [checkedOverwrite, setCheckedOverwrite] = useState(false);
+  const invalidate = () => {
+    setSummary(null);
+    setCheckedName(null);
+  };
 
   async function send(mode: "dry-run" | "apply") {
     if (!form.current) return;
@@ -56,6 +71,8 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
       return;
     }
     data.set("mode", mode);
+    const overwrite = data.get("overwrite") === "on";
+    if (mode === "apply") data.set("dryRunOverwrite", checkedOverwrite ? "on" : "off");
     // the server refuses when the current course changed since this page was opened (another tab)
     data.set("courseId", String(courseId));
     setBusy(mode);
@@ -66,6 +83,7 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
       if (!res.ok) throw new Error(body.error ?? "Import failed");
       setSummary(body as ImportSummary);
       setCheckedName(mode === "dry-run" ? file.name : null);
+      if (mode === "dry-run") setCheckedOverwrite(overwrite);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Import failed");
     } finally {
@@ -84,15 +102,13 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
             name="file"
             accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             disabled={disabled}
-            onChange={() => {
-              setSummary(null);
-              setCheckedName(null);
-            }}
+            onChange={invalidate}
             className="text-[0.8125rem] file:mr-2 file:rounded-[var(--control-radius)] file:border file:border-rule-strong file:bg-surface file:px-2.5 file:py-1 file:text-[0.8125rem]"
           />
         </label>
         <label className="flex items-center gap-1.5 text-[0.8125rem] text-ink-2">
-          <input type="checkbox" name="overwrite" className="accent-[var(--accent)]" /> Replace app allocations that differ
+          {/* a different choice changes what Apply does: it needs a new dry run */}
+          <input type="checkbox" name="overwrite" onChange={invalidate} className="accent-[var(--accent)]" /> Replace app allocations that differ
         </label>
         <Button type="button" variant="outline" size="sm" disabled={disabled || busy !== null} onClick={() => send("dry-run")}>
           <ShieldCheck aria-hidden /> {busy === "dry-run" ? "Checking…" : "Dry run"}
@@ -111,7 +127,8 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
           <p className="text-[0.8125rem]">
             {summary.mode === "apply" && summary.applied ? (
               <strong className="text-pass">
-                Applied: {summary.applied.codes} codes, {summary.applied.allocations} allocations, {summary.applied.marks} done marks.
+                Applied: {summary.applied.codes} codes, {summary.applied.allocations} allocations, {summary.applied.marks} done marks,{" "}
+                {summary.applied.pending} rows kept for graders without an account, {summary.applied.retired} history rows replaced.
               </strong>
             ) : (
               <strong>Dry run — nothing was written.</strong>
@@ -121,15 +138,44 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
           </p>
           {summary.warnings.length > 0 && <p className="text-xs text-warn">{summary.warnings.join(" · ")}</p>}
           {summary.unknownTaskSheets.length > 0 && <p className="text-xs text-warn">Sheets with no matching task: {summary.unknownTaskSheets.join(", ")}</p>}
+          {(summary.retired.length > 0 || summary.reclaims.length > 0) && (
+            <ul className="grid gap-1 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn" aria-label="Changes that replace existing data">
+              {summary.retired.map((t, i) => (
+                <li key={`retired-${i}`}>{t}</li>
+              ))}
+              {summary.reclaims.map((t, i) => (
+                <li key={`reclaim-${i}`}>{t}</li>
+              ))}
+            </ul>
+          )}
+          {summary.pending.length > 0 && (
+            <ul className="grid gap-1 rounded-[var(--panel-radius)] border border-rule bg-sunken px-3 py-2" aria-label="Graders without an account">
+              {summary.pending.map((p) => (
+                <li key={p.nameKey} className="flex items-center gap-2 text-[0.8125rem]">
+                  <UserRoundPlus className="size-4 shrink-0 text-ink-3" aria-hidden />
+                  <span>
+                    {p.label}
+                    {!p.isNew && <span className="text-ink-3"> · already kept from an earlier import</span>}
+                  </span>
+                </li>
+              ))}
+              <li className="text-xs text-ink-3">Invite them from Admin → Users and pick their name; their rows move to them on first sign-in.</li>
+            </ul>
+          )}
           <List
             title="Graders"
             rows={summary.graders}
             head={["In workbook", "Matches"]}
-            cells={(g) => [g.excelName, g.status === "matched" ? g.userName : g.status === "ambiguous" ? `ambiguous: ${g.candidates.map((c) => c.userName).join(", ")}` : "no active user"]}
+            cells={(g) => [g.excelName, graderCell(g)]}
           />
           <List title="Student codes" rows={summary.codes} head={["Student", "From", "To", "Conflict"]} cells={(c) => [c.student, c.from, c.to, c.conflict]} />
           <List title="Allocations" rows={summary.allocations} head={["Task", "Student", "Change", "From", "To"]} cells={(a) => [a.task, a.student, a.action, a.from, a.to]} />
-          <List title="Done / comments" rows={summary.marks} head={["Task", "Student", "Change", "Done", "Comments"]} cells={(m) => [m.task, m.student, m.action, m.done ? "yes" : "no", m.comments]} />
+          <List
+            title="Done / comments / HW submitted"
+            rows={summary.marks}
+            head={["Task", "Student", "Change", "Done", "HW submitted", "Overview", "Comments"]}
+            cells={(m) => [m.task, m.student, m.action, m.done ? "yes" : "no", yesNo(m.hwSubmitted), yesNo(m.overviewDone), m.comments]}
+          />
           <List title="Unmatched rows" rows={summary.unmatched} head={["Sheet", "Row", "Name", "Why"]} cells={(u) => [u.sheet, u.row, u.name, u.reason]} />
           <List
             title="Overview sheet disagrees with task sheets"

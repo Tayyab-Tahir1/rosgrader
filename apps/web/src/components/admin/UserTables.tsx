@@ -12,6 +12,8 @@ export interface UserRow {
   active: boolean;
   lastLogin: string;
   code?: string | null;
+  /** S19: the workbook grader name(s) this user claimed through their invite. */
+  excelNames?: string[];
 }
 
 export function UsersTable({ rows, actions }: { rows: UserRow[]; actions?: (row: UserRow) => ReactNode }) {
@@ -23,6 +25,7 @@ export function UsersTable({ rows, actions }: { rows: UserRow[]; actions?: (row:
           <Th>Email</Th>
           <Th>Role</Th>
           <Th>Code</Th>
+          <Th>Excel name</Th>
           <Th>Status</Th>
           <Th>Last sign-in</Th>
           {actions && <Th className="text-right">Actions</Th>}
@@ -37,6 +40,7 @@ export function UsersTable({ rows, actions }: { rows: UserRow[]; actions?: (row:
               <RoleBadge role={u.role} />
             </Td>
             <Td className="font-mono text-xs">{u.code ?? "—"}</Td>
+            <Td className="text-xs text-ink-2">{u.excelNames?.length ? u.excelNames.join(", ") : "—"}</Td>
             <Td>{u.active ? <StatusChip status="pass" label="Active" /> : <StatusChip status="missing" label="Deactivated" />}</Td>
             <Td className="whitespace-nowrap text-ink-2">{u.lastLogin}</Td>
             {actions && <Td className="text-right">{actions(u)}</Td>}

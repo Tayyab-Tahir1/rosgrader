@@ -17,7 +17,7 @@ import type { WsEntry, WsEvidence } from "@/components/workspace/types";
 import { assertStudentAccess, loadTask } from "@/lib/allocation/access";
 import { markOpened, rotationUnconfirmed } from "@/lib/allocation/drops";
 import { arrangeQueue, loadQueue } from "@/lib/allocation/queue";
-import { priorGradings, taskListLabel } from "@/lib/allocation/rotation";
+import { gradedBy, priorGradings, taskListLabel } from "@/lib/allocation/rotation";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
@@ -97,7 +97,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
     .get();
   const prior = priorGradings(db, taskId, [studentId]).get(studentId) ?? [];
-  const mine = prior.filter((g) => g.graderId === user.id);
+  const mine = prior.filter((g) => gradedBy(g, user.id));
   const archived = task.courseStatus === "archived";
   const ownAllocation = alloc?.graderId === user.id;
 
@@ -173,6 +173,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   // Grading sheet: the grade's own version in view mode, else the task's assigned version.
   let sheet: ReviewSheet | null = null;
   let sheetMissing = false;
+  // same condition as saveGrade's no_student_code refusal: only a sheet with a student-code field needs one
+  let needsStudentCode = false;
   const versionId = current?.rubricVersionId ?? getTaskRubricVersionId(db, taskId);
   const notGradedYet = !current && !canGrade;
   if (versionId && !notGradedYet) {
@@ -180,6 +182,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       ? rubricSchema.parse(db.select().from(rubricVersions).where(eq(rubricVersions.id, versionId)).get()?.content)
       : getVersionForGrading(db, actorOf(user), versionId);
     const units = unitsOf(rubric);
+    needsStudentCode = units.some((u) => u.role === "student_code");
     const auto = state.state === "done" ? autoAnswersFor(state.report, sheetUnits(units)).byKey : {};
     const evidenceByKey: Record<string, WsEvidence> = {};
     if (state.state === "done") {
@@ -291,6 +294,16 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {lateBy && lateBy > 0 && <StatusChip key="l" status="late" label={`Late ${duration(lateBy)}`} />}
             {sub?.extensionUntil && <StatusChip key="e" status="extension" label={`Ext. until ${shortDate(sub.extensionUntil)}`} />}
             {current && bucket ? <ReviewStatusChip key="g" bucket={bucket} published={Boolean(current.publishedAt)} /> : <StatusChip key="g" status="in-progress" />}
+            {canGrade && needsStudentCode && !student.code && (
+              <span key="no-code" role="status" data-testid="no-code-notice" className="inline-flex items-center gap-1.5 text-xs text-warn">
+                No student code yet — an admin must fill it in Admin → Students before this grade can be saved
+                {user.role === "admin" && (
+                  <Link href={`/admin/students?${new URLSearchParams({ filter: "missing", q: student.fullName })}`} className="font-medium underline">
+                    Fill it in
+                  </Link>
+                )}
+              </span>
+            )}
             {editor && (
               <span key="edited" data-testid="edited-by" className="text-xs text-ink-2">
                 edited by {editor}
@@ -324,7 +337,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
                 label={`You graded in ${taskListLabel(mine.map((m) => m.taskTitle))}`}
                 heading={`You graded ${student.fullName} before`}
                 mine={rotationEntries(mine, studentId, () => true)}
-                others={rotationEntries(prior.filter((g) => g.graderId !== user.id), studentId, () => false, { private: user.role !== "admin" })}
+                others={rotationEntries(prior.filter((g) => !gradedBy(g, user.id)), studentId, () => false, { private: user.role !== "admin" })}
               />
             )}
           </span>

@@ -8,8 +8,11 @@ import {
   auditLog,
   courses,
   courseStudents,
+  externalGrades,
   grades,
   gradingMarks,
+  pendingAllocations,
+  pendingGraders,
   students,
   submissions,
   tasks,
@@ -26,7 +29,10 @@ export type TimelineEvent =
   | { kind: "assigned"; at: Date; grader: string; by: string | null; rotationConfirmed: boolean }
   | { kind: "dropped"; at: Date; grader: string; reason: string | null; resolved: { at: Date; to: string | null } | null }
   | { kind: "graded"; at: Date; grader: string; points: number | null }
-  | { kind: "done_mark"; at: Date }
+  /** A workbook (or manual) Done / comment mark; `by` is the allocated grader or the workbook's pending grader. */
+  | { kind: "mark"; at: Date; done: boolean; by: string | null; comments: string | null; imported: boolean }
+  /** A grade given outside the app (history only, never published). */
+  | { kind: "imported_grade"; at: Date; source: "moodle" | "excel"; grade: number | null; grader: string | null }
   | { kind: "adjustment"; at: Date; points: number; reason: string; system: boolean }
   | { kind: "override"; at: Date; value: number; reason: string };
 
@@ -95,7 +101,20 @@ export function studentTimeline(db: Reader, actor: Actor, studentId: number): St
       .get();
     if (grade) events.push({ kind: "graded", at: grade.updatedAt, grader: name(grade.graderId)!, points: grade.points });
     const mark = db.select().from(gradingMarks).where(and(eq(gradingMarks.taskId, t.id), eq(gradingMarks.studentId, studentId))).get();
-    if (mark?.done && !grade) events.push({ kind: "done_mark", at: mark.updatedAt });
+    const pending = db
+      .select({ name: pendingGraders.excelName, claimedBy: pendingGraders.claimedBy })
+      .from(pendingAllocations)
+      .innerJoin(pendingGraders, eq(pendingGraders.id, pendingAllocations.pendingGraderId))
+      .where(and(eq(pendingAllocations.taskId, t.id), eq(pendingAllocations.studentId, studentId)))
+      .get();
+    const markedBy = pending && pending.claimedBy === null ? pending.name : name(alloc?.graderId ?? pending?.claimedBy ?? null);
+    if (mark && ((mark.done && !grade) || mark.comments)) {
+      events.push({ kind: "mark", at: mark.updatedAt, done: mark.done && !grade, by: markedBy, comments: mark.comments, imported: mark.source === "excel" });
+    }
+    const external = db.select().from(externalGrades).where(and(eq(externalGrades.taskId, t.id), eq(externalGrades.studentId, studentId))).all();
+    for (const x of external) {
+      events.push({ kind: "imported_grade", at: x.gradedAt ?? x.importedAt, source: x.source, grade: x.grade, grader: x.graderLabel });
+    }
     const score = scores.get(scoreKey(t.id, studentId)) ?? null;
     for (const a of score?.adjustments ?? []) events.push({ kind: "adjustment", at: a.createdAt, points: a.points, reason: a.reason, system: a.kind === "late_penalty" });
     if (score?.override) events.push({ kind: "override", at: score.override.createdAt, value: score.override.value, reason: score.override.reason });
@@ -106,7 +125,7 @@ export function studentTimeline(db: Reader, actor: Actor, studentId: number): St
       title: t.title,
       courseName: courseNames.get(t.courseId!) ?? "",
       dueAt: t.dueAt,
-      currentGrader: name(alloc?.graderId ?? grade?.graderId ?? null),
+      currentGrader: name(alloc?.graderId ?? grade?.graderId ?? null) ?? (pending && pending.claimedBy === null ? `${pending.name} (no account yet)` : null),
       openDrop: open ? { grader: name(open.graderId)!, at: open.droppedAt, reason: open.reason } : null,
       score,
       events,
@@ -127,4 +146,19 @@ export function studentTimeline(db: Reader, actor: Actor, studentId: number): St
     tasks: out,
     audit: auditRows,
   };
+}
+
+/** One-line text for the imported-history events: "Marked done by Dimitris (imported workbook) — “…”". */
+export function describeEvent(e: TimelineEvent): string | null {
+  if (e.kind === "mark") {
+    const what = e.done ? "Marked done" : "Comment";
+    const by = e.by ? ` by ${e.by}` : "";
+    const origin = e.imported ? " (imported workbook)" : "";
+    return `${what}${by}${origin}${e.comments ? ` — “${e.comments}”` : ""}`;
+  }
+  if (e.kind === "imported_grade") {
+    const label = e.source === "moodle" ? "Imported (Moodle)" : "Imported (workbook)";
+    return `${label}: ${e.grade === null ? "no grade" : e.grade}${e.grader ? ` by ${e.grader}` : ""}`;
+  }
+  return null;
 }

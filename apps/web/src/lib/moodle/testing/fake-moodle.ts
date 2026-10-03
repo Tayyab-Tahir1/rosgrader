@@ -108,11 +108,11 @@ export function createFakeMoodle(courses: FakeCourse[], userId = 2001, safety: S
           warnings: [],
         });
       case "mod_assign_get_grades":
+        // a key set to null answers `grades: null` (malformed); an assignment without a key is left out of the reply
         return json({
-          assignments: ids("assignmentids").map((id) => ({
-            assignmentid: id,
-            grades: courseOf(id)?.grades[String(id)] ?? [],
-          })),
+          assignments: ids("assignmentids")
+            .filter((id) => courseOf(id) === undefined || String(id) in courseOf(id)!.grades)
+            .map((id) => ({ assignmentid: id, grades: courseOf(id)?.grades[String(id)] ?? (courseOf(id) ? null : []) })),
           warnings: [],
         });
       case "mod_assign_save_grade":

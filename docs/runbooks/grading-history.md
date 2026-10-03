@@ -1,0 +1,49 @@
+# Grading history: the workbook, student codes and Moodle grades
+
+How to bring the course's earlier grading into the app once: the grading workbook (`Grading_*.xlsx`), the grades
+already in Moodle, and the student codes. Everything here is an admin action, audited, and safe to repeat.
+
+## 1. Import the workbook (dry run first)
+
+1. **Admin → Import/Export → Import workbook**. Choose the `.xlsx` and press **Dry run**. Nothing is written.
+2. Read the summary:
+   - **Graders.** A Grader name that matches an active user is mapped to them. A name with **no account yet** is
+     kept as a *pending grader*: "Kept for Dimitris until they join (N students across M tasks)". A name matching
+     several users is reported and skipped (fix the users, then import again).
+   - **Done / comments / HW submitted.** Done, the comment, the HW submitted column and the Overview Yes/No are
+     stored per student and task. A blank cell never overwrites a stored value; manual marks are never touched.
+   - **Overview sheet disagrees with task sheets** lists the cells to check by hand.
+   - **Student codes.** The *Package number* (6 digits) becomes the student's code when Moodle has none.
+3. Press **Apply**. Re-importing the same file changes nothing; a pending grader is never duplicated.
+
+## 2. Student codes
+
+**Admin → Students** shows each code and where it came from (Moodle, Excel, package, manual).
+
+- **Missing code** and **Conflict** filter the list. A conflict note says which sources disagree.
+- The pencil next to a code sets it by hand: exactly six digits, not already used by another student. A manual code
+  wins over every automatic source and clears the conflict note (audited `student.code_set`).
+- A grade sent to the Google responses sheet without a code still goes out; it is flagged "Student code missing —
+  fill it in Admin → Students" (audit `grade.sheet_appended`, `warning`).
+
+## 3. Invite the workbook's graders
+
+**Admin → Users & invites → Invite**, then **5. This person is…**: pick their Excel name. Only names that are not
+claimed and have no open invite are listed; revoking an unused invite frees the name again.
+
+When they first sign in (Uni-ID or Microsoft), in the same transaction as the invite:
+
+- their rows become their allocations wherever nobody holds that student for that task;
+- rows someone else holds now stay as history (audit `history.clash`);
+- the name is marked claimed (audit `history.claimed` with the counts) and shows next to them in Admin → Users.
+
+Until then, rotation ("graded before") and the student timeline show the Excel name, e.g. "Marked done by Dimitris
+(imported workbook)".
+
+## 4. Moodle grades given so far
+
+**Admin → Import/Export → Import Moodle grades as history** reads `mod_assign_get_grades` (read-only, allowed in
+safe mode) with the course's Moodle connection. The latest real grade per student and task is kept as history; the
+grader is stored as Moodle reports it ("Moodle user #…"), never linked to an app user. The timeline and overview
+show these as **Imported (Moodle)**. They are never published or sent back. Re-running updates only changed rows
+(audit `history.moodle_import`).

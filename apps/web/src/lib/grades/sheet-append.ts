@@ -39,8 +39,11 @@ export function columnMapOf(rubric: Rubric): ColumnMap {
   };
 }
 
+/** S19: shown when a row goes out without the student's code (never blocks the append). */
+export const MISSING_CODE_WARNING = "Student code missing — fill it in Admin → Students";
+
 export type AppendOutcome =
-  | { status: "appended"; sheetRow: number }
+  | { status: "appended"; sheetRow: number; warning?: string }
   | { status: "failed"; error: string }
   /** The request may have reached the sheet (timeout, 5xx, network error, stale send): reconcile before any re-send. */
   | { status: "unknown"; error: string }
@@ -210,9 +213,10 @@ export async function appendGradeToSheet(db: Db, gradeId: number, sheets: Sheets
     }
     sending = true;
     const { sheetRow } = await port.append(task.responsesSheetId, built.row);
+    const warning = String(own(g.answers as Record<string, unknown>, map.studentCode) ?? student?.code ?? "").trim() === "" ? MISSING_CODE_WARNING : undefined;
     db.update(grades).set({ sheetStatus: "appended", sheetRow, sheetError: null, sheetAttempts: g.sheetAttempts + 1, updatedAt: now }).where(eq(grades.id, g.id)).run();
-    audit(db, { actorId: null, action: "grade.sheet_appended", target: `task:${g.taskId}/student:${g.studentId}`, meta: { gradeId: g.id, sheetRow } }, now);
-    return { status: "appended", sheetRow };
+    audit(db, { actorId: null, action: "grade.sheet_appended", target: `task:${g.taskId}/student:${g.studentId}`, meta: { gradeId: g.id, sheetRow, ...(warning ? { warning } : {}) } }, now);
+    return warning ? { status: "appended", sheetRow, warning } : { status: "appended", sheetRow };
   } catch (error) {
     // the safe-mode guard fires before any request is made, so this is a definite "not sent" — never "unknown"
     if (error instanceof SafeModeBlocked) {

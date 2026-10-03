@@ -1,13 +1,6 @@
 import { sql } from "drizzle-orm";
-import {
-  type AnySQLiteColumn,
-  index,
-  integer,
-  real,
-  sqliteTable,
-  text,
-  uniqueIndex,
-} from "drizzle-orm/sqlite-core";
+import { pendingGraders } from "./schema-history";
+import { type AnySQLiteColumn, index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const ROLES = ["admin", "grader"] as const;
 export type Role = (typeof ROLES)[number];
@@ -127,6 +120,7 @@ export const invites = sqliteTable(
     usedBy: integer("used_by").references(() => users.id),
     usedAt: timestamp("used_at"),
     revokedAt: timestamp("revoked_at"),
+    pendingGraderId: integer("pending_grader_id").references((): AnySQLiteColumn => pendingGraders.id),
   },
   (t) => [uniqueIndex("invites_token_hash_unique").on(t.tokenHash)],
 );
@@ -368,6 +362,9 @@ export const gradingMarks = sqliteTable(
       .references(() => students.id),
     done: integer("done", { mode: "boolean" }).notNull().default(false),
     comments: text("comments"),
+    /** S19: the workbook's "HW submitted" and Overview Yes/No (null = blank or not imported). */
+    hwSubmitted: integer("hw_submitted", { mode: "boolean" }),
+    overviewDone: integer("overview_done", { mode: "boolean" }),
     source: text("source", { enum: ["excel", "manual"] }).notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -791,5 +788,7 @@ export type MediaRow = typeof media.$inferSelect;
 export type RubricRow = typeof rubrics.$inferSelect;
 export type RubricVersionRow = typeof rubricVersions.$inferSelect;
 
-// S14: Moodle access is a resource admins connect, separate from sign-in (schema-access.ts).
+// S14: admins' Moodle connections (schema-access.ts). S19: workbook graders without an account and grades given
+// outside the app (schema-history.ts).
 export * from "./schema-access";
+export * from "./schema-history";

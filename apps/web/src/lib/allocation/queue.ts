@@ -8,7 +8,7 @@ import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { activeUser, loadTask } from "./access";
-import { type PriorGrading, priorGradings } from "./rotation";
+import { gradedBy, type PriorGrading, priorGradings } from "./rotation";
 
 type Reader = Pick<Db, "select">;
 
@@ -140,8 +140,8 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
         top && level !== "none"
           ? { studentId: top.studentId, name: people.get(top.studentId)?.name ?? "another student", code: people.get(top.studentId)?.code ?? null, score: top.score, level }
           : null,
-      mine: history.filter((p) => p.graderId === user.id),
-      others: history.filter((p) => p.graderId !== user.id),
+      mine: history.filter((p) => gradedBy(p, user.id)),
+      others: history.filter((p) => !gradedBy(p, user.id)),
       canDrop: !graded && !drafts.has(studentId),
       testGrade: grade?.g.isTest === true,
       review: grade && bucket

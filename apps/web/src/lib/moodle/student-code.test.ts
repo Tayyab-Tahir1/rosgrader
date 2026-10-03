@@ -1,9 +1,13 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
+import { AccessDeniedError, type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { students } from "@/lib/db/schema";
-import { memoryDb } from "@/test/helpers";
+import { auditLog, grades, students } from "@/lib/db/schema";
+import { makeCourse, makeGrade, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
+import { insertUser, memoryDb } from "@/test/helpers";
 import {
   applyStudentCode,
+  setManualCode,
   detectCodeFromPackageName,
   normalizeCode,
   resolveStudentCode,
@@ -45,10 +49,11 @@ describe("resolveStudentCode", () => {
     const r = resolveStudentCode({ moodle: "900001", excel: "900002" });
     expect(r.code).toBe("900001");
     expect(r.conflict).toBe("moodle 900001 ≠ excel 900002");
-    const bad = resolveStudentCode({ moodle: "not-a-code", excel: "900002" });
-    expect(bad.code).toBe("900002");
-    expect(bad.source).toBe("excel");
+    const bad = resolveStudentCode({ excel: "not-a-code", package: "900002" });
+    expect(bad).toMatchObject({ code: "900002", source: "package" });
     expect(bad.conflict).toMatch(/not a 6-digit code/);
+    // Moodle's idnumber is free text: anything but six digits is ignored, not a competing code (S19)
+    expect(resolveStudentCode({ moodle: "not-a-code", excel: "900002" })).toEqual({ code: "900002", source: "excel", conflict: null });
   });
 
   it("lets a manual code win", () => {
@@ -97,3 +102,133 @@ describe("applyStudentCode", () => {
     expect(r.codeConflict).toMatch(/already assigned to another student/);
   });
 });
+
+describe("setManualCode (admin's inline edit)", () => {
+  let db: Db;
+  let admin: Actor;
+  let alpha: number;
+  let beta: number;
+
+  beforeEach(() => {
+    db = memoryDb();
+    admin = { id: insertUser(db, "admin").id, role: "admin" };
+    alpha = db.insert(students).values({ fullName: "Alpha Student", code: "900004", codeSource: "excel", codeConflict: "moodle 900004 ≠ excel 900044", createdAt: new Date() }).returning().get().id;
+    beta = db.insert(students).values({ fullName: "Beta Student", code: "900002", codeSource: "moodle", createdAt: new Date() }).returning().get().id;
+  });
+
+  const row = (id: number) => db.select().from(students).where(eq(students.id, id)).get()!;
+
+  it("stores a valid code as manual, clears the conflict note and audits student.code_set", () => {
+    setManualCode(db, admin, alpha, " 900044 ");
+    expect(row(alpha)).toMatchObject({ code: "900044", codeSource: "manual", codeConflict: null });
+    const entry = db.select().from(auditLog).where(eq(auditLog.action, "student.code_set")).get();
+    expect(entry).toMatchObject({ actorId: admin.id, target: `student:${alpha}`, meta: { from: "900004", fromSource: "excel", to: "900044" } });
+  });
+
+  it("a manual code then wins over later automatic sources", () => {
+    setManualCode(db, admin, alpha, "900044");
+    applyStudentCode(db, alpha, { moodle: "900004" });
+    expect(row(alpha)).toMatchObject({ code: "900044", codeSource: "manual" });
+  });
+
+  it("refuses anything that is not six digits, and changes nothing", () => {
+    for (const bad of ["90004", "9000444", "abc123", "", "900 04"]) {
+      expect(() => setManualCode(db, admin, alpha, bad)).toThrow(DomainError);
+    }
+    expect(row(alpha).code).toBe("900004");
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+  });
+
+  it("refuses a code that belongs to another student", () => {
+    expect(() => setManualCode(db, admin, alpha, "900002")).toThrow(/already belongs to Beta Student/);
+    expect(row(alpha).code).toBe("900004");
+    expect(row(beta).code).toBe("900002");
+  });
+
+  it("is admin only, and reports unknown students", () => {
+    const grader = { id: insertUser(db, "grader").id, role: "grader" as const };
+    expect(() => setManualCode(db, grader, alpha, "900044")).toThrow(AccessDeniedError);
+    expect(() => setManualCode(db, admin, 9999, "900044")).toThrow(/not found/i);
+  });
+});
+
+describe("package-code squatting (S19)", () => {
+  let db: Db;
+  let admin: Actor;
+  let squatter: number;
+  let owner: number;
+  const row = (id: number) => db.select().from(students).where(eq(students.id, id)).get()!;
+
+  beforeEach(() => {
+    db = memoryDb();
+    admin = { id: insertUser(db, "admin").id, role: "admin" };
+    squatter = db.insert(students).values({ fullName: "Squat Ter", createdAt: new Date() }).returning().get().id;
+    owner = db.insert(students).values({ fullName: "Right Ful", createdAt: new Date() }).returning().get().id;
+    applyStudentCode(db, squatter, { package: "900777" }); // zip named after a classmate's unowned code
+  });
+
+  it("a higher-priority source reclaims a code held only through a package name, and audits it", () => {
+    expect(applyStudentCode(db, owner, { excel: "900777" })).toBe(true);
+    expect(row(owner)).toMatchObject({ code: "900777", codeSource: "excel" });
+    expect(row(squatter)).toMatchObject({ code: null, codeSource: null });
+    expect(row(squatter).codeConflict).toMatch(/900777.*reclaimed/);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).get()).toMatchObject({
+      target: `student:${squatter}`,
+      meta: { code: "900777", to: owner, source: "excel" },
+    });
+  });
+
+  it("a later package of the squatter can never take the code back", () => {
+    applyStudentCode(db, owner, { moodle: "900777" });
+    applyStudentCode(db, squatter, { package: "900777" });
+    expect(row(owner).code).toBe("900777");
+    expect(row(squatter).code).toBeNull();
+    expect(row(squatter).codeConflict).toMatch(/already assigned/);
+  });
+
+  it("package against package is first come, first served", () => {
+    applyStudentCode(db, owner, { package: "900777" });
+    expect(row(squatter).code).toBe("900777");
+    expect(row(owner).code).toBeNull();
+    expect(row(owner).codeConflict).toMatch(/already assigned/);
+  });
+
+  it("an admin's manual code also reclaims a package-held code, but not an excel/moodle/manual one", () => {
+    setManualCode(db, admin, owner, "900777");
+    expect(row(owner)).toMatchObject({ code: "900777", codeSource: "manual" });
+    expect(row(squatter).code).toBeNull();
+    const third = db.insert(students).values({ fullName: "Third One", createdAt: new Date() }).returning().get().id;
+    expect(() => setManualCode(db, admin, third, "900777")).toThrow(/already belongs to Right Ful/);
+  });
+
+  it("tells how many of the squatter's saved grades still carry the reclaimed code, and names the acting admin", () => {
+    const course = makeCourse(db, 801);
+    const task = makeTask(db, course.id, "Task 1", 1, null);
+    const grader = makeUser(db, "grader", "G R", "gr@example.test");
+    const g = makeGrade(db, task.id, squatter, grader.id, 5);
+    db.update(grades).set({ answers: { student_code: "900777" } }).where(eq(grades.id, g.id)).run();
+    // a superseded grade carrying the code and a current one without it do not count
+    const task2 = makeTask(db, course.id, "Task 2", 2, null);
+    const task3 = makeTask(db, course.id, "Task 3", 3, null);
+    const old = makeGrade(db, task2.id, squatter, grader.id, 4);
+    db.update(grades).set({ answers: { student_code: "900777" }, isCurrent: false }).where(eq(grades.id, old.id)).run();
+    const other = makeGrade(db, task3.id, squatter, grader.id, 6);
+    db.update(grades).set({ answers: { student_code: "900111" } }).where(eq(grades.id, other.id)).run();
+    setManualCode(db, admin, owner, "900777");
+    expect(row(squatter).codeConflict).toMatch(/1 saved grade still carries code 900777 — re-save it/);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).get()).toMatchObject({
+      actorId: admin.id,
+      meta: { code: "900777", to: owner, source: "manual", gradesWithCode: 1 },
+    });
+  });
+
+  it("an automatic reclaim (sync) has no actor; the Excel apply passes its admin", () => {
+    applyStudentCode(db, owner, { moodle: "900777" });
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).get()).toMatchObject({ actorId: null, meta: { gradesWithCode: 0 } });
+    const third = db.insert(students).values({ fullName: "Third", code: "900888", codeSource: "package", createdAt: new Date() }).returning().get().id;
+    applyStudentCode(db, squatter, { excel: "900888" }, { actorId: admin.id });
+    const last = db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).all().at(-1)!;
+    expect(last).toMatchObject({ actorId: admin.id, target: `student:${third}` });
+  });
+});
+

@@ -104,7 +104,8 @@ export const gradesSchema = z.looseObject({
   assignments: z.array(
     z.looseObject({
       assignmentid: int,
-      grades: orDefault(
+      // null / absent = Moodle did not answer for this assignment (never read as "no grades")
+      grades: opt(
         z.array(
           z.looseObject({
             userid: int,
@@ -114,7 +115,6 @@ export const gradesSchema = z.looseObject({
             timemodified: opt(int),
           }),
         ),
-        [],
       ),
     }),
   ),

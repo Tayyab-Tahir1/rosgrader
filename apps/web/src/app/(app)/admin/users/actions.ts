@@ -36,13 +36,15 @@ export async function createInviteAction(_prev: InviteFormState, formData: FormD
   if (!role) return { error: "Choose a role first." };
   const boundEmail = String(formData.get("boundEmail") ?? "").trim();
   const expiresInDays = Number(formData.get("expiresInDays") || 7);
+  const pendingRaw = String(formData.get("pendingGraderId") ?? "");
   try {
+    const pendingGraderId = pendingRaw === "" ? null : parseId(pendingRaw);
     if (formData.get("mode") === "link") {
-      const { link } = createInvite(getDb(), actorOf(admin), { role, boundEmail: boundEmail || null, expiresInDays });
+      const { link } = createInvite(getDb(), actorOf(admin), { role, boundEmail: boundEmail || null, expiresInDays, pendingGraderId });
       revalidatePath("/admin/users");
       return { link, role };
     }
-    const { link, invite } = createEmailedInvite(getDb(), actorOf(admin), { role, email: boundEmail, expiresInDays, courseName: await courseNameForMail() });
+    const { link, invite } = createEmailedInvite(getDb(), actorOf(admin), { role, email: boundEmail, expiresInDays, courseName: await courseNameForMail(), pendingGraderId });
     kickMailWorker();
     revalidatePath("/admin/users");
     return { link, role, emailedTo: invite.boundEmail ?? boundEmail };
