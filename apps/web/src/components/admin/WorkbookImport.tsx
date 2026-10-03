@@ -54,12 +54,14 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
   const [busy, setBusy] = useState<"dry-run" | "apply" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
-  const [checkedName, setCheckedName] = useState<string | null>(null);
-  /** The Replace choice the last dry run was made with; Apply sends it so the server can refuse a different one. */
-  const [checkedOverwrite, setCheckedOverwrite] = useState(false);
+  /** What the last dry run vouched for: Apply sends its Replace choice and fingerprint, and the server refuses a mismatch. */
+  const [checked, setChecked] = useState<{ fingerprint: string; overwrite: boolean } | null>(null);
+  /** Bumped by every request and every change: a response for an older generation is dropped. */
+  const generation = useRef(0);
   const invalidate = () => {
+    generation.current += 1;
     setSummary(null);
-    setCheckedName(null);
+    setChecked(null);
   };
 
   async function send(mode: "dry-run" | "apply") {
@@ -72,20 +74,25 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
     }
     data.set("mode", mode);
     const overwrite = data.get("overwrite") === "on";
-    if (mode === "apply") data.set("dryRunOverwrite", checkedOverwrite ? "on" : "off");
+    if (mode === "apply" && checked) {
+      data.set("dryRunOverwrite", checked.overwrite ? "on" : "off");
+      data.set("fingerprint", checked.fingerprint);
+    }
     // the server refuses when the current course changed since this page was opened (another tab)
     data.set("courseId", String(courseId));
+    const gen = ++generation.current;
     setBusy(mode);
     setError(null);
     try {
       const res = await fetch("/admin/import-export/xlsx", { method: "POST", body: data });
       const body = await res.json();
+      if (gen !== generation.current) return;
       if (!res.ok) throw new Error(body.error ?? "Import failed");
-      setSummary(body as ImportSummary);
-      setCheckedName(mode === "dry-run" ? file.name : null);
-      if (mode === "dry-run") setCheckedOverwrite(overwrite);
+      const result = body as ImportSummary;
+      setSummary(result);
+      setChecked(mode === "dry-run" && result.fingerprint ? { fingerprint: result.fingerprint, overwrite } : null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Import failed");
+      if (gen === generation.current) setError(e instanceof Error ? e.message : "Import failed");
     } finally {
       setBusy(null);
     }
@@ -113,7 +120,7 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
         <Button type="button" variant="outline" size="sm" disabled={disabled || busy !== null} onClick={() => send("dry-run")}>
           <ShieldCheck aria-hidden /> {busy === "dry-run" ? "Checking…" : "Dry run"}
         </Button>
-        <Button type="button" size="sm" disabled={disabled || busy !== null || !checkedName} onClick={() => send("apply")} title={checkedName ? undefined : "Run a dry run first"}>
+        <Button type="button" size="sm" disabled={disabled || busy !== null || !checked} onClick={() => send("apply")} title={checked ? undefined : "Run a dry run first"}>
           <Upload aria-hidden /> {busy === "apply" ? "Applying…" : "Apply"}
         </Button>
       </form>
