@@ -62,4 +62,27 @@ describe("POST /admin/import-export/responses", () => {
     const big = new Request("http://localhost/x", { method: "POST", headers: { "content-length": String(20 * 1024 * 1024) }, body: "x" });
     expect((await POST(big)).status).toBe(413);
   });
+
+  it("caps the body it reads even without a content-length (chunked upload): 413, nothing parsed", async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1;
+        if (sent > 20) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const req = new Request("http://localhost/admin/import-export/responses", {
+      method: "POST",
+      body,
+      headers: { "content-type": "multipart/form-data; boundary=x" },
+      duplex: "half",
+    } as RequestInit);
+    expect(req.headers.get("content-length")).toBeNull();
+    const res = await POST(req);
+    expect(res.status).toBe(413);
+    expect(sent).toBeLessThan(20);
+  });
 });
+

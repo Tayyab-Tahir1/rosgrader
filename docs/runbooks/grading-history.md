@@ -76,3 +76,7 @@ before" for rotation.
 **Who sees what.** Admins see everything, including "Comments to the teachers". A grader sees the past gradings of the
 students allocated to them now (any task) in the review workspace, and their own under My queue → History — grade,
 answers, the comment to the student and who graded; never the comment to the teachers.
+
+**Good to know.** Rows are never deleted by a sync: a row removed from the sheet, or one whose timestamp, student code
+or grader email was changed, leaves its old entry in place (it then shows as an earlier grading). `sheet_gradings`
+holds comments and grader emails; any future purge or student-erasure path must include it and `sheet_syncs`.

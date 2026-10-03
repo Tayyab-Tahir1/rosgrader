@@ -1,9 +1,13 @@
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import { cellText } from "@/lib/excel/import";
 import { MAX_SHEET_ROWS, ResponsesSheetError } from "./parse";
 
 /** The upload limit (the route refuses larger bodies first). */
 export const MAX_XLSX_BYTES = 10 * 1024 * 1024;
+/** What the package may unpack to in all: a 5000-row responses sheet is a few MB of XML. */
+export const MAX_INFLATED_BYTES = 64 * 1024 * 1024;
+const MAX_ENTRIES = 500;
 const MAX_WORKSHEETS = 50;
 const MAX_COLUMNS = 200;
 
@@ -27,12 +31,47 @@ function rowsOf(ws: ExcelJS.Worksheet, maxRows: number): unknown[][] {
   return out;
 }
 
+const TOO_LARGE = "The file is too large once unpacked — download only the responses sheet as .xlsx.";
+
+/**
+ * A zip bomb guard, before ExcelJS inflates everything in memory: every entry is streamed and counted (declared sizes
+ * can lie), and reading stops as soon as the total passes MAX_INFLATED_BYTES. Nothing inflated is kept.
+ */
+async function assertInflatedSize(bytes: Uint8Array): Promise<void> {
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(bytes);
+  } catch {
+    throw new ResponsesSheetError("Not a readable .xlsx file — download the sheet with File → Download → Microsoft Excel (.xlsx).");
+  }
+  const entries = Object.values(zip.files).filter((f) => !f.dir);
+  if (entries.length > MAX_ENTRIES) throw new ResponsesSheetError(TOO_LARGE);
+  let total = 0;
+  for (const entry of entries) {
+    await new Promise<void>((resolve, reject) => {
+      const stream = entry.nodeStream("nodebuffer") as NodeJS.ReadableStream & { destroy?: () => void };
+      stream
+        .on("data", (chunk: Buffer) => {
+          total += chunk.byteLength;
+          if (total > MAX_INFLATED_BYTES) {
+            stream.pause();
+            stream.destroy?.();
+            reject(new ResponsesSheetError(TOO_LARGE));
+          }
+        })
+        .on("error", () => reject(new ResponsesSheetError("Not a readable .xlsx file — the package is damaged.")))
+        .on("end", () => resolve());
+    });
+  }
+}
+
 /**
  * The responses sheet downloaded from Google Sheets (File → Download → Microsoft Excel): the "Numeric" tab by name,
  * the responses tab by name ("Form responses 1", localised names too) or else the first other tab.
  */
 export async function readResponsesWorkbook(bytes: Uint8Array): Promise<{ responses: unknown[][]; numeric: unknown[][] | null }> {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_XLSX_BYTES) throw new ResponsesSheetError("The file is empty or larger than 10 MB.");
+  await assertInflatedSize(bytes);
   const wb = new ExcelJS.Workbook();
   try {
     await wb.xlsx.load(Buffer.from(bytes) as unknown as ExcelJS.Buffer);

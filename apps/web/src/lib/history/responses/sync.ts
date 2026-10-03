@@ -29,6 +29,7 @@ export const NO_SERVICE_ACCOUNT = "Connect Google to read past grading: no servi
 const NIGHT_START = 1;
 const NIGHT_END = 6;
 const MAX_UNMATCHED = 200;
+const DB_BUSY = "The database was busy — the next run retries.";
 const MAX_ERROR = 300;
 
 /** A safe, short reason for the task page: never a raw error from the network stack. */
@@ -98,6 +99,8 @@ export async function syncTaskFromSheet(
     );
   } catch (error) {
     if (error instanceof DomainError) return recordFailure(db, by.actor, taskId, error.message.slice(0, MAX_ERROR), by.trigger, now);
+    // SQLITE_BUSY and friends: say so on the task (the next run retries) rather than an error page for Sync now
+    if (error instanceof Error && error.name === "SqliteError") return recordFailure(db, by.actor, taskId, DB_BUSY, by.trigger, now);
     throw error;
   }
 }

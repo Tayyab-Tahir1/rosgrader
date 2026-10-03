@@ -83,4 +83,15 @@ describe("syncing a task's linked responses sheet", () => {
     expect(await syncDueTasks(db, { readTabs }, tallinnTime("2026-09-10", 4, 0))).toEqual([]); // already ran tonight
     expect((await syncDueTasks(db, { readTabs }, tallinnTime("2026-09-11", 2, 30))).length).toBe(2);
   });
+
+  it("a busy database is recorded on the task as a failure, not thrown", async () => {
+    const busy = Object.assign(new Error("database is locked"), { name: "SqliteError" });
+    vi.spyOn(db, "transaction").mockImplementationOnce(() => {
+      throw busy;
+    });
+    const out = await syncTaskFromSheet(db, { readTabs: reader() }, { actor: w.admin, trigger: "manual" }, w.t1.id, night);
+    expect(out).toEqual({ ok: false, error: "The database was busy — the next run retries." });
+    expect(db.select().from(sheetSyncs).where(eq(sheetSyncs.taskId, w.t1.id)).get()).toMatchObject({ ok: false });
+  });
 });
+
