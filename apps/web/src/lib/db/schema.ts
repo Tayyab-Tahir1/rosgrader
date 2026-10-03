@@ -38,6 +38,10 @@ export const users = sqliteTable(
     remindersOptOut: integer("reminders_opt_out", { mode: "boolean" }).notNull().default(false),
     /** Which needed Moodle web-service functions the user's token can call (refreshed at login). */
     moodleCapabilities: text("moodle_capabilities", { mode: "json" }).$type<MoodleCapabilities>(),
+    /** App text size preset (s|m|l), saved per user so it follows the account (lib/db/appearance). */
+    textSize: text("text_size", { enum: ["s", "m", "l"] }).notNull().default("m"),
+    /** Code/file viewer zoom in percent (90–160), separate from the text size. Both columns carry a CHECK (0020). */
+    codeZoom: integer("code_zoom").notNull().default(100),
     createdAt: timestamp("created_at").notNull(),
     lastLoginAt: timestamp("last_login_at"),
   },
@@ -47,45 +51,6 @@ export const users = sqliteTable(
     uniqueIndex("users_moodle_user_id_unique").on(t.moodleUserId),
     uniqueIndex("users_ms_oid_unique").on(t.msOid),
   ],
-);
-
-export const aiKeys = sqliteTable(
-  "ai_keys",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    userId: integer("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    /** Preset id ("gemini", "groq", "openrouter", "openai") or "custom". */
-    provider: text("provider").notNull(),
-    encKey: text("enc_key").notNull(),
-    label: text("label"),
-    /** Only for the "custom" provider: the OpenAI-compatible base URL. */
-    baseUrl: text("base_url"),
-    /** The model this grader chose for the provider (null: the course default / the preset's default). */
-    model: text("model"),
-    createdAt: timestamp("created_at").notNull(),
-  },
-  (t) => [index("ai_keys_user_idx").on(t.userId), uniqueIndex("ai_keys_user_provider_unique").on(t.userId, t.provider)],
-);
-
-/** One provider request made with a grader's own key (suggestions or a key test): the usage counter and rate limit. */
-export const aiUsage = sqliteTable(
-  "ai_usage",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    userId: integer("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    provider: text("provider").notNull(),
-    model: text("model"),
-    kind: text("kind", { enum: ["suggest", "test"] }).notNull(),
-    promptTokens: integer("prompt_tokens").notNull().default(0),
-    completionTokens: integer("completion_tokens").notNull().default(0),
-    ok: integer("ok", { mode: "boolean" }).notNull(),
-    createdAt: timestamp("created_at").notNull(),
-  },
-  (t) => [index("ai_usage_user_idx").on(t.userId, t.createdAt)],
 );
 
 export const sessions = sqliteTable(
@@ -792,6 +757,8 @@ export type RubricVersionRow = typeof rubricVersions.$inferSelect;
 
 // S14: admins' Moodle connections (schema-access.ts). S19: workbook graders without an account and grades given
 // outside the app (schema-history.ts). S20: in-app notifications and email preferences (schema-notify.ts).
+// S21: graders' own AI keys and their usage (schema-ai.ts).
 export * from "./schema-access";
+export * from "./schema-ai";
 export * from "./schema-history";
 export * from "./schema-notify";

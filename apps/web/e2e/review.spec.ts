@@ -142,6 +142,11 @@ test("in the full-sheet layout, evidence opens in a drawer over the sheet", asyn
   const drawer = page.getByTestId("evidence-drawer");
   await expect(drawer).toBeVisible();
   await expect(drawer.getByRole("heading")).toContainText("random_walker.py");
+  // the pointer still rests where "Show evidence" was, which can now be over copied lines in the drawer: their
+  // hover popover would rightly take the first Escape. Move it off and let the popover close before pressing Escape.
+  await page.mouse.move(1, 1);
+  await expect(page.getByTestId("section-popover")).toBeHidden();
+  await expect.poll(() => drawer.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
 });

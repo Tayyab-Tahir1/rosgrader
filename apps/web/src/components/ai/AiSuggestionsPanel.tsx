@@ -1,9 +1,9 @@
 "use client";
 
-import { Check, KeyRound, Sparkles } from "lucide-react";
-import Link from "next/link";
+import { Check, Sparkles } from "lucide-react";
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { QuickKeySetup } from "./QuickKeySetup";
 import type { AiHostConfig, AiPanelResult } from "./types";
 
 /**
@@ -31,12 +31,14 @@ export function AiSuggestionsPanel({
 
   if (!config.hasKey) {
     return (
-      <section aria-label="AI suggestions" data-testid="ai-panel" className="mx-4 mt-3 flex flex-wrap items-center gap-2 rounded-[var(--p-radius-2)] border border-dashed border-rule-strong px-3 py-2 text-xs text-ink-2">
-        <Sparkles className="size-3.5 text-ink-3" aria-hidden />
-        AI suggestions are optional and use your own free key.
-        <Link href="/profile#ai" className="inline-flex items-center gap-1 font-medium text-accent hover:underline">
-          <KeyRound className="size-3.5" aria-hidden /> Add a key in Profile
-        </Link>
+      <section aria-labelledby="ai-setup-title" data-testid="ai-panel" className="mx-4 mt-3 grid gap-2 rounded-[var(--p-radius-2)] border border-dashed border-rule-strong px-3 py-2.5">
+        <h3 id="ai-setup-title" className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.8125rem] font-semibold">
+          <span className="inline-flex items-center gap-2 whitespace-nowrap">
+            <Sparkles className="size-4 text-accent" aria-hidden /> AI suggestions
+          </span>
+          <span className="text-xs font-normal text-ink-3">optional — free with your own key, set up in one step</span>
+        </h3>
+        <QuickKeySetup compact />
       </section>
     );
   }

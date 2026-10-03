@@ -7,7 +7,7 @@
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
-import { FAKE_AI_KEY, FAKE_AI_PORT } from "./ai-constants";
+import { FAKE_AI_KEY, FAKE_AI_PORT, FAKE_GEMINI_KEY } from "./ai-constants";
 
 const PORT = Number(process.env.E2E_AI_PORT ?? FAKE_AI_PORT);
 const LOG = process.env.E2E_AI_LOG;
@@ -24,7 +24,8 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify(body));
   };
   if (req.url === "/health") return send(200, { ok: true });
-  if (req.headers.authorization !== `Bearer ${FAKE_AI_KEY}`) return send(401, { error: { message: "invalid api key" } });
+  // the preset providers reach this fake only through the e2e-only base-URL override (lib/ai/providers.ts)
+  if (req.headers.authorization !== `Bearer ${FAKE_AI_KEY}` && req.headers.authorization !== `Bearer ${FAKE_GEMINI_KEY}`) return send(401, { error: { message: "invalid api key" } });
   if (req.method === "GET" && req.url === "/v1/models") return send(200, { data: [{ id: "fake-model" }, { id: "fake-vision-model" }] });
   if (req.method === "POST" && req.url === "/v1/chat/completions") {
     let raw = "";
