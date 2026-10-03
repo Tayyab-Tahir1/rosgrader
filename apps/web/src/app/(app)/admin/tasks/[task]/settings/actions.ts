@@ -11,6 +11,8 @@ import { readWeights, sheetsClientFromEnv } from "@/lib/google/sheets";
 import { weightFor } from "@/lib/google/weights";
 import { recomputeLatePenalties } from "@/lib/grades/adjustments";
 import { updateTaskMapping, updateTaskSettings } from "@/lib/grades/settings";
+import { syncDepsFromEnv } from "@/lib/history/responses/read-tabs";
+import { syncTaskFromSheet } from "@/lib/history/responses/sync";
 import { setGradeBy } from "@/lib/notify/grade-by";
 
 export type SettingsState = { ok?: string; error?: string };
@@ -131,5 +133,20 @@ export async function previewFormAction(_prev: PreviewFormState, formData: FormD
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
     return { error: `Could not read the form: ${error instanceof Error ? error.message : "unknown error"}` };
+  }
+}
+
+/** Task settings → Past grading → "Sync now": the same sync as the nightly run, by an admin. */
+export async function syncNowAction(_prev: SettingsState, formData: FormData): Promise<SettingsState> {
+  const admin = await requireAdmin();
+  try {
+    const taskId = id(formData.get("taskId"));
+    const out = await syncTaskFromSheet(getDb(), syncDepsFromEnv(), { actor: actorOf(admin), trigger: "manual" }, taskId);
+    revalidatePath(`/admin/tasks/${taskId}/settings`);
+    if (!out.ok) return { error: out.error };
+    const a = out.applied;
+    return { ok: `Synced: ${a.created} new, ${a.updated} updated, ${a.unchanged} unchanged.` };
+  } catch (error) {
+    return refusal(error);
   }
 }

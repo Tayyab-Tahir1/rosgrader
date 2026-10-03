@@ -6,16 +6,18 @@ import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { effectiveGradeBy, tallinnDay } from "@/lib/notify/grade-by";
-import { shortDate } from "../../../../_lib/view";
+import { shortDate, shortDateTime } from "../../../../_lib/view";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { availableSpecs } from "../../../../_lib/specs";
 import { TaskTabs } from "../TaskTabs";
-import { previewFormAction, saveGradeByAction, saveMappingAction, saveSettingsAction } from "./actions";
+import { previewFormAction, saveGradeByAction, saveMappingAction, saveSettingsAction, syncNowAction } from "./actions";
+import { PastGradingPanel } from "./PastGradingPanel";
 import { GradeByForm } from "./GradeByForm";
 import { SheetPanel } from "./SheetPanel";
 import { loadSheetAction, updateFromLinkAction, putInUseAction } from "../../sheet-actions";
-import { eq } from "drizzle-orm";
-import { rubricVersions } from "@/lib/db/schema";
+import { count, eq } from "drizzle-orm";
+import { rubricVersions, sheetGradings } from "@/lib/db/schema";
+import { sheetSyncOf } from "@/lib/history/responses/status";
 import { getTaskRubricVersionId } from "@/lib/rubrics/repo";
 import { taskSheetStatuses } from "@/lib/rubrics/task-sheet";
 
@@ -35,6 +37,8 @@ export default async function TaskSettingsPage({ params }: PageProps<"/admin/tas
   const inUse = getTaskRubricVersionId(getDb(), taskId);
   const rubricId = inUse ? getDb().select({ rubricId: rubricVersions.rubricId }).from(rubricVersions).where(eq(rubricVersions.id, inUse)).get()?.rubricId : undefined;
   const readOnly = task.courseStatus === "archived";
+  const sync = sheetSyncOf(getDb(), taskId);
+  const stored = getDb().select({ n: count() }).from(sheetGradings).where(eq(sheetGradings.taskId, taskId)).get()?.n ?? 0;
   return (
     <>
       <PageHeader
@@ -64,6 +68,24 @@ export default async function TaskSettingsPage({ params }: PageProps<"/admin/tas
             putInUse={putInUseAction}
           />
         }
+      />
+      <PastGradingPanel
+        taskId={taskId}
+        readOnly={readOnly}
+        linked={!!task.responsesSheetId}
+        serviceAccount={!!process.env.GOOGLE_SA_JSON}
+        stored={stored}
+        status={
+          sync && {
+            lastRun: shortDateTime(sync.lastRunAt),
+            lastSuccess: sync.lastSuccessAt ? shortDateTime(sync.lastSuccessAt) : null,
+            ok: sync.ok,
+            error: sync.error,
+            counts: sync.counts ?? null,
+            unmatched: sync.unmatched ?? [],
+          }
+        }
+        syncNow={syncNowAction}
       />
       <GradeByForm
         taskId={taskId}

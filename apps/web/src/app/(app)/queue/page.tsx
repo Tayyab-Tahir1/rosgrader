@@ -3,10 +3,12 @@ import { ChevronRight, Inbox } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/shell/AppShell";
+import { PastGradings } from "@/components/history/PastGradings";
 import { EmptyState } from "@/components/shell/EmptyState";
-import { requireUser } from "@/lib/auth/server";
+import { actorOf, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { allocations, gradeDrafts, grades } from "@/lib/db/schema";
+import { myPastGradings } from "@/lib/history/responses/visible";
 import { courseLabel, courseTasks, currentCourse } from "../_lib/context";
 import { shortDateTime } from "../_lib/view";
 
@@ -54,6 +56,7 @@ export default async function QueuePage() {
       return { task: t, total: list.length, graded, started, todo: list.length - graded - started };
     })
     .filter((c) => c.total > 0);
+  const past = myPastGradings(db, actorOf(user)).map((g) => ({ ...g, when: shortDateTime(g.gradedAt) }));
 
   return (
     <>
@@ -89,6 +92,9 @@ export default async function QueuePage() {
           ))}
         </ul>
       )}
+      <div id="history" className="bg-surface">
+        <PastGradings items={past} showStudent heading="History · My past grading" />
+      </div>
     </>
   );
 }

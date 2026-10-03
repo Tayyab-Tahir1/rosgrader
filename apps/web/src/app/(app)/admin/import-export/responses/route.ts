@@ -5,22 +5,14 @@ import { getDb } from "@/lib/db/db";
 import { tasks } from "@/lib/db/schema";
 import { fileSha256 } from "@/lib/excel/fingerprint";
 import { parseResponsesSheet, ResponsesSheetError } from "@/lib/history/responses/parse";
-import { applyResponses, planResponses, type ResponsesPlan, responsesFingerprint } from "@/lib/history/responses/plan";
+import { applyResponses, planResponses, responsesFingerprint } from "@/lib/history/responses/plan";
+import type { ResponsesImportSummary } from "@/lib/history/responses/summary";
 import { MAX_XLSX_BYTES, readResponsesWorkbook } from "@/lib/history/responses/xlsx";
 import { adminFromRequest } from "../../../_lib/admin-route";
 import { currentCourse } from "../../../_lib/context";
 
 const noStore = { "cache-control": "no-store" };
 const FINGERPRINT = /^[a-f0-9]{64}$/;
-
-/** What the page shows: counts and short samples only (never the rows themselves). */
-export interface ResponsesImportSummary {
-  mode: "dry-run" | "apply";
-  counts: ResponsesPlan["counts"];
-  samples: ResponsesPlan["samples"];
-  fingerprint?: string;
-  applied?: { created: number; updated: number; unchanged: number };
-}
 
 const fail = (error: string, status: number) => Response.json({ error }, { status, headers: noStore });
 

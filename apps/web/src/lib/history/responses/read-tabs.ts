@@ -1,5 +1,6 @@
-import { RESPONSES_TAB, SheetsApiError, type SheetsClient, tabRange, WEIGHTS_TAB } from "@/lib/google/sheets";
+import { RESPONSES_TAB, SheetsApiError, type SheetsClient, sheetsClientFromEnv, tabRange, WEIGHTS_TAB } from "@/lib/google/sheets";
 import { MAX_SHEET_ROWS } from "./parse";
+import type { SyncDeps } from "./sync";
 
 /** Columns A…GR (200): a responses sheet has far fewer; anything past that is not read. */
 const LAST_COLUMN = "GR";
@@ -16,4 +17,10 @@ export async function readResponseTabs(client: SheetsClient, sheetId: string): P
     else throw error;
   }
   return { responses, numeric };
+}
+
+/** The real reader for "Sync now" and the nightly run; no reader when GOOGLE_SA_JSON is not configured. */
+export function syncDepsFromEnv(): SyncDeps {
+  if (!process.env.GOOGLE_SA_JSON) return { readTabs: null };
+  return { readTabs: async (sheetId) => readResponseTabs(await sheetsClientFromEnv(), sheetId) };
 }

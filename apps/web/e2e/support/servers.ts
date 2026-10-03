@@ -153,6 +153,7 @@ export function e2eServers({ microsoft }: { microsoft: boolean }): NonNullable<P
         E2E_FAKE_DISK: "1",
         // no 04:00 cleanup in the middle of a run: specs start it themselves ("Run cleanup now")
         ROSGRADER_RETENTION_SCHEDULE: "0",
+        ROSGRADER_RESPONSES_SYNC_SCHEDULE: "0",
         // Safe mode (S5): "0" leaves the decision to the admin setting, which starts as safe — so the whole suite runs
         // in safe mode (grades are test grades) with only the synthetic sandbox targets allowlisted.
         ROSGRADER_SAFE_MODE: "0",

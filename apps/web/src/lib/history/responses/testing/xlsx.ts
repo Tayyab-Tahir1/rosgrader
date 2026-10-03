@@ -11,10 +11,10 @@ function asDateCell(text: string): Date {
  * TEST ONLY — the SYNTHETIC responses sheet as Google's .xlsx download: timestamps are date cells in "Form responses
  * 1", and plain text in "Numeric" (both happen in practice).
  */
-export async function syntheticResponsesXlsx(rows: SyntheticSubmission[] = SYNTHETIC_SUBMISSIONS): Promise<Uint8Array> {
+export async function syntheticResponsesXlsx(rows: SyntheticSubmission[] = SYNTHETIC_SUBMISSIONS): Promise<Uint8Array<ArrayBuffer>> {
   const tabs = syntheticResponsesSheet(rows);
   const wb = new ExcelJS.Workbook();
   wb.addWorksheet("Form responses 1").addRows(tabs.responses.map((r, i) => (i === 0 ? r : [asDateCell(String(r[0])), ...r.slice(1)])) as ExcelJS.CellValue[][]);
   wb.addWorksheet("Numeric").addRows(tabs.numeric as ExcelJS.CellValue[][]);
-  return new Uint8Array(await wb.xlsx.writeBuffer());
+  return new Uint8Array(await wb.xlsx.writeBuffer() as ArrayBuffer);
 }

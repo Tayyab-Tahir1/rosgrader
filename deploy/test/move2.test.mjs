@@ -149,7 +149,7 @@ describe("env merge", () => {
     const fromExample = (f) => readFileSync(path.join(root, f), "utf8").match(/^[A-Z][A-Z0-9_]*(?==)/gm) ?? [];
     const fromInstall = [...readFileSync(path.join(root, "deploy/install.sh"), "utf8").matchAll(/ensure_key ([A-Z][A-Z0-9_]+) /g)].map((m) => m[1]).filter((k) => k !== "KEY");
     const instance = ["DATA_DIR", "CHECKER_DATA_ROOT", "CHECKER_PORT", "CHECKER_URL", "ROSGRADER_RELAY_URL", "CHECKER_WORK_ROOT", "CHECKER_TASKS_DIR", "CHECKER_FORMS_DIR"];
-    const extra = ["GOOGLE_SA_JSON", "CHECKER_ANALYSE_TIMEOUT_S", "ROSGRADER_RETENTION_SCHEDULE"];
+    const extra = ["GOOGLE_SA_JSON", "CHECKER_ANALYSE_TIMEOUT_S", "ROSGRADER_RETENTION_SCHEDULE", "ROSGRADER_RESPONSES_SYNC_SCHEDULE"];
     const keys = [...new Set([...fromExample("apps/web/.env.example"), ...fromExample("services/relay/.env.example"), ...fromInstall, ...extra])]
       .filter((k) => k !== "ROSGRADER_DEV_LOGIN" && !instance.includes(k));
     assert.ok(keys.length > 30, `found ${keys.length} keys`);
