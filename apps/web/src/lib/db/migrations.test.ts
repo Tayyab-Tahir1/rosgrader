@@ -35,11 +35,20 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0021_s13_retention"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s13_retention"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
     }
+  });
+
+  it("journal entries are idx 0..n, each tag carries its idx, and `when` strictly increases (the migrator skips older ones)", () => {
+    const entries = journal.entries as { idx: number; tag: string; when: number }[];
+    entries.forEach((e, i) => {
+      expect(e.idx).toBe(i);
+      expect(e.tag.slice(0, 4)).toBe(String(i).padStart(4, "0"));
+      if (i > 0) expect(e.when).toBeGreaterThan(entries[i - 1].when);
+    });
   });
 
   it("a fresh database migrates every entry and gets the governance tables and columns", () => {
@@ -250,10 +259,43 @@ describe("migrations", () => {
     });
   });
 
-  describe("0021 (S13 retention)", () => {
+  describe("0019 (S20 notifications) on an existing 0018 database", () => {
+    function at18() {
+      const sqlite = new Database(":memory:");
+      sqlite.pragma("foreign_keys = ON");
+      migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(18) });
+      const user = sqlite.prepare("insert into users (role, active, username, email, full_name, created_at, reminders_opt_out) values (?, 1, ?, ?, ?, ?, ?)");
+      user.run("grader", "out", "out@example.test", "Opted Out", 1_700_000_000_000, 1);
+      user.run("grader", "in", "in@example.test", "Opted In", 1_700_000_000_001, 0);
+      sqlite.prepare("insert into courses (moodle_course_id, name, term, status, created_at) values (1, 'C', 'T', 'active', 1)").run();
+      sqlite.prepare("insert into tasks (course_id, slug, title, created_at) values (1, 'task-1', 'Task 1', 1)").run();
+      return sqlite;
+    }
+
+    it("moves reminders_opt_out into a grade_due email preference and keeps the column", () => {
+      const sqlite = at18();
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      expect(sqlite.prepare("select u.email, p.kind, p.email_enabled from notification_prefs p join users u on u.id = p.user_id").all()).toEqual([
+        { email: "out@example.test", kind: "grade_due", email_enabled: 0 },
+      ]);
+      expect((sqlite.prepare("select count(*) n from users where reminders_opt_out = 1").get() as { n: number }).n).toBe(1);
+    });
+
+    it("adds tasks.grade_by_at (empty) and the notifications table with one row per user and dedupe key", () => {
+      const sqlite = at18();
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      expect(sqlite.prepare("select slug, grade_by_at from tasks").get()).toEqual({ slug: "task-1", grade_by_at: null });
+      const insert = sqlite.prepare("insert into notifications (user_id, kind, payload, dedupe_key, created_at) values (?, 'assigned', '{}', 'k', 1)");
+      insert.run(1);
+      insert.run(2);
+      expect(() => insert.run(1)).toThrow(/UNIQUE/);
+    });
+  });
+
+  describe("0020 (S13 retention; reserved 0021, renumbered after S21)", () => {
     it("adds the retention columns and backfills archived_at from the latest course.archive audit entry, else the migration time", () => {
       const sqlite = new Database(":memory:");
-      migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(18) });
+      migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(19) });
       sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1)").run();
       const course = sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at) values (?, ?, ?, ?)");
       course.run(1, "Archived, audited", "archived", 100);

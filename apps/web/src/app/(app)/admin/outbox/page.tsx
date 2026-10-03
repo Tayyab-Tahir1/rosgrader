@@ -12,6 +12,7 @@ import { capturedMessage, listOutbox, outboxSummary } from "@/lib/mail/outbox";
 import { getSafetyMode } from "@/lib/safety/mode";
 import { chooseTransport } from "@/lib/mail/transport";
 import { retryMailAction } from "./actions";
+import { OutboxAutoRefresh } from "./OutboxAutoRefresh";
 
 export const metadata: Metadata = { title: "Outbox" };
 
@@ -32,6 +33,10 @@ const TEMPLATE_LABEL: Record<string, string> = {
   review_returned: "Grade returned",
   review_edited: "Grade edited by reviewer",
   review_digest: "Review digest",
+  students_assigned: "Students assigned",
+  submission_resubmitted: "Resubmitted / reopened",
+  review_waiting: "Grades waiting for review",
+  grade_due: "Grading deadline",
 };
 
 function SuppressedMessage({ message }: { message: { subject: string; text: string } | null }) {
@@ -57,7 +62,7 @@ export default async function OutboxPage({ searchParams }: PageProps<"/admin/out
   const mode = choice.transport === null ? "off" : choice.transport.kind;
   return (
     <>
-      <PageHeader title="Outbox" description="Every email ROSGrader sends: invitations, admin votes and grading reminders. Failed mails can be retried." />
+      <PageHeader title="Outbox" description="Every email ROSGrader sends: invitations, admin votes, notifications and grading reminders. Failed mails can be retried." />
       {typeof error === "string" && (
         <p role="alert" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
           That mail can&apos;t be retried (it was already sent or no longer exists).
@@ -81,6 +86,7 @@ export default async function OutboxPage({ searchParams }: PageProps<"/admin/out
             </p>
           )}
           {mode === "smtp" && <p className="text-ink-2">Mail is delivered through smtp.gmail.com.</p>}
+          <OutboxAutoRefresh active={summary.queued > 0 && mode !== "off"} />
           <p className="text-ink-2">
             {summary.queued} queued · {summary.sent} sent · {summary.suppressed} suppressed · {summary.failed} failed · {summary.sentLast24h} of {summary.cap} daily sends used (last 24 h)
           </p>

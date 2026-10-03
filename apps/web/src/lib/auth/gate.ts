@@ -2,6 +2,7 @@ import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { allocations, courses, type Invite, invites, pendingAllocations, pendingGraders, type Role, tasks, type User, users } from "@/lib/db/schema";
+import { notify } from "@/lib/notify/notify";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
 import { moodleBindAllowed } from "./microsoft/moodle-binding";
@@ -134,6 +135,8 @@ export function claimInvite(tx: Tx, invite: Invite, userId: number, now: Date): 
   }
   audit(tx, { actorId: userId, action: "invite.redeem", target: `invite:${invite.id}`, meta: { role: invite.role } }, now);
   if (invite.pendingGraderId !== null) claimPendingHistory(tx, invite, userId, now);
+  // S20: admins see the new user in their notifications (in-app only; emit only).
+  notify(tx, { kind: "invite_accepted", userId, inviteId: invite.id }, now);
 }
 
 /**

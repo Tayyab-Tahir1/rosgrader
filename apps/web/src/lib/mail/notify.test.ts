@@ -7,6 +7,7 @@ import type { Db } from "@/lib/db/db";
 import { auditLog, courses, mailOutbox, users } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { notifyGovernance, remindGraders, setRemindersOptOut } from "./notify";
+import { emailEnabled } from "@/lib/notify/prefs";
 import { renderQueued } from "./outbox";
 
 let db: Db;
@@ -158,10 +159,11 @@ describe("grading reminders", () => {
 });
 
 describe("reminder opt-out", () => {
-  it("is stored per user and audited", () => {
+  it("is stored per user (as the grade_due email preference, legacy column kept in step) and audited", () => {
     const u = insertUser(db, "grader");
     setRemindersOptOut(db, u.id, true, T0);
     expect(db.select().from(users).where(eq(users.id, u.id)).get()?.remindersOptOut).toBe(true);
-    expect(db.select().from(auditLog).all().map((x) => x.action)).toContain("user.reminders");
+    expect(emailEnabled(db, u.id, "grade_due")).toBe(false);
+    expect(db.select().from(auditLog).all().map((x) => x.action)).toContain("user.notify_prefs");
   });
 });

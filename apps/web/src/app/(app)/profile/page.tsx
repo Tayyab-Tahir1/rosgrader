@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth/server";
 import { PRESETS } from "@/lib/ai/providers";
 import { getAiDefaults, listAiKeys, usageSummary } from "@/lib/ai/vault";
 import { getDb } from "@/lib/db/db";
+import { emailPrefsOf } from "@/lib/notify/prefs";
 import { AiAssistant, type PresetView } from "./AiAssistant";
 import { GraderCodeForm } from "./GraderCodeForm";
 import { NotificationsForm } from "./NotificationsForm";
@@ -37,7 +38,7 @@ export default async function ProfilePage() {
         </dl>
         <InstallHint />
         <GraderCodeForm current={user.graderCode} locked={user.role !== "admin" && !!user.graderCode} />
-        <NotificationsForm remindersOn={!user.remindersOptOut} isAdmin={user.role === "admin"} />
+        <NotificationsForm prefs={emailPrefsOf(db, user.id)} isAdmin={user.role === "admin"} />
         <AiAssistant presets={presets} saved={listAiKeys(db, user.id)} usage={usageSummary(db, user.id)} courseDefault={getAiDefaults(db)} />
       </div>
     </>
