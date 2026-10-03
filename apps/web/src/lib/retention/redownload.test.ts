@@ -10,7 +10,7 @@ import { addOrUpdateCourseFromMoodle, archiveCourse } from "@/lib/moodle/courses
 import { fetchSubmissionFiles } from "@/lib/moodle/files";
 import { createFakeMoodle, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { coursesToReview, keepCourseData, purgeCourseFiles } from "./courses";
+import { courseDeletable, coursesToReview, keepCourseData, purgeCourseFiles, unpublishedSubmissions } from "./courses";
 import { runRetention } from "./run";
 import { getRetentionSettings, RETENTION_DEFAULTS, saveRetentionSettings } from "./settings";
 
@@ -65,7 +65,7 @@ describe("courses to review (in-app reminder)", () => {
     const settings = getRetentionSettings(db);
     expect(coursesToReview(db, settings, new Date(ended.getTime() + 364 * DAY))).toEqual([]);
     const due = coursesToReview(db, settings, new Date(ended.getTime() + 365 * DAY));
-    expect(due).toEqual([expect.objectContaining({ id: c.id, endSource: "moodle", unpublished: 4 })]);
+    expect(due).toEqual([expect.objectContaining({ id: c.id, endSource: "moodle", unpublished: 6 })]);
 
     keepCourseData(db, admin, c.id, new Date(ended.getTime() + 366 * DAY));
     expect(coursesToReview(db, settings, new Date(ended.getTime() + 400 * DAY))).toEqual([]);
@@ -104,5 +104,39 @@ describe("settings", () => {
     const grader: Actor = { id: insertUser(db, "grader").id, role: "grader" };
     expect(() => saveRetentionSettings(db, grader, next)).toThrow(AccessDeniedError);
     expect(db.select().from(auditLog).where(eq(auditLog.action, "retention.settings")).all()).toHaveLength(1);
+  });
+});
+
+describe("fix round 2: Delete files and safe mode", () => {
+  afterEach(() => {
+    delete process.env.ROSGRADER_SAFE_MOODLE_COURSES;
+  });
+
+  it("in safe mode refuses a course that is not an allowlisted sandbox, and allows an allowlisted one", async () => {
+    const { fake, c, sub } = await course();
+    const got = await fetchSubmissionFiles({ db, moodle: fake.client, dataDir }, admin, sub.id, GOOD_TOKEN);
+    db.update(appSettings).set({ value: "safe" }).where(eq(appSettings.key, "safety.mode")).run();
+    await expect(purgeCourseFiles(db, admin, c.id, c.name, dataDir)).rejects.toMatchObject({ code: "safe_mode" });
+    expect(existsSync(got.dir)).toBe(true);
+    expect(courseDeletable(db, c.id)).toEqual({ ok: false, reason: expect.stringMatching(/safe mode/i) });
+    process.env.ROSGRADER_SAFE_MOODLE_COURSES = "37892";
+    expect(courseDeletable(db, c.id)).toEqual({ ok: true });
+    await purgeCourseFiles(db, admin, c.id, c.name, dataDir);
+    expect(existsSync(got.dir)).toBe(false);
+  });
+
+  it("the warning counts submissions whose files are not covered by a real publish of their latest version", async () => {
+    const { c, task, student } = await course();
+    const before = unpublishedSubmissions(db, c.id);
+    const at = new Date(SYNCED.getTime() + DAY);
+    // saved but never published: still counted
+    db.insert(grades).values({ taskId: task.id, studentId: student.id, graderId: admin.id, answers: {}, points: 7, createdAt: at, updatedAt: at }).run();
+    expect(unpublishedSubmissions(db, c.id)).toBe(before);
+    // really published: no longer counted
+    db.update(grades).set({ publishedAt: at }).where(eq(grades.studentId, student.id)).run();
+    expect(unpublishedSubmissions(db, c.id)).toBe(before - 1);
+    // a newer resubmission after that publish: counted again
+    db.update(submissions).set({ timemodified: new Date(at.getTime() + DAY) }).where(and(eq(submissions.taskId, task.id), eq(submissions.studentId, student.id))).run();
+    expect(unpublishedSubmissions(db, c.id)).toBe(before);
   });
 });

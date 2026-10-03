@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
@@ -221,12 +221,33 @@ describe("review fixes", () => {
   });
 
   it("treats a lock dir whose state is not written yet as busy, unless it is old", async () => {
-    mkdirSync(path.join(base, "shared", "cleanup.lock"));
-    expect((await runRetention(deps(), "manual", admin)).skipped).toMatch(/another cleanup/);
-    const { realNow } = await import("./lock");
-    const old = (realNow() - 60_000) / 1000; // the real clock, like the lock code (tests may fake Date)
-    utimesSync(path.join(base, "shared", "cleanup.lock"), old, old);
-    expect((await runRetention(deps(), "manual", admin)).skipped).toBeNull();
+    const lock = path.join(base, "shared", "cleanup.lock");
+    mkdirSync(lock);
+    const born = statSync(lock).mtimeMs; // the lock clock is injected: tests may fake Date, file times are real
+    expect((await runRetention({ ...deps(), lockClock: () => born + 2_000 }, "manual", admin)).skipped).toMatch(/another cleanup/);
+    expect((await runRetention({ ...deps(), lockClock: () => born + 60_000 }, "manual", admin)).skipped).toBeNull();
+  });
+
+  it("concurrent takers of a stale lock: exactly one wins, none throws, and a loser never removes the winner's lock", async () => {
+    const { withCleanupLock } = await import("./lock");
+    const shared = path.join(base, "shared");
+    mkdirSync(path.join(shared, "cleanup.lock"));
+    writeFileSync(path.join(shared, "cleanup.lock", "state"), "pid=999999\n");
+    let inside = 0;
+    let most = 0;
+    const take = () =>
+      withCleanupLock(shared, process.pid, async () => {
+        inside += 1;
+        most = Math.max(most, inside);
+        await new Promise((r) => setTimeout(r, 20));
+        inside -= 1;
+        return "done";
+      });
+    const outcomes = await Promise.all(Array.from({ length: 10 }, take));
+    expect(outcomes.filter((o) => o.ok)).toHaveLength(1);
+    expect(outcomes.filter((o) => !o.ok && o.reason === "busy")).toHaveLength(9);
+    expect(most).toBe(1);
+    expect(existsSync(path.join(shared, "cleanup.lock"))).toBe(false);
   });
 
   it("deleting a course's files waits for an update to finish", async () => {

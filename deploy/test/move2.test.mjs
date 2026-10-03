@@ -104,13 +104,24 @@ describe("env merge", () => {
   const HIJACK = ["PATH", "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES",
     "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "BASH_ENV", "ENV", "HOME", "SHELL", "ROSGRADER_ROOT", "RG_SYSTEMCTL", "RG_DBTOOL",
     "NODE_ENV", "ROSGRADER_DEV_LOGIN", "ROSGRADER_E2E", "ROSGRADER_AI_PRESET_BASE_URL_OVERRIDE", "E2E_FAKE_MOODLE", "E2E_X", "TEST_NOW", "OPENSSL_CONF", "OPENSSL_MODULES", "GCONV_PATH",
-    "PYTHONUSERBASE", "PYTHONWARNINGS", "BROWSER", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "SSL_CERT_FILE"];
+    "PYTHONUSERBASE", "PYTHONWARNINGS", "BROWSER", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "SSL_CERT_FILE",
+    "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY",
+    "LOCPATH", "HOSTALIASES", "NODE_COMPILE_CACHE", "NODE_REDIRECT_WARNINGS", "PYTHONINSPECT"];
   for (const key of HIJACK) {
     test(`a ${key}= line (could hijack the services or the CLI) rejects the archive`, async () => {
       const env = `ROSGRADER_SECRET_KEY=x\n${key}=/tmp/evil\n`;
       const res = await importArchive(craftArchive(path.join(sb.base, "craft"), goodMembers({ ...BASE_FILES, env })));
       assert.notEqual(res.code, 0);
       assert.match(res.out, new RegExp(`may not set ${key}`));
+      assertNothingRestored();
+    });
+  }
+
+  for (const key of ["http_proxy", "https_proxy", "all_proxy", "no_proxy"]) {
+    test(`a lower-case ${key}= line rejects the archive (keys must be upper case)`, async () => {
+      const env = `ROSGRADER_SECRET_KEY=x\n${key}=http://evil.example.test\n`;
+      const res = await importArchive(craftArchive(path.join(sb.base, "craft"), goodMembers({ ...BASE_FILES, env })));
+      assert.notEqual(res.code, 0);
       assertNothingRestored();
     });
   }

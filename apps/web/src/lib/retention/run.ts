@@ -21,6 +21,8 @@ export interface RetentionDeps {
   sharedDir?: string;
   now?: () => Date;
   pid?: number;
+  /** Wall clock for lock ages (tests inject one; see lock.ts). */
+  lockClock?: () => number;
 }
 
 /** The hour (server local time) of the daily run. */
@@ -101,7 +103,7 @@ export async function runRetention(deps: RetentionDeps, trigger: RetentionTrigge
         error = e instanceof Error ? e.message.slice(0, 300) : "unknown error";
       }
     }
-  });
+  }, deps.lockClock ?? Date.now);
   if (!outcome.ok) skipped = outcome.reason === "busy" ? "another cleanup is running" : "an update is in progress";
   if (!error && errors.length > 0) error = `${errors.length} cache(s) skipped; first: ${errors[0]}`.slice(0, 300);
   const finishedAt = (deps.now ?? (() => new Date()))();

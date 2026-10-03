@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { requireAdmin } from "@/lib/auth/server";
 import { dataDir, getDb } from "@/lib/db/db";
 import { formatDateTime } from "@/lib/format";
-import { coursesToReview } from "@/lib/retention/courses";
+import { courseDeletable, coursesToReview } from "@/lib/retention/courses";
 import { lastRuns } from "@/lib/retention/run";
 import { getRetentionSettings } from "@/lib/retention/settings";
 import { DISK_WARN_PERCENT, formatBytes, storageUsage } from "@/lib/retention/usage";
@@ -18,6 +18,7 @@ const ERRORS: Record<string, string> = {
   invalid_retention_settings: "Each period must be a whole number of days between 1 and 3650.",
   confirmation_mismatch: "Type the course name exactly to confirm. Nothing was deleted.",
   course_not_found: "That course no longer exists.",
+  safe_mode: "Safe mode is on: only an allowlisted sandbox course's files can be deleted. Nothing was deleted.",
   cleanup_busy: "A cleanup or a server update is running. Try again in a minute; nothing was deleted.",
 };
 
@@ -148,21 +149,31 @@ export default async function StoragePage({ searchParams }: PageProps<"/admin/st
                       Keep for another period
                     </Button>
                   </form>
-                  <form action={purgeCourseAction} className="flex flex-wrap items-end gap-2">
+{(() => {
+                    const deletable = courseDeletable(db, c.id);
+                    return (
+                                    <form action={purgeCourseAction} className="flex flex-wrap items-end gap-2">
                     <input type="hidden" name="courseId" value={c.id} />
                     <label className="grid gap-1">
                       <span className="text-xs text-ink-2">Type the course name to delete all its downloaded files (permanent for an archived course)</span>
                       {c.unpublished > 0 && (
                         <span className="text-xs text-danger" data-testid="unpublished-warning">
-                          {c.unpublished} {c.unpublished === 1 ? "student" : "students"} without a published grade will lose their files{c.status === "archived" ? " permanently" : " until they are opened again"}.
+                          {c.unpublished} {c.unpublished === 1 ? "submission" : "submissions"} without a published grade will lose {c.unpublished === 1 ? "its" : "their"} files{c.status === "archived" ? " permanently" : " until opened again"}.
                         </span>
                       )}
                       <Input name="confirm" autoComplete="off" className="w-72" aria-label={`Type ${c.name} to confirm`} />
                     </label>
-                    <Button variant="destructive" size="sm">
+                    <Button variant="destructive" size="sm" disabled={!deletable.ok}>
                       Delete files
                     </Button>
+                    {!deletable.ok && (
+                      <span className="text-xs text-ink-2" data-testid="delete-disabled-reason">
+                        {deletable.reason}
+                      </span>
+                    )}
                   </form>
+                    );
+                  })()}
                 </div>
               </div>
             ))}
