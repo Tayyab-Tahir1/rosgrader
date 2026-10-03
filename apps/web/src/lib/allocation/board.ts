@@ -19,6 +19,7 @@ import {
 } from "@/lib/db/schema";
 import { type Eligibility, loadEligibility } from "@/lib/moodle/eligibility";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { notify } from "@/lib/notify/notify";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { loadTask } from "./access";
 import { fairTargets, type Plan, type PlanGrader, type PlanStudent, planDistribution } from "./distribute";
@@ -322,7 +323,11 @@ export function applyDistribution(db: Db, actor: Actor, taskId: number, kind: Di
     const counts: Record<string, number> = {};
     for (const a of preview.plan.assignments) counts[a.graderId] = (counts[a.graderId] ?? 0) + 1;
     // who now holds the +1 on this task (the next task's split rotates on it)
-    tx.insert(distributionRuns).values({ taskId, kind, counts, extraGraderIds: preview.plan.extras, createdBy: admin.id, createdAt: now }).run();
+    const run = tx
+      .insert(distributionRuns)
+      .values({ taskId, kind, counts, extraGraderIds: preview.plan.extras, createdBy: admin.id, createdAt: now })
+      .returning({ id: distributionRuns.id })
+      .get();
     audit(
       tx,
       {
@@ -333,6 +338,8 @@ export function applyDistribution(db: Db, actor: Actor, taskId: number, kind: Di
       },
       now,
     );
+    const perGrader = new Map(Object.entries(counts).map(([g, n]) => [Number(g), n]));
+    notify(tx, { kind: "assigned", taskId, actionKey: `run:${run.id}`, actorId: admin.id, counts: perGrader }, now);
     return preview.plan;
   });
 }
@@ -386,6 +393,9 @@ export function reassignStudent(
       },
       now,
     );
+    const actionKey = `move:${row.id}:${now.getTime()}`;
+    notify(tx, { kind: "assigned", taskId, actionKey, actorId: admin.id, counts: new Map([[graderId, 1]]) }, now);
+    if (existing) notify(tx, { kind: "unassigned", taskId, studentId, fromGraderId: existing.graderId, actionKey, actorId: admin.id }, now);
     return row;
   });
 }

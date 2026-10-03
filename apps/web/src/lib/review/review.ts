@@ -13,6 +13,7 @@ import { olderSheetNotice, saveCounts, type SaveCounts, type SaveGradeInput, typ
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { enqueueMail } from "@/lib/mail/outbox";
 import { assertCourseWritable, assertTaskWritable } from "@/lib/moodle/course-guard";
+import { notify } from "@/lib/notify/notify";
 import { type Answers, own, type Rubric, unitsOf } from "@/lib/rubrics/model";
 import { getVersionForGrading } from "@/lib/rubrics/repo";
 import { getSafetyMode } from "@/lib/safety/mode";
@@ -282,14 +283,8 @@ export function returnGrade(db: Db, actor: Actor, gradeId: number, note: string,
       const student = tx.select({ code: students.code }).from(students).where(eq(students.id, grade.studentId)).get();
       const task = tx.select({ title: tasks.title }).from(tasks).where(eq(tasks.id, grade.taskId)).get();
       if (grader?.active && grader.id !== reviewer.id) {
-        enqueueMail(
-          tx,
-          grader.email,
-          "review_returned",
-          { studentCode: student?.code ?? "(no code)", taskTitle: task?.title ?? "", reviewerName: reviewer.fullName, note: text, link: `${baseUrl()}/queue/${grade.taskId}` },
-          { createdBy: reviewer.id, dedupeKey: `review.returned:${gradeId}:${now.getTime()}` },
-          now,
-        );
+        const data = { studentCode: student?.code ?? "(no code)", taskTitle: task?.title ?? "", reviewerName: reviewer.fullName, note: text, link: `${baseUrl()}/queue/${grade.taskId}` };
+        notify(tx, { kind: "review_returned", taskId: grade.taskId, graderId: grader.id, actorId: reviewer.id, dedupeKey: `review.returned:${gradeId}:${now.getTime()}`, mail: { template: "review_returned", data } }, now);
       }
     },
     { behavior: "immediate" },
@@ -363,14 +358,8 @@ export function editAndApprove(db: Db, actor: Actor, input: SaveGradeInput & { o
       const student = tx.select({ code: students.code }).from(students).where(eq(students.id, input.studentId)).get();
       const taskRow = tx.select({ title: tasks.title }).from(tasks).where(eq(tasks.id, input.taskId)).get();
       if (grader?.active && grader.id !== reviewer.id) {
-        enqueueMail(
-          tx,
-          grader.email,
-          "review_edited",
-          { studentCode: student?.code ?? "(no code)", taskTitle: taskRow?.title ?? "", reviewerName: reviewer.fullName, changes: changes.slice(0, 20), link: `${baseUrl()}/queue/${input.taskId}` },
-          { createdBy: reviewer.id, dedupeKey: `review.edited:${saved.grade.id}` },
-          now,
-        );
+        const data = { studentCode: student?.code ?? "(no code)", taskTitle: taskRow?.title ?? "", reviewerName: reviewer.fullName, changes: changes.slice(0, 20), link: `${baseUrl()}/queue/${input.taskId}` };
+        notify(tx, { kind: "review_returned", taskId: input.taskId, graderId: grader.id, actorId: reviewer.id, dedupeKey: `review.edited:${saved.grade.id}`, mail: { template: "review_edited", data } }, now);
       }
       return { ...saved, grade: { ...stamped, reviewStatus: "approved", reviewedBy: reviewer.id, reviewedAt: now, approvedFinal: final, approvedCommentHash: commentHash(saved.grade.commentStudent), approvedFeedbackHash: feedbackHashOf(saved.grade.commentStudent, score) }, changes };
     },

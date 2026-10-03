@@ -4,6 +4,7 @@ import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { notify } from "@/lib/notify/notify";
 import { activeUser, type StudentAccess } from "./access";
 import { gradedBy, priorGradings } from "./rotation";
 
@@ -56,6 +57,7 @@ export function dropStudent(db: Db, actor: Actor, taskId: number, studentId: num
       .run();
     const drop = tx.insert(allocationDrops).values({ taskId, studentId, graderId: user.id, reason: text, droppedAt: now }).returning().get();
     audit(tx, { actorId: user.id, action: "allocation.drop", target: `task:${taskId}/student:${studentId}`, meta: { reason: text } }, now);
+    notify(tx, { kind: "drop_needs_reassign", taskId, studentId, dropId: drop.id, actorId: user.id }, now);
     return drop;
   });
 }
