@@ -1,5 +1,71 @@
 # Changelog
 
+## v0.12.0 — 2026-10-03
+
+### Features
+
+- load a task's grading sheet from its form link in one step
+- **deploy:** one-file move, own tailscale node, backup pruning, link page
+- **pwa:** installable app, static-only service worker, tighter proxy gate
+- **retention:** daily cleanup of local caches and Admin → Storage
+- **db:** record course archive and end dates for retention
+- per-user text size and a separate code-viewer zoom
+- one-step AI key setup with Gemini first
+- **ui:** notifications page, top-bar count, email switches, grade-by
+- **notify:** one notify() entry point with emit-only hooks and a tick
+- **db:** notifications, email prefs and grade-by date (migration 0019)
+- **import:** the dry run lists history rows a user replaces and codes a reclaim takes
+- **review:** download solution files as soon as a student is opened
+- **tasks:** link check specs to tasks by slug
+- **files:** open .rar and .7z submissions through sandboxed bsdtar
+- **admin:** allocation notice for unjoined Excel graders; hide Set UPN without Microsoft
+- **admin:** codes, pending graders and Moodle history in the admin pages
+- **history:** import Moodle grades as history; warn on sheet rows without a code
+- **invites:** invite a workbook grader by name and move their history on redeem
+- **timeline:** show workbook marks, pending grader names and imported grades
+- **excel:** keep workbook graders without an account as pending graders
+- **codes:** manual student codes and pending-grader rotation history
+- **db:** migration 0018 for pending graders, history and marks
+
+### Fixes
+
+- **deploy:** refuse dev mail, relay trace and golden-update keys on import
+- **retention:** one coverage rule; lock errors are not "busy"
+- **deploy:** import only allowlisted env keys from an archive
+- S17 review round 1 — redirect SSRF, load never switches silently
+- no sideways overflow at Large on narrow screens
+- **retention:** Delete files obeys safe mode; race-free cleanup lock
+- **notify:** S20 round 1b — engine errors, stale grades, versions, labels
+- a recognised key beats an earlier provider pick; px code padding
+- **notify:** completion message also for tasks without any date
+- **deploy:** refuse S21's e2e and AI override keys in an imported env
+- **deploy:** migration-level guard, stricter env merge, opt-in Funnel
+- tidy the key setup copy and keep the zoom control off the first line
+- **retention:** purge only what the rules allow, in safe mode too
+- keep the shell's appearance script out of React's script handling
+- **checker:** never leave temp dirs behind, even after a timeout kill
+- **notify:** S20 fix round 1 — completion, deadlines, refresh, dedupe
+- **import:** Apply needs a new dry run after Replace changes; plan from codes already lost
+- **import:** the dry run predicts what apply does for Replace and for codes held elsewhere
+- **tasks:** spec-list caches ignore a clock that steps back; tests reset them
+- **files:** build checker inputs without collisions, back off when a refusal cannot be saved
+- **files:** never let a cached name start with a dot
+- **review:** show the no-code notice only when the sheet has a student-code field
+- **history:** a null or missing grades list is not an answer from Moodle
+- **codes:** a reclaim names the admin and counts the squatter's grades that still carry the code
+- **tasks:** cache a down checker and link specs only on active courses
+- **files:** keep archive views out of students' reach and surface sandbox failures
+- **codes:** a stronger source reclaims a package-squatted code; ignore bad idnumbers
+- **history:** Moodle history skips the app's own published grades and drops cleared ones
+- **rotation:** count each task and student once in workbook history
+- **excel:** a real user takes over pending rows; review says why a code blocks Save
+- **security:** bound workbook-created pending graders; claim only live work
+
+### Refactoring
+
+- move the AI tables to schema-ai and order 0020 before 0021
+- **review:** write package codes as automatic (no actor) with S19's options
+
 ## v0.11.1 — 2026-10-02
 
 ### Features
