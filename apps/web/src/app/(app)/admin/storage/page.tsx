@@ -107,7 +107,7 @@ export default async function StoragePage({ searchParams }: PageProps<"/admin/st
         </Section>
       </section>
       <section id="settings">
-        <Section title="Cleanup periods" description="Safe mode does not change these rules: only a grade really published to Moodle counts, never a dry run or a test grade.">
+        <Section title="Cleanup periods" description="Only a grade really published to Moodle counts, never a dry run or a test grade. While safe mode is on, only the allowlisted sandbox Moodle courses can lose files at all.">
           <form action={saveRetentionAction} className="grid gap-4 px-5 pb-5 text-[0.8125rem]" data-testid="retention-settings">
             {saved === "1" && <p role="status" className="text-pass">Saved.</p>}
             <label className="flex items-center gap-2">
@@ -119,7 +119,7 @@ export default async function StoragePage({ searchParams }: PageProps<"/admin/st
               name="archivedCourseDays"
               label="Archived courses"
               value={settings.archivedCourseDays}
-              help="Published students' files in an archived course go this long after archiving. This is permanent: an archived course cannot download files from Moodle again. Unpublished students' files stay until you delete the course's files below."
+              help="Published students' files in an archived course go this long after archiving (the archive date decides, however long ago the grade was published). This is permanent: an archived course cannot download files from Moodle again. Unpublished students' files stay until you delete the course's files below."
             />
             <DaysField name="outboxDays" label="Sent mail" value={settings.outboxDays} help="Sent, suppressed and failed outbox rows." />
             <DaysField name="reminderAfterEndDays" label="Course reminder" value={settings.reminderAfterEndDays} help="Courses are listed under “Courses to review” this long after they ended." />
@@ -152,6 +152,11 @@ export default async function StoragePage({ searchParams }: PageProps<"/admin/st
                     <input type="hidden" name="courseId" value={c.id} />
                     <label className="grid gap-1">
                       <span className="text-xs text-ink-2">Type the course name to delete all its downloaded files (permanent for an archived course)</span>
+                      {c.unpublished > 0 && (
+                        <span className="text-xs text-danger" data-testid="unpublished-warning">
+                          {c.unpublished} {c.unpublished === 1 ? "student" : "students"} without a published grade will lose their files{c.status === "archived" ? " permanently" : " until they are opened again"}.
+                        </span>
+                      )}
                       <Input name="confirm" autoComplete="off" className="w-72" aria-label={`Type ${c.name} to confirm`} />
                     </label>
                     <Button variant="destructive" size="sm">

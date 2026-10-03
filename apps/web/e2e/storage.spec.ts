@@ -70,12 +70,16 @@ test("the manifest and the service worker load signed out; other files still nee
 
 test("signing out lands on the login page that clears the browser cache", async ({ browser }) => {
   const admin = await signIn(browser, "admin.bootstrap@example.test");
+  // something in the worker's cache, as after browsing (the dev server's assets are not content-hashed)
+  await admin.evaluate(async () => (await caches.open("rosgrader-static-v1")).put("/icons/icon-192.png", new Response("x")));
+  expect(await admin.evaluate(async () => (await caches.keys()).length)).toBeGreaterThan(0);
   await admin.goto("/logout");
   await admin.getByRole("button", { name: /sign out/i }).click();
   await expect(admin).toHaveURL(/\/login\?signedout=1$/);
   // Chromium consumes Clear-Site-Data itself (it never reaches page responses), so read it over plain HTTP
   const res = await admin.request.get("/login?signedout=1", { maxRedirects: 0 });
   expect(res.headers()["clear-site-data"]).toBe('"cache"');
+  await expect.poll(() => admin.evaluate(async () => (await caches.keys()).length)).toBe(0);
   await admin.goto("/admin/storage");
   await expect(admin).toHaveURL(/\/login\?next=/);
 });

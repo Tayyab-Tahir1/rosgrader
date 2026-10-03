@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import multiprocessing
 import os
 import tempfile
@@ -21,9 +22,18 @@ from .spec import SpecError, available_tasks, load_form, load_spec
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    # temp dirs of analyses killed by a crash or a restart (a timed-out child is cleaned up by its parent)
-    sweep_stale_work()
+    # temp dirs of analyses killed by a crash or a restart (a timed-out child is cleaned up by its parent); a bad work
+    # root (e.g. someone else's /tmp/rosgrader-checker) must not crash-loop the service: analyses then report it
+    try:
+        removed = sweep_stale_work()
+        if removed:
+            log.info("removed %d stale work dir(s)", removed)
+    except (OSError, ValueError) as exc:
+        log.error("startup sweep of the work root failed: %s", exc)
     yield
+
+
+log = logging.getLogger("checker")
 
 
 app = FastAPI(title="ROSGrader checker", version=__version__, lifespan=_lifespan)

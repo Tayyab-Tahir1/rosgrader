@@ -1,10 +1,10 @@
 import path from "node:path";
-import { and, eq, inArray, like, max } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, like, max, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { appSettings, courses, submissions, tasks } from "@/lib/db/schema";
+import { appSettings, courses, grades, submissions, tasks } from "@/lib/db/schema";
 import { removeUnder } from "./disk";
 import { withCleanupLock } from "./lock";
 import { markPurged } from "./rules";
@@ -20,6 +20,30 @@ export interface CourseToReview {
   endedAt: Date;
   /** Moodle's end date, or (without one) the last task deadline. */
   endSource: "moodle" | "deadline";
+  /** Students with a submission but no really published, real grade: "Delete files" removes theirs for good. */
+  unpublished: number;
+}
+
+/** Submissions of the course whose student has no current, real, really published grade for that task. */
+export function unpublishedSubmissions(db: Pick<Db, "select">, courseId: number): number {
+  const row = db
+    .select({ n: sql<number>`count(distinct ${submissions.studentId})` })
+    .from(submissions)
+    .innerJoin(tasks, eq(tasks.id, submissions.taskId))
+    .leftJoin(
+      grades,
+      and(
+        eq(grades.taskId, submissions.taskId),
+        eq(grades.studentId, submissions.studentId),
+        eq(grades.isCurrent, true),
+        eq(grades.isTest, false),
+        isNull(grades.discardedAt),
+        isNotNull(grades.publishedAt),
+      ),
+    )
+    .where(and(eq(tasks.courseId, courseId), isNull(grades.id)))
+    .get();
+  return row?.n ?? 0;
 }
 
 /**
@@ -50,7 +74,7 @@ export function coursesToReview(db: Pick<Db, "select">, settings: RetentionSetti
     if (!endedAt || endedAt.getTime() > cutoff) continue;
     const keptAt = kept.get(c.id);
     if (keptAt !== undefined && keptAt > cutoff) continue;
-    out.push({ id: c.id, name: c.name, status: c.status, endedAt, endSource: c.endsAt ? "moodle" : "deadline" });
+    out.push({ id: c.id, name: c.name, status: c.status, endedAt, endSource: c.endsAt ? "moodle" : "deadline", unpublished: unpublishedSubmissions(db, c.id) });
   }
   return out;
 }

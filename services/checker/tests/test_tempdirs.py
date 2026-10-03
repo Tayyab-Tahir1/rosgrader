@@ -89,3 +89,28 @@ def test_startup_sweeps_stale_dirs(root: Path) -> None:
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
     assert not stale.exists()
+
+
+def test_an_old_symlink_to_an_old_dir_is_never_followed(root: Path, tmp_path: Path) -> None:
+    work_root()
+    victim = tmp_path / "checker-victim"
+    (victim / "inner").mkdir(parents=True)
+    (victim / "inner" / "keep").write_text("keep")
+    _age(victim, STALE_WORK_S + 600)
+    link = root / "checker-old-link"
+    link.symlink_to(victim)
+    os.utime(link, (time.time() - STALE_WORK_S - 600,) * 2, follow_symlinks=False)
+    assert sweep_stale_work() == 0
+    assert (victim / "inner" / "keep").exists() and link.is_symlink()
+
+
+def test_a_bad_work_root_does_not_stop_the_service(root: Path, tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from checker.app import app
+
+    elsewhere = tmp_path / "foreign"
+    elsewhere.mkdir()
+    root.symlink_to(elsewhere)
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200

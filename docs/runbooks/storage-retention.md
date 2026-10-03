@@ -9,7 +9,7 @@ so a restart or downtime at 04:00 only delays it. Admins can also start it from 
 | What | When | Can it come back? |
 |---|---|---|
 | A student's downloaded submission files for a task (`DATA_DIR/submissions/<task>/<moodle id>/`, including the `.rosgrader/` view zips) and their peer links (`DATA_DIR/peers/<task>/student-<id>.*`) | **30 days** after that student's grade for that task was **really published** to Moodle. | Yes: opening the student downloads the files from Moodle again with the current access. |
-| The same, in an **archived** course | **30 days** after archiving, and only for students whose grade was really published. | **No**: an archived course never downloads again. Admin → Storage says so next to the setting. |
+| The same, in an **archived** course | **30 days** after **archiving** (the archive date alone decides, however long ago the grade was published), and only for students whose grade was really published. | **No**: an archived course never downloads again. Admin → Storage says so next to the setting. |
 | Temp folders `DATA_DIR/tmp/archive-*` and `checker-*` | Older than 1 hour (left by a crash). | Not needed. |
 | Analysis reports (rows in `analysis_runs`) | Every run, except the ones a grade references and the newest per submission version. Queued and running analyses are never touched. | They are re-created by **Re-analyse**. |
 | Sent, suppressed and failed mail (`mail_outbox`) | **90 days** after it was queued. Queued and sending mail is never touched. | No (it was delivered or given up). |
@@ -21,7 +21,8 @@ Some files are never purged automatically:
 - a test grade (safe mode);
 - a discarded grade;
 - a grade that is no longer current;
-- a resubmission made after publishing that has not been graded yet.
+- a submission that changed after its grade was saved or published (a resubmission not graded yet), or whose grade's
+  analysis ran on another version.
 
 Every run is recorded:
 - in Admin → Storage, with counts and bytes freed;
@@ -34,9 +35,10 @@ startup it also removes leftovers older than an hour from its private temp root 
 
 ## Safe mode
 
-Safe mode does not change these rules. The cleanup deletes only local copies and derived rows. "Published" always
-means **really published**: a dry run never sets `published_at`, and test grades never count. While safe mode is on,
-only an allowlisted sandbox course can really publish, so testing never triggers deletion of real students' files.
+Safe mode **restricts** the cleanup of submission files: while it is on, only students of an **allowlisted sandbox
+course** (`ROSGRADER_SAFE_MOODLE_COURSES`) can lose their downloaded files. No real course is touched until you go
+live. "Published" always means **really published**: a dry run never sets `published_at`, and test grades never count.
+Temp folders, superseded reports and old sent mail are cleaned the same way in both modes (they are not student files).
 
 ## Updates and backups
 

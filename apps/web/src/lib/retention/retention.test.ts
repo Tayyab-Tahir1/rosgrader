@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Actor } from "@/lib/auth/types";
 import { makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import type { Db } from "@/lib/db/db";
-import { analysisRuns, auditLog, courses, grades, mailOutbox, publishLog, retentionRuns, submissions } from "@/lib/db/schema";
+import { analysisRuns, appSettings, auditLog, courses, grades, mailOutbox, publishLog, retentionRuns, submissions } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { maybeRunScheduled, runRetention } from "./run";
 
@@ -223,7 +223,8 @@ describe("review fixes", () => {
   it("treats a lock dir whose state is not written yet as busy, unless it is old", async () => {
     mkdirSync(path.join(base, "shared", "cleanup.lock"));
     expect((await runRetention(deps(), "manual", admin)).skipped).toMatch(/another cleanup/);
-    const old = (Date.now() - 60_000) / 1000;
+    const { realNow } = await import("./lock");
+    const old = (realNow() - 60_000) / 1000; // the real clock, like the lock code (tests may fake Date)
     utimesSync(path.join(base, "shared", "cleanup.lock"), old, old);
     expect((await runRetention(deps(), "manual", admin)).skipped).toBeNull();
   });
@@ -235,5 +236,67 @@ describe("review fixes", () => {
     const name = db.select().from(courses).where(eq(courses.id, courseId)).get()!.name;
     await expect(purgeCourseFiles(db, admin, courseId, name, dataDir)).rejects.toThrow(/update is running/);
     expect(existsSync(subDir(0))).toBe(true);
+  });
+});
+
+describe("fix round 1: who may lose files", () => {
+  afterEach(() => {
+    delete process.env.ROSGRADER_SAFE_MOODLE_COURSES;
+  });
+  const safeMode = () => db.update(appSettings).set({ value: "safe" }).where(eq(appSettings.key, "safety.mode")).run();
+
+  it("safe mode: only an allowlisted sandbox course's published files may go", async () => {
+    cache(0);
+    grade(0, { publishedAt: ago(40) });
+    safeMode();
+    await runRetention(deps(), "manual", admin);
+    expect(existsSync(subDir(0))).toBe(true);
+    process.env.ROSGRADER_SAFE_MOODLE_COURSES = "37892";
+    await runRetention(deps(), "manual", admin);
+    expect(existsSync(subDir(0))).toBe(false);
+  });
+
+  it("an archived course counts its days from archiving only: published long ago but archived yesterday stays", async () => {
+    cache(0);
+    grade(0, { publishedAt: ago(45) }); // after the submission (-70): eligible by publish age alone
+    db.update(courses).set({ status: "archived", archivedAt: ago(1) }).where(eq(courses.id, courseId)).run();
+    await runRetention(deps(), "manual", admin);
+    expect(existsSync(subDir(0))).toBe(true);
+  });
+
+  it("a grade published after a newer, ungraded resubmission arrived never purges that resubmission", async () => {
+    cache(0);
+    grade(0, { updatedAt: ago(80), publishedAt: ago(40) }); // graded v1 at -80, published at -40
+    db.update(submissions).set({ timemodified: ago(60), versionHash: "v2" }).where(eq(submissions.studentId, studentIds[0])).run(); // v2 at -60
+    await runRetention(deps(), "manual", admin);
+    expect(existsSync(subDir(0))).toBe(true);
+  });
+
+  it("a grade whose analysis ran on an older version never purges the newer one", async () => {
+    cache(0);
+    const sub = db.select().from(submissions).where(eq(submissions.studentId, studentIds[0])).get()!;
+    const run = db.insert(analysisRuns).values({ submissionId: sub.id, versionHash: "old-version", status: "done", report: {}, startedAt: ago(90) }).returning().get();
+    grade(0, { publishedAt: ago(40), analysisRunId: run.id });
+    await runRetention(deps(), "manual", admin);
+    expect(existsSync(subDir(0))).toBe(true);
+  });
+
+  it("an unpublished grade on a submission without a Moodle timestamp is kept", async () => {
+    cache(0);
+    db.update(submissions).set({ timemodified: null }).where(eq(submissions.studentId, studentIds[0])).run();
+    grade(0, { updatedAt: ago(100) });
+    await runRetention(deps(), "manual", admin);
+    expect(existsSync(subDir(0))).toBe(true);
+  });
+
+  it("a cleanup lock whose pid now belongs to another process (different start time) is stale", async () => {
+    const { procStartTime } = await import("./lock");
+    const mine = procStartTime(process.pid);
+    mkdirSync(path.join(base, "shared", "cleanup.lock"));
+    const start = mine === null ? "" : `start=${Number(mine) + 1}\n`;
+    writeFileSync(path.join(base, "shared", "cleanup.lock", "state"), `pid=${process.pid}\n${start}`);
+    const run = await runRetention({ ...deps(), pid: 1 }, "manual", admin);
+    if (mine === null) expect(run.skipped).toMatch(/another cleanup/); // no /proc (macOS): pid check only
+    else expect(run.skipped).toBeNull();
   });
 });

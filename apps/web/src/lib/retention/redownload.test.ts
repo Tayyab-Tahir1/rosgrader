@@ -65,7 +65,7 @@ describe("courses to review (in-app reminder)", () => {
     const settings = getRetentionSettings(db);
     expect(coursesToReview(db, settings, new Date(ended.getTime() + 364 * DAY))).toEqual([]);
     const due = coursesToReview(db, settings, new Date(ended.getTime() + 365 * DAY));
-    expect(due).toEqual([expect.objectContaining({ id: c.id, endSource: "moodle" })]);
+    expect(due).toEqual([expect.objectContaining({ id: c.id, endSource: "moodle", unpublished: 4 })]);
 
     keepCourseData(db, admin, c.id, new Date(ended.getTime() + 366 * DAY));
     expect(coursesToReview(db, settings, new Date(ended.getTime() + 400 * DAY))).toEqual([]);

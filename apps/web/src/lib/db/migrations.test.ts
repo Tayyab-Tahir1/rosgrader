@@ -251,7 +251,7 @@ describe("migrations", () => {
   });
 
   describe("0021 (S13 retention)", () => {
-    it("adds the retention columns and backfills archived_at from the latest course.archive audit entry", () => {
+    it("adds the retention columns and backfills archived_at from the latest course.archive audit entry, else the migration time", () => {
       const sqlite = new Database(":memory:");
       migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(18) });
       sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1)").run();
@@ -264,13 +264,15 @@ describe("migrations", () => {
       log.run("course.unarchive", "course:1", 2_000);
       log.run("course.archive", "course:1", 3_000);
       log.run("course.archive", "course:3", 4_000);
+      const before = Date.now() - 5_000; // SQLite's clock is the real one, even when a test fakes Date
       migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
-      const rows = sqlite.prepare("select id, archived_at, ends_at from courses order by id").all();
-      expect(rows).toEqual([
-        { id: 1, archived_at: 3_000, ends_at: null },
-        { id: 2, archived_at: 200, ends_at: null },
-        { id: 3, archived_at: null, ends_at: null },
-      ]);
+      const rows = sqlite.prepare("select id, archived_at, ends_at from courses order by id").all() as { id: number; archived_at: number | null }[];
+      expect(rows[0]).toEqual({ id: 1, archived_at: 3_000, ends_at: null });
+      // no audit row: archived "now" (the retention clock starts at the migration), never back-dated to created_at
+      expect(rows[2]).toEqual({ id: 3, archived_at: null, ends_at: null });
+      const realNow = performance.timeOrigin + performance.now();
+      expect(rows[1].archived_at).toBeGreaterThan(Math.min(before, realNow - 60_000));
+      expect(rows[1].archived_at).toBeLessThanOrEqual(realNow + 1_000);
       const columns = (sqlite.prepare("pragma table_info(submissions)").all() as { name: string }[]).map((c) => c.name);
       expect(columns).toContain("files_purged_at");
       expect(sqlite.prepare("select count(*) n from retention_runs").get()).toEqual({ n: 0 });
