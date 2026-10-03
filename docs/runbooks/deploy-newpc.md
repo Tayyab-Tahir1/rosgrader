@@ -64,6 +64,7 @@ Run these on newpc (`ssh newpc`) from a checkout of the repo (any branch or tag;
 1. **Prerequisites** (once, needs sudo — run by the person at the keyboard):
    ```bash
    sudo apt install python3.12-venv                                   # the checker venv
+   sudo apt install libarchive-tools                                  # bsdtar: opens .rar / .7z submissions (S18)
    sudo cp deploy/apparmor/rosgrader-bwrap /etc/apparmor.d/rosgrader-bwrap
    sudo apparmor_parser -r /etc/apparmor.d/rosgrader-bwrap            # lets bwrap use user namespaces
    loginctl enable-linger "$USER"                                     # user services survive logout and start at boot
@@ -94,6 +95,41 @@ Run these on newpc (`ssh newpc`) from a checkout of the repo (any branch or tag;
 build as `skipped` with a reason. Verify after installing the profile: `GET http://127.0.0.1:7791/health` shows
 `build_available: true`, and an analysis with `build: true` on a fixture returns `build.status: "ok"`. Remove the
 profile with `sudo apparmor_parser -R /etc/apparmor.d/rosgrader-bwrap && sudo rm /etc/apparmor.d/rosgrader-bwrap`.
+
+## .rar and .7z submissions (bsdtar)
+
+The review page downloads a student's files as soon as the student is opened. A `.rar` or `.7z` is opened with
+`bsdtar` from **libarchive-tools** (`sudo apt install libarchive-tools`, approved for newpc on 2026-10-03): the web
+app lists it first and refuses unsafe archives (more than 5000 entries or 200 MB, `..` or absolute paths, symlinks,
+hard links or devices, password protection), then extracts it into a fresh `DATA_DIR/tmp/archive-*` dir and repacks it
+as `.rosgrader/<file>.view.zip` in the submission's version dir (students cannot name a file there: cached names never
+start with a dot). A refusal that depends only on the file is remembered as `.rosgrader/<file>.view-refused`.
+
+What the checker gets: a single `.rar` / `.7z` submission is analysed through its view zip. A submission of several
+files goes to the checker as a fresh `DATA_DIR/tmp/checker-*` dir holding only the student's own files (an archive among
+them as `<file>.zip`, its view), removed after the run. The checker analyses that dir in place and does **not** open
+archives inside it, so an archive among several files is shown in the viewer but its contents are not checked.
+
+A failure that may pass later — the sandbox did not start, a timeout under load, a read error — is **not** remembered:
+the page shows "Couldn't open this archive right now — download the original instead", the web log gets one line
+`archive view: bsdtar failed { archive, stage, reason, stderr }` (`journalctl --user -u rosgrader-web`), and the archive
+is tried again after 5 minutes. Every .rar / .7z showing that note usually means bwrap cannot start: check the AppArmor
+profile above.
+
+Disk use while extracting is a **soft** cap: `prlimit --fsize` stops each file at 200 MB, and the total under the temp
+dir is measured every 250 ms; past 200 MB the run is killed and the archive refused as too large. A run can therefore
+overshoot by what bsdtar writes in one interval. Temp dirs left by a crash are swept after an hour.
+
+bsdtar runs inside the same bwrap as the checker's builds (`--unshare-all --clearenv --die-with-parent`, the archive
+bound read-only, only the temp dir writable) under `prlimit --fsize`; the AppArmor profile above covers it. In
+production it is never run without bwrap and prlimit. `deploy/install.sh` only **warns** when bsdtar is missing; it
+never installs anything. Without bsdtar an archive appears as one file with **Download original**, and admins see
+"Install libarchive-tools to open .rar/.7z".
+
+Check after installing: `bsdtar --version`, then open a student whose submission is a `.rar`: the tree lists its
+files and `ls -a ~/Projects/rosgrader/shared/data/submissions/<task>/<moodle-id>/<version>/.rosgrader/` shows
+`<file>.view.zip`. To make the app retry an archive it refused (for example after a bsdtar upgrade), delete its
+`.rosgrader/<file>.view-refused`.
 
 ### Trust and hardening notes
 

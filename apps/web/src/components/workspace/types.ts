@@ -38,7 +38,7 @@ export interface WsSimilarity {
 }
 
 export interface WsAnalysis {
-  state: "done" | "running" | "failed" | "not_run" | "no_submission";
+  state: "done" | "running" | "failed" | "not_run" | "no_spec" | "no_submission";
   message?: string;
   checks: WsCheck[];
   build: { status: string; reason: string; log: string; seconds: number } | null;

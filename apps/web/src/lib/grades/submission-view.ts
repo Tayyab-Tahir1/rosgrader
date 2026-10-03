@@ -31,13 +31,23 @@ export function kindOf(name: string): EntryKind {
   return "binary";
 }
 
-/** Normalise an archive entry name; null for anything unsafe or junk. */
-export function cleanEntryPath(name: string): string | null {
+/** Normalise an archive entry name; null for anything unsafe (absolute, `..`, control characters, too long). */
+export function safeEntryPath(name: string): string | null {
   const p = name.replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "");
   if (!p || p.startsWith("/") || /^[A-Za-z]:/.test(p) || p.split("/").some((seg) => seg === ".." || seg === "." || seg === "")) return null;
   if (/[\u0000-\u001f]/.test(p) || p.length > 500) return null;
-  if (JUNK.test(p)) return null;
   return p;
+}
+
+/** Folders the viewer hides (macOS metadata, build output, VCS). */
+export function isJunkPath(p: string): boolean {
+  return JUNK.test(p);
+}
+
+/** Normalise an archive entry name; null for anything unsafe or junk. */
+export function cleanEntryPath(name: string): string | null {
+  const p = safeEntryPath(name);
+  return p && !isJunkPath(p) ? p : null;
 }
 
 /**
@@ -167,16 +177,21 @@ function entrySize(f: JSZip.JSZipObject): number {
 }
 
 export interface SubmissionSource {
-  /** Cached files of the current version (usually one .zip). */
-  files: { name: string; path: string }[];
+  /**
+   * Cached files of the current version (usually one .zip). `zip` marks a file read as a zip whatever its name:
+   * a .rar / .7z whose `path` is its repacked `.view.zip` (lib/files/archive-extract).
+   */
+  files: { name: string; path: string; zip?: boolean }[];
 }
+
+const isZip = (f: { name: string; zip?: boolean }) => f.zip ?? ARCHIVE_EXT.test(f.name);
 
 /** File tree of the submission: entries of each archive (prefixed when there are several files), plus loose files. */
 export async function listSubmission(source: SubmissionSource): Promise<TreeEntry[]> {
   const out: TreeEntry[] = [];
   const many = source.files.length > 1;
   for (const f of source.files) {
-    if (ARCHIVE_EXT.test(f.name)) {
+    if (isZip(f)) {
       const zip = await loadZip(f);
       for (const e of Object.values(zip.files)) {
         const p = e.dir ? null : cleanEntryPath(e.name);
@@ -213,7 +228,7 @@ export async function readSubmissionEntry(source: SubmissionSource, entryPath: s
       if (!wanted.startsWith(`${f.name}/`) && wanted !== f.name) continue;
       inner = wanted === f.name ? "" : wanted.slice(f.name.length + 1);
     }
-    if (!ARCHIVE_EXT.test(f.name)) {
+    if (!isZip(f)) {
       if (wanted === f.name && (await stat(f.path)).size <= maxBytes) return finish(await readFile(f.path), f.name);
       continue;
     }

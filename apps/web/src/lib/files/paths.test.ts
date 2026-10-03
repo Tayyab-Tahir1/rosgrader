@@ -10,6 +10,17 @@ describe("safeSegment", () => {
     expect(safeSegment("")).toBe("file");
     expect(safeSegment("a\u0000b\nc.zip")).toBe("abc.zip");
   });
+  it("never starts with a dot, whatever whitespace comes first (the app's .rosgrader dir stays unnameable)", () => {
+    expect(safeSegment("\u00a0.rosgrader")).toBe("rosgrader");
+    expect(safeSegment("\ufeff..")).toBe("file");
+    expect(safeSegment(" .")).toBe("file");
+    expect(safeSegment(". .x")).toBe("x");
+    expect(safeSegment(" \u00a0\ufeff .rosgrader.zip")).toBe("rosgrader.zip");
+    // the 200-character tail of a 201-character name starts with a dot
+    const tail = safeSegment(`a${".".repeat(1)}${"b".repeat(199)}`);
+    expect(tail.startsWith(".")).toBe(false);
+    expect(tail).toBe("b".repeat(199));
+  });
   it("keeps normal names and bounds the length", () => {
     expect(safeSegment("ias0220_900001.zip")).toBe("ias0220_900001.zip");
     expect(safeSegment("x".repeat(500)).length).toBe(200);

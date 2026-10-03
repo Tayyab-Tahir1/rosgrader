@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusChip } from "@/components/status/StatusChip";
 import { Button } from "@/components/ui/button";
 import { AnalysisRunner } from "@/components/workspace/AnalysisRunner";
+import { FilesFetcher } from "@/components/workspace/FilesFetcher";
 import { ReviewClient, type ReviewSheet } from "@/components/workspace/ReviewClient";
 import { LAYOUT_COOKIE } from "@/components/workspace/SheetHost";
 import type { WsEntry, WsEvidence } from "@/components/workspace/types";
@@ -21,6 +22,7 @@ import { gradedBy, priorGradings, taskListLabel } from "@/lib/allocation/rotatio
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
+import { checkerClientFromEnv } from "@/lib/checker-client/client";
 import { similarityHits } from "@/lib/checker-client/report";
 import { dataDir, getDb } from "@/lib/db/db";
 import { allocations, analysisRuns, grades, rubricVersions, students, submissions, users } from "@/lib/db/schema";
@@ -30,10 +32,12 @@ import { ReviewStatusChip } from "@/components/review/ReviewStatusChip";
 import { effectiveReviewer } from "@/lib/review/reviewer";
 import { feedbackHashOf, reviewBucket, type ReviewBucket } from "@/lib/review/state";
 import { approveAction, editApproveAction, returnAction } from "../../../admin/review/actions";
-import { nextReviewHref } from "../../../_lib/review-view";
+import { codeLabel, nextReviewHref } from "../../../_lib/review-view";
 import { modelSupportsVision } from "@/lib/ai/providers";
 import { activeKeyInfo } from "@/lib/ai/vault";
-import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
+import { currentAnalysis, NO_SPEC_MESSAGE, viewableSubmission } from "@/lib/grades/analysis";
+import { linkSpecsBySlug } from "@/lib/grades/spec-link";
+import { BSDTAR_MISSING_NOTE } from "@/lib/files/archive-extract";
 import { stalePeerIds } from "@/lib/grades/similarity";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
@@ -48,7 +52,7 @@ import { notFoundOn, taskIdParam } from "../../../_lib/context";
 import { flaggedEntries, workspaceAnalysis } from "../../../_lib/review-view";
 import { duration, rotationEntries, scoreView, shortDate, shortDateTime } from "../../../_lib/view";
 import { confirmRotationAction } from "../../../queue/[task]/actions";
-import { aiSuggestAction, analyseAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
+import { aiSuggestAction, analyseAction, fetchFilesAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
 
 export const metadata: Metadata = { title: "Review" };
 
@@ -88,6 +92,9 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       </EmptyState>
     );
   }
+  // S18: a spec named like the task's slug is linked on open — after the access check (cheap no-op once linked; quiet
+  // when the checker is down)
+  if (!task.specId && (await linkSpecsBySlug(db, checkerClientFromEnv(), { taskIds: [taskId], cacheMs: 60_000 })).length) task = loadTask(db, taskId);
   const student = db.select().from(students).where(eq(students.id, studentId)).get();
   if (!student) notFound();
   const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
@@ -157,14 +164,26 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   const state = currentAnalysis(db, taskId, studentId);
   const run = state.state === "done" ? db.select().from(analysisRuns).where(eq(analysisRuns.id, state.runId)).get() : undefined;
   const stale = state.state === "done" ? stalePeerIds(db, taskId, similarityHits(state.report)) : undefined;
-  const analysis = workspaceAnalysis(db, state, studentId, settings.similarity, run?.finishedAt ?? null, stale);
-  const cached = await cachedSubmission(db, dataDir(), taskId, studentId);
+  // no spec (and nothing analysed before): there is nothing to run — the files are still shown (S18)
+  const noSpec = !task.specId && state.state !== "done" && state.state !== "no_submission";
+  const analysis = workspaceAnalysis(db, noSpec ? { state: "no_spec" } : state, studentId, settings.similarity, run?.finishedAt ?? null, stale);
+  const view = await viewableSubmission(db, dataDir(), taskId, studentId);
+  const hasFiles = state.state !== "no_submission";
+  // the open-time download: whoever may see the work (view / review links too), never read-only history
+  const fetchFiles = hasFiles && access.via !== "history" && (!view || view.pending.length > 0);
   let entries: WsEntry[] = [];
-  let filesNote: string | null = cached ? null : "Files are downloaded when the analysis starts.";
-  if (cached) {
+  let filesNote: string | null = !hasFiles
+    ? "No submission files."
+    : fetchFiles
+      ? "Downloading the submission files…"
+      : view
+        ? null
+        : "The files were not downloaded before — only an admin or the grader can open them.";
+  const filesNotices = [...(view?.notes ?? []), ...(view?.unavailable && user.role === "admin" ? [BSDTAR_MISSING_NOTE] : [])];
+  if (view) {
     try {
-      entries = flaggedEntries(await listSubmission(cached), analysis);
-      filesNote = `${cached.files.map((f) => f.name).join(", ")} · ${entries.length} files`;
+      entries = flaggedEntries(await listSubmission(view.source), analysis);
+      filesNote = `${view.source.files.map((f) => f.name).join(", ")} · ${entries.length} files`;
     } catch (error) {
       filesNote = error instanceof Error ? error.message : "The archive could not be read";
     }
@@ -274,7 +293,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   const sub = db.select().from(submissions).where(and(eq(submissions.taskId, taskId), eq(submissions.studentId, studentId))).get();
   const deadline = task.dueAt ? Math.max(task.dueAt.getTime(), sub?.extensionUntil?.getTime() ?? 0) : null;
   const lateBy = sub && deadline !== null && sub.timemodified && isEffectivelyLate(sub) ? sub.timemodified.getTime() - deadline : null;
-  const autoStart = canGrade && (state.state === "failed" ? state.runId === null : false);
+  const autoStart = canGrade && !noSpec && (state.state === "failed" ? state.runId === null : false);
 
   return (
     <ReviewClient
@@ -284,7 +303,9 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
         title: (
           <span key="title" className="contents">
             <h1 key="n" className="text-base font-semibold">{student.fullName}</h1>
-            <span key="c" className="font-mono text-xs text-ink-2">{student.code ?? "no code"}</span>
+            <span key="c" className="font-mono text-xs text-ink-2" data-testid="student-code">
+              {codeLabel(student, analysis.detectedCode)}
+            </span>
             <span key="t" className="text-xs text-ink-3">{task.title}</span>
           </span>
         ),
@@ -345,8 +366,14 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
         nav,
         entries,
         filesNote,
+        filesNotices,
+        filesStatus: fetchFiles ? <FilesFetcher key="files" action={fetchFilesAction.bind(null, taskId, studentId)} /> : null,
         analysis,
-        runner: canGrade ? (
+        runner: noSpec ? (
+          <p key="runner" role="note" data-testid="no-spec-note" className="px-4 py-3 text-[0.8125rem] text-ink-2">
+            {NO_SPEC_MESSAGE}
+          </p>
+        ) : canGrade ? (
           <AnalysisRunner
             key="runner"
             autoStart={autoStart}

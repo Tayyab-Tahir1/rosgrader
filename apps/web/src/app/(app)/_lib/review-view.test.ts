@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { makeCourse, makeStudents } from "@/lib/allocation/testing/synthetic";
 import { parseReport } from "@/lib/checker-client/report";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { workspaceAnalysis } from "./review-view";
+import { NO_SPEC_MESSAGE } from "@/lib/grades/analysis";
+import { codeLabel, workspaceAnalysis } from "./review-view";
 
 describe("workspace analysis payload", () => {
   it("peers below the task's flag threshold never reach the client (only how many there were)", () => {
@@ -28,5 +29,20 @@ describe("workspace analysis payload", () => {
     expect(payload).not.toContain(below.fullName);
     expect(payload).not.toContain("b.py");
     expect(payload).not.toContain(String(below.code));
+  });
+
+  it("a task without a spec says so, with nothing else in the payload", () => {
+    const view = workspaceAnalysis(memoryDb(), { state: "no_spec" }, 1, { flag: 0.7, strong: 0.9 }, null);
+    expect(view).toMatchObject({ state: "no_spec", message: NO_SPEC_MESSAGE, checks: [], similarity: [] });
+    expect(NO_SPEC_MESSAGE).toBe("No automatic checks for this task yet — review the files and fill the sheet manually.");
+  });
+});
+
+describe("the review header's student code", () => {
+  it("shows a stored code as is, a package code labelled, and keeps 'no code'", () => {
+    expect(codeLabel({ code: "900001", codeSource: "moodle" }, "900009")).toBe("900001");
+    expect(codeLabel({ code: "900001", codeSource: "package" }, null)).toBe("Code from package: 900001");
+    expect(codeLabel({ code: null, codeSource: null }, "900002")).toBe("Code from package: 900002");
+    expect(codeLabel({ code: null, codeSource: null }, null)).toBe("no code");
   });
 });

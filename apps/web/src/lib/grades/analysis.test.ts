@@ -89,7 +89,7 @@ describe("analysis on open", () => {
     expect(db.select().from(analysisRuns).all()).toEqual([]);
   });
 
-  it("records failures (no spec, uncached files with Moodle down, checker errors) without throwing", async () => {
+  it("records failures (uncached files with Moodle down, checker errors) without throwing; no spec is not a failure", async () => {
     const w = world();
     const admin = { id: w.admin.id, role: "admin" as const };
     // student 2's files are not cached and Moodle is down
@@ -100,9 +100,11 @@ describe("analysis on open", () => {
     const broken = await ensureAnalysis(deps(), admin, w.t.id, w.s[0].id, "");
     expect(broken).toMatchObject({ state: "failed", message: "The checker is not reachable" });
     expect(currentAnalysis(db, w.t.id, w.s[0].id)).toMatchObject({ state: "failed", message: "The checker is not reachable" });
-    db.update(tasks).set({ specId: null }).run();
-    expect(await ensureAnalysis(deps(), admin, w.t.id, w.s[1].id, "")).toMatchObject({ state: "failed", message: expect.stringMatching(/no check spec/) });
     expect(db.select().from(analysisRuns).all().every((r) => r.status === "failed")).toBe(true);
+    db.update(tasks).set({ specId: null }).run();
+    const runs = db.select().from(analysisRuns).all().length;
+    expect(await ensureAnalysis(deps(), admin, w.t.id, w.s[1].id, "")).toEqual({ state: "no_spec" });
+    expect(db.select().from(analysisRuns).all()).toHaveLength(runs);
   });
 
   it("without any Moodle access: cached files are analysed, uncached ones wait for an admin without calling Moodle", async () => {

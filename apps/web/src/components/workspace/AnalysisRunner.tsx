@@ -46,6 +46,7 @@ export function AnalysisRunner({
     setElapsed(0);
     startTransition(async () => {
       const r = await action(force);
+      // no_spec: nothing to check (the page shows the note once refreshed)
       if (r.state === "failed") setError(r.message ?? "The analysis failed");
       router.refresh();
     });

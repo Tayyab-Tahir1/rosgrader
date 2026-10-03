@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AnalysisState } from "@/lib/grades/analysis";
+import type { AnalysisState, FilesState } from "@/lib/grades/analysis";
 
 const m = vi.hoisted(() => ({
   ensureAnalysis: vi.fn<(...args: unknown[]) => Promise<AnalysisState>>(),
+  ensureSubmissionFiles: vi.fn<(...args: unknown[]) => Promise<FilesState>>(),
   expireAccess: vi.fn(),
   serviceAccess: vi.fn(),
 }));
@@ -13,7 +14,7 @@ vi.mock("@/lib/db/db", () => ({
   dataDir: () => "/nonexistent",
   getDb: () => ({ select: () => ({ from: () => ({ where: () => ({ get: () => ({ courseId: 3 }) }) }) }) }),
 }));
-vi.mock("@/lib/grades/analysis", () => ({ ensureAnalysis: m.ensureAnalysis }));
+vi.mock("@/lib/grades/analysis", () => ({ ensureAnalysis: m.ensureAnalysis, ensureSubmissionFiles: m.ensureSubmissionFiles }));
 vi.mock("@/lib/moodle/access/service", () => ({ serviceAccess: m.serviceAccess }));
 vi.mock("../../../_lib/sync", () => ({ expireAccess: m.expireAccess }));
 vi.mock("@/lib/checker-client/client", () => ({ checkerClientFromEnv: () => ({}) }));
@@ -44,5 +45,37 @@ describe("analyseAction and the course's Moodle access", () => {
     await analyseAction(5, 9, false);
     expect(m.ensureAnalysis.mock.calls[1][4]).toBeNull();
     expect(m.expireAccess).not.toHaveBeenCalled();
+  });
+
+  it("passes a task without a spec through as no_spec (not a failure)", async () => {
+    const { analyseAction } = await import("./actions");
+    m.ensureAnalysis.mockResolvedValue({ state: "no_spec" });
+    expect(await analyseAction(5, 9, false)).toEqual({ state: "no_spec", message: undefined });
+  });
+});
+
+describe("fetchFilesAction (files on open)", () => {
+  beforeEach(() => {
+    m.ensureSubmissionFiles.mockReset();
+    m.expireAccess.mockReset();
+    m.serviceAccess.mockReset().mockReturnValue(ACCESS);
+  });
+
+  it("downloads with the course's service access and expires it when Moodle refused it", async () => {
+    const { fetchFilesAction } = await import("./actions");
+    m.ensureSubmissionFiles.mockResolvedValue({ state: "ready", notes: [] });
+    expect(await fetchFilesAction(5, 9)).toEqual({ state: "ready", message: undefined });
+    const deps = m.ensureSubmissionFiles.mock.calls[0][0] as { access: (id: number) => unknown };
+    expect(deps.access(3)).toBe(ACCESS);
+    m.ensureSubmissionFiles.mockResolvedValue({ state: "failed", message: "Moodle access is missing or expired", reason: "moodle_auth" });
+    expect(await fetchFilesAction(5, 9)).toEqual({ state: "failed", message: "Moodle access is missing or expired" });
+    expect(m.expireAccess).toHaveBeenCalledWith(ACCESS);
+  });
+
+  it("answers refusals with their message instead of throwing", async () => {
+    const { fetchFilesAction } = await import("./actions");
+    const { AccessDeniedError } = await import("@/lib/auth/types");
+    m.ensureSubmissionFiles.mockRejectedValue(new AccessDeniedError("This student is not allocated to you"));
+    expect(await fetchFilesAction(5, 9)).toEqual({ state: "failed", message: "This student is not allocated to you" });
   });
 });

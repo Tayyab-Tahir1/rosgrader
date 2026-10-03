@@ -26,6 +26,18 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      # .rar / .7z submissions are opened with bsdtar inside bwrap (S18): the extractor unit tests and
+      # e2e/files-on-open.spec.ts need both. The runner has neither, and Ubuntu 24.04's AppArmor blocks the unprivileged
+      # user namespaces bwrap needs. newpc allows them through deploy/apparmor/rosgrader-bwrap; on this throwaway CI VM
+      # the restriction is simply lifted. Before `npm test`, so no bsdtar test is skipped here.
+      - name: Archive tools and their sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Fail here, loudly, if the sandbox cannot start (instead of as a missing element in an e2e test).
+      - name: Check the bwrap sandbox starts
+        run: bwrap --ro-bind / / --unshare-all true && bsdtar --version
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps chromium
