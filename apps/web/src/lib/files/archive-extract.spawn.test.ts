@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 /** What bsdtar is started with, without running it: execFile is replaced (the real runs are in archive-extract.test). */
 const spawned = vi.hoisted(() => ({
   calls: [] as { cmd: string; args: string[]; env: NodeJS.ProcessEnv | undefined }[],
-  answer: (_args: string[]): { error: Error | null; stdout: string; stderr: string } => ({ error: null, stdout: "", stderr: "" }),
+  answer: ((): { error: Error | null; stdout: string; stderr: string } => ({ error: null, stdout: "", stderr: "" })) as (args: string[]) => { error: Error | null; stdout: string; stderr: string },
 }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),

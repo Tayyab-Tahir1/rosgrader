@@ -12,6 +12,7 @@ import { openProposalsForBanner, recentAdminAdditions } from "@/lib/auth/governa
 import { actorOf, homeFor, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { getSafetyMode } from "@/lib/safety/mode";
+import { storageAttention } from "@/lib/retention/attention";
 import { ensureBackgroundWork } from "./_lib/background";
 import { switchCourseAction } from "./_lib/actions";
 import { courseLabel, courseTasks, currentCourse, listCourses } from "./_lib/context";
@@ -28,7 +29,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const tasks = course ? courseTasks(course.id).map((t) => ({ id: t.id, title: t.title })) : [];
   // the reviewer's badge: grades waiting for them in the course they are looking at
   const waiting = course && user.role === "admin" && effectiveReviewer(getDb(), course.id)?.id === user.id ? reviewCount(getDb(), course.id) : 0;
-  const nav = navFor(user.role).map((item) => (item.key === "review" && waiting > 0 ? { ...item, badge: waiting } : item));
+  const storage = user.role === "admin" ? await storageAttention(getDb()) : null;
+  const badges: Record<string, number> = { review: waiting, storage: storage?.coursesToReview ?? 0 };
+  const nav = navFor(user.role).map((item) => (badges[item.key] > 0 ? { ...item, badge: badges[item.key] } : item));
   return (
     <AppShell
       user={{ name: user.fullName, email: user.email, role: user.role }}
@@ -52,6 +55,15 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     >
       <GovernanceBanner proposals={proposals} additions={additions} />
       {user.role === "admin" && <ReviewerBanner fallbacks={reviewerFallbacks(getDb())} />}
+      {storage?.diskPercent != null && (
+        <p role="alert" data-testid="disk-banner" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
+          The server disk is {storage.diskPercent}% full. See{" "}
+          <a href="/admin/storage" className="font-medium underline">
+            Admin → Storage
+          </a>
+          .
+        </p>
+      )}
       {children}
     </AppShell>
   );

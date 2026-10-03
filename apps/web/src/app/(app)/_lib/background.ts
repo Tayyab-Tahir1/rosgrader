@@ -2,6 +2,7 @@ import "server-only";
 import { getDb } from "@/lib/db/db";
 import { sweepSkippedSheetRows } from "@/lib/grades/sheet-append";
 import { ensureMailWorker } from "@/lib/mail/worker";
+import { ensureRetentionScheduler } from "@/lib/retention/scheduler";
 import { responsesSheet } from "./sheets";
 
 const SWEEP_MS = 60_000;
@@ -20,6 +21,7 @@ export async function sweepSheetRows(): Promise<void> {
 /** In-process background work, started with the first signed-in page view after a restart (idempotent). */
 export function ensureBackgroundWork(): void {
   ensureMailWorker();
+  ensureRetentionScheduler();
   if (!globalForSweep.rosgraderSheetSweeper) {
     globalForSweep.rosgraderSheetSweeper = setInterval(() => void sweepSheetRows(), SWEEP_MS);
     globalForSweep.rosgraderSheetSweeper.unref?.();

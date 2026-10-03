@@ -3,6 +3,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   GraduationCap,
+  HardDrive,
   KeyRound,
   Link2,
   Mail,
@@ -23,7 +24,7 @@ export interface NavItem {
   key: string;
   label: string;
   href: string | null;
-  /** A count shown next to the label (the reviewer's grades waiting for review). */
+  /** A count shown next to the label (the reviewer's grades waiting for review; courses to review on Storage). */
   badge?: number;
 }
 
@@ -45,6 +46,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
   settings: Settings,
   similarity: ScanSearch,
   review: ShieldCheck,
+  storage: HardDrive,
 };
 
 export const GRADER_NAV: NavItem[] = [
@@ -69,6 +71,7 @@ export const ADMIN_NAV: NavItem[] = [
   { key: "audit", label: "Audit log", href: "/admin/audit" },
   { key: "moodle", label: "Moodle connection", href: "/admin/moodle" },
   { key: "settings", label: "Settings", href: "/admin/settings" },
+  { key: "storage", label: "Storage", href: "/admin/storage" },
 ];
 
 export function navFor(role: Role): NavItem[] {
