@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0021_s13_retention"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -247,6 +247,33 @@ describe("migrations", () => {
       eg.run("moodle");
       eg.run("excel");
       expect(() => eg.run("moodle")).toThrow(/UNIQUE/);
+    });
+  });
+
+  describe("0021 (S13 retention)", () => {
+    it("adds the retention columns and backfills archived_at from the latest course.archive audit entry", () => {
+      const sqlite = new Database(":memory:");
+      migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(18) });
+      sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1)").run();
+      const course = sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at) values (?, ?, ?, ?)");
+      course.run(1, "Archived, audited", "archived", 100);
+      course.run(2, "Archived, no audit row", "archived", 200);
+      course.run(3, "Active", "active", 300);
+      const log = sqlite.prepare("insert into audit_log (actor_id, action, target, at) values (1, ?, ?, ?)");
+      log.run("course.archive", "course:1", 1_000);
+      log.run("course.unarchive", "course:1", 2_000);
+      log.run("course.archive", "course:1", 3_000);
+      log.run("course.archive", "course:3", 4_000);
+      migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+      const rows = sqlite.prepare("select id, archived_at, ends_at from courses order by id").all();
+      expect(rows).toEqual([
+        { id: 1, archived_at: 3_000, ends_at: null },
+        { id: 2, archived_at: 200, ends_at: null },
+        { id: 3, archived_at: null, ends_at: null },
+      ]);
+      const columns = (sqlite.prepare("pragma table_info(submissions)").all() as { name: string }[]).map((c) => c.name);
+      expect(columns).toContain("files_purged_at");
+      expect(sqlite.prepare("select count(*) n from retention_runs").get()).toEqual({ n: 0 });
     });
   });
 });

@@ -77,7 +77,10 @@ export async function addOrUpdateCourseFromMoodle(
     deps.moodle.getUserCourses(info.userid, token),
     fetchCourseSnapshot(deps.moodle, moodleCourseId, token, fetchedAt),
   ]);
-  const name = remote.find((c) => c.id === moodleCourseId)?.fullname ?? snap.courseName ?? `Moodle course ${moodleCourseId}`;
+  const summary = remote.find((c) => c.id === moodleCourseId);
+  const name = summary?.fullname ?? snap.courseName ?? `Moodle course ${moodleCourseId}`;
+  // Moodle sends 0 for "no end date"; retention reminds admins a year after the end (S13)
+  const endsAt = summary?.enddate ? new Date(summary.enddate * 1000) : null;
   await deps.afterFetch?.();
 
   return deps.db.transaction((tx) => {
@@ -88,14 +91,14 @@ export async function addOrUpdateCourseFromMoodle(
     if (existing) {
       course = tx
         .update(courses)
-        .set({ name, term: existing.term ?? deriveTerm(name) })
+        .set({ name, term: existing.term ?? deriveTerm(name), endsAt })
         .where(eq(courses.id, existing.id))
         .returning()
         .get();
     } else {
       course = tx
         .insert(courses)
-        .values({ moodleCourseId, name, term: deriveTerm(name), status: "active", createdBy: actor.id, createdAt: fetchedAt })
+        .values({ moodleCourseId, name, term: deriveTerm(name), status: "active", createdBy: actor.id, createdAt: fetchedAt, endsAt })
         .returning()
         .get();
     }
@@ -119,7 +122,8 @@ function setStatus(db: Db, actor: Actor, courseId: number, status: Course["statu
   const course = db.select().from(courses).where(eq(courses.id, courseId)).get();
   if (!course) throw new DomainError("course_not_found", "Course not found");
   if (course.status === status) return course;
-  const updated = db.update(courses).set({ status }).where(eq(courses.id, courseId)).returning().get();
+  const archivedAt = status === "archived" ? now : null;
+  const updated = db.update(courses).set({ status, archivedAt }).where(eq(courses.id, courseId)).returning().get();
   audit(db, { actorId: actor.id, action: `course.${status === "archived" ? "archive" : "unarchive"}`, target: `course:${courseId}` }, now);
   return updated;
 }

@@ -149,6 +149,8 @@ export const courses = sqliteTable(
     reviewerChosenAt: timestamp("reviewer_chosen_at"),
     createdAt: timestamp("created_at").notNull(),
     lastSyncedAt: timestamp("last_synced_at"),
+    archivedAt: timestamp("archived_at"), // S13: when it was archived (retention counts from here)
+    endsAt: timestamp("ends_at"), // S13: Moodle's course end date, if Moodle has one
   },
   (t) => [uniqueIndex("courses_moodle_course_id_unique").on(t.moodleCourseId)],
 );
@@ -259,6 +261,7 @@ export const submissions = sqliteTable(
     /** True while the parent task is removed from Moodle: the row is kept for history but not actionable. */
     stale: integer("stale", { mode: "boolean" }).notNull().default(false),
     syncedAt: timestamp("synced_at"),
+    filesPurgedAt: timestamp("files_purged_at"), // S13: cached files removed by retention (re-downloaded on open)
   },
   (t) => [uniqueIndex("submissions_task_student_unique").on(t.taskId, t.studentId)],
 );
@@ -792,3 +795,4 @@ export type RubricVersionRow = typeof rubricVersions.$inferSelect;
 // outside the app (schema-history.ts).
 export * from "./schema-access";
 export * from "./schema-history";
+export * from "./schema-retention";
