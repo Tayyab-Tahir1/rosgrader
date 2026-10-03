@@ -302,3 +302,15 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   rosgrader-move, prunes update copies beyond 5, adds the cleanup interlock. The move itself is a manual runbook.
 - **Follow-ups**: s21-comfort.spec.ts:68 "database is locked" once in CI (test writes the DB directly while the
   server writes).
+
+## 2026-10-03 — v0.12.1 sign-out hotfix (PR #26) and S23 ops follow-ups (PR #27) — merged
+- **v0.12.1 (live on newpc)**: sign-out hung in real Chrome because `/login?signedout=1` sent `Clear-Site-Data:
+  "cache"` (also on the RSC fetch). The header is removed; sign-out covers the app, runs the action, then does a full
+  page load (an error page after 10 s or on failure). Fresh checkout: 1633 tests ×3 clocks, build, e2e 128 + 8.
+- **S23 (PR #27)**: the update CLI pins the system Node for every node/npm/python3 call and checks the Node major
+  (`.rg-node`); no analysis is stored while an archive is unopened; a random `.part` temp name (wx); `safeSegment` is
+  idempotent and strips C1/bidi characters (legacy cached names are adopted, never served across files); checkerInput
+  copy-path tests; relay reads `#idRemoteNGC_DisplaySign` (digits only). Review: MERGE-READY plus one small round.
+  Fresh checkout merged with main: relay 154 · deploy 246 · release 22 · 1655 tests ×3 clocks · build · e2e 128 + 8.
+- **The v0.13 update on newpc must run with the system PATH once** (docs/runbooks/updates.md), because the old CLI
+  does the update.
