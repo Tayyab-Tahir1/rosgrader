@@ -73,10 +73,13 @@ export function gradeByEndOfDay(day: string): Date {
   return tallinnTime(day, 23, 59, 59, 999);
 }
 
-/** The explicit grade-by date, else the due date + 7 days; null when the task has neither. */
+/**
+ * The explicit grade-by date, else the end of the Tallinn day 7 days after the due date (a whole day, so the "on the
+ * day" reminder has its morning whatever the due time); null when the task has neither.
+ */
 export function effectiveGradeBy(task: Pick<Task, "gradeByAt" | "dueAt">): Date | null {
   if (task.gradeByAt) return task.gradeByAt;
-  return task.dueAt ? new Date(task.dueAt.getTime() + DEFAULT_GRADE_BY_DAYS * DAY_MS) : null;
+  return task.dueAt ? gradeByEndOfDay(addDays(tallinnDay(task.dueAt), DEFAULT_GRADE_BY_DAYS)) : null;
 }
 
 /** Admin → Task settings: set (YYYY-MM-DD) or clear (null = back to the default) a task's grade-by date. Audited. */

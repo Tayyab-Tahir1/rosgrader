@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, TransactionRollbackError } from "drizzle-orm";
 import { ZodError } from "zod";
 import { baseUrl } from "@/lib/auth/invites";
 import { DomainError } from "@/lib/auth/types";
@@ -6,7 +6,7 @@ import type { Db } from "@/lib/db/db";
 import { courses, type NotificationPayload, notifications, students, tasks, users } from "@/lib/db/schema";
 import { enqueueMail } from "@/lib/mail/outbox";
 import type { TemplateData, TemplateName } from "@/lib/mail/templates";
-import { effectiveGradeBy } from "./grade-by";
+import { effectiveGradeBy, tallinnDay } from "./grade-by";
 import { isEmailKind, type NotifyKind } from "./kinds";
 import { emailEnabled } from "./prefs";
 
@@ -14,10 +14,17 @@ export type Writer = Pick<Db, "select" | "insert" | "update">;
 
 type MailSpec = { [T in TemplateName]: { template: T; data: TemplateData<T> } }[TemplateName];
 
+/*
+ * DEDUPE SOURCE OF TRUTH: the `notifications` row (unique per user + dedupe key) — never `mail_outbox.dedupe_key`.
+ * A mail is queued only right after that row is written for the first time, so a pruned outbox row (S13 retention), a
+ * switched-off kind or a skipped mail can never let the same event mail again. Retention of `notifications` must keep
+ * the rows of live tasks (the tick re-derives review_waiting / grade_due from them every 30 s).
+ */
+
 /** What one person receives for one event. */
 interface Delivery {
   userId: number;
-  /** Unique per person; also the outbox dedupe key, so the same event never mails twice. */
+  /** Unique per person (the notifications row decides); also stored as the outbox dedupe key. */
   dedupeKey: string;
   payload: NotificationPayload;
   /** Built only when an email is due (the link needs the absolute base URL). */
@@ -40,7 +47,7 @@ export type NotifyEvent =
       dedupeKey: string;
       data: Omit<TemplateData<"review_waiting">, "taskTitle" | "courseName" | "link">;
     }
-  | { kind: "grade_due"; taskId: number; graderId: number; stage: "soon" | "today"; remaining: number; gradeBy: Date }
+  | { kind: "grade_due"; taskId: number; graderId: number; stage: "soon" | "today"; remaining: number; gradeBy: Date; daysLeft: number }
   | { kind: "drop_needs_reassign"; taskId: number; studentId: number; dropId: number; actorId: number }
   | { kind: "invite_accepted"; userId: number; inviteId: number };
 
@@ -128,8 +135,9 @@ function deliveries(db: Writer, e: NotifyEvent): Delivery[] {
       return [
         {
           userId: e.graderId,
-          dedupeKey: `grade_due:${e.taskId}:${e.stage}:${e.graderId}`,
-          payload: { title: `${plural(e.remaining, "student")} left in ${t.title}`, body: e.stage === "today" ? "Grading is due today." : "Grading is due in 2 days.", link },
+          // the date is part of the key: moving the grade-by date arms the reminders again
+          dedupeKey: `grade_due:${e.taskId}:${tallinnDay(e.gradeBy)}:${e.stage}:${e.graderId}`,
+          payload: { title: `${plural(e.remaining, "student")} left in ${t.title}`, body: `Grading is due ${e.daysLeft <= 0 ? "today" : e.daysLeft === 1 ? "tomorrow" : `in ${e.daysLeft} days`}.`, link },
           mail: () => ({ template: "grade_due", data: { taskTitle: t.title, courseName: t.courseName, remaining: e.remaining, gradeBy: e.gradeBy.toISOString(), stage: e.stage, link: baseUrl() + link } }),
         },
       ];
@@ -178,10 +186,11 @@ export function notify(db: Writer, event: NotifyEvent, now: Date = new Date()): 
       const spec = d.mail();
       enqueueMail(db, user.email, spec.template as TemplateName, spec.data as TemplateData<TemplateName>, { createdBy: actorId, dedupeKey: d.dedupeKey }, now);
     } catch (error) {
-      // An address or payload enqueueMail refuses (it validates before writing anything) must never undo the action
-      // that caused the event; the in-app row stays. Database errors still propagate.
-      if (!(error instanceof DomainError || error instanceof ZodError)) throw error;
-      console.error(`[notify] ${event.kind} mail to user ${d.userId} not queued: ${error instanceof DomainError ? error.code : "invalid payload"}`);
+      // A mail that cannot be queued (refused address or payload, missing secret key, …) never undoes the action that
+      // caused the event: the in-app row stays and the mail is skipped. Only a rollback request propagates.
+      if (error instanceof TransactionRollbackError) throw error;
+      const reason = error instanceof DomainError ? error.code : error instanceof ZodError ? "invalid payload" : error instanceof Error ? error.message : "unknown error";
+      console.error(`[notify] ${event.kind} mail to user ${d.userId} not queued: ${reason}`);
     }
   }
   return written;

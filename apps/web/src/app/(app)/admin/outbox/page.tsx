@@ -86,7 +86,7 @@ export default async function OutboxPage({ searchParams }: PageProps<"/admin/out
             </p>
           )}
           {mode === "smtp" && <p className="text-ink-2">Mail is delivered through smtp.gmail.com.</p>}
-          <OutboxAutoRefresh active={rows.some((r) => r.status === "queued" || r.status === "sending")} />
+          <OutboxAutoRefresh active={summary.queued > 0 && mode !== "off"} />
           <p className="text-ink-2">
             {summary.queued} queued · {summary.sent} sent · {summary.suppressed} suppressed · {summary.failed} failed · {summary.sentLast24h} of {summary.cap} daily sends used (last 24 h)
           </p>

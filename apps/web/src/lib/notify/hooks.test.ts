@@ -130,6 +130,13 @@ describe("Moodle sync hook — resubmitted", () => {
     expect(mailsTo(w.graders[0].email, "submission_resubmitted")).toHaveLength(1);
   });
 
+  it("two successive new versions → two resubmitted emails", () => {
+    const w = syncedWorld();
+    db.transaction((tx) => applySnapshot(tx, w.course, snapshot(new Date(NOW.getTime() + 60_000), "submitted", 1_790_000_500, 4096)));
+    db.transaction((tx) => applySnapshot(tx, w.course, snapshot(new Date(NOW.getTime() + 120_000), "submitted", 1_790_000_900, 8192)));
+    expect(mailsTo(w.graders[0].email, "submission_resubmitted")).toHaveLength(2);
+  });
+
   it("the status becoming reopened → resubmitted (reopened) to the grader", () => {
     const w = syncedWorld();
     db.transaction((tx) => applySnapshot(tx, w.course, snapshot(new Date(NOW.getTime() + 60_000), "reopened", 1_790_000_000)));

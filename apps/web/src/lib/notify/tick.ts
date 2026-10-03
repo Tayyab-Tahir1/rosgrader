@@ -1,4 +1,5 @@
-import { and, eq, isNull, like, max } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, eq, inArray, isNull, like } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
 import { allocations, courses, courseStudents, grades, gradingMarks, notifications, submissions, type Task, tasks, users } from "@/lib/db/schema";
 import { eligibleForDistribution } from "@/lib/moodle/eligibility";
@@ -20,6 +21,8 @@ export interface TaskProgress {
   notGraded: Map<number, number>;
   /** A student whose extension is still running has no grade yet. */
   extensionOpen: boolean;
+  /** "studentId:versionHash" of every needs-grading submission: what re-arms the completion message. */
+  versions: string[];
 }
 
 /** Where a task's grading stands for the review_waiting check (S12 §3a with the S20 extension rule). */
@@ -38,7 +41,7 @@ export function taskProgress(db: Pick<Db, "select">, task: Pick<Task, "id" | "co
     db.select({ s: gradingMarks.studentId, done: gradingMarks.done }).from(gradingMarks).where(eq(gradingMarks.taskId, task.id)).all().filter((m) => m.done).map((m) => m.s),
   );
   const holder = new Map(db.select({ s: allocations.studentId, g: allocations.graderId }).from(allocations).where(eq(allocations.taskId, task.id)).all().map((a) => [a.s, a.g]));
-  const progress: TaskProgress = { needs: 0, waiting: 0, notGraded: new Map(), extensionOpen: false };
+  const progress: TaskProgress = { needs: 0, waiting: 0, notGraded: new Map(), extensionOpen: false, versions: [] };
   for (const { id } of roster) {
     const s = subs.get(id);
     const status = current.get(id);
@@ -47,6 +50,7 @@ export function taskProgress(db: Pick<Db, "select">, task: Pick<Task, "id" | "co
     const eligibility = eligibleForDistribution(s ? { status: s.status, extensionUntil: s.extensionUntil, graded: false, stale: s.stale } : null, now);
     if (eligibility.state !== "eligible") continue;
     progress.needs += 1;
+    progress.versions.push(`${id}:${s?.versionHash ?? ""}`);
     if (status === "submitted") progress.waiting += 1;
     if (!graded) {
       const g = holder.get(id) ?? 0;
@@ -59,34 +63,32 @@ export function taskProgress(db: Pick<Db, "select">, task: Pick<Task, "id" | "co
 const sum = (m: Map<number, number>) => [...m.values()].reduce((a, b) => a + b, 0);
 
 /**
- * The completion "generation": the newest grade a grader (not the reviewer's Edit and approve) saved for the task.
- * A resubmission that made the task incomplete and then complete again moves it, so the message may go once more.
+ * The completion "generation": which submission versions need grading. Only a new or resubmitted Moodle submission
+ * (or one whose extension ended) moves it, so the message may go once more; grade saves, returns and rescores never do.
  */
-function generation(db: Pick<Db, "select">, taskId: number): number {
-  const [row] = db.select({ id: max(grades.id) }).from(grades).where(and(eq(grades.taskId, taskId), isNull(grades.editedBy))).all();
-  return row?.id ?? 0;
+function generation(p: TaskProgress): string {
+  return createHash("sha256").update([...p.versions].sort().join("|")).digest("hex").slice(0, 16);
 }
 
 function byGraderLines(db: Pick<Db, "select">, notGraded: Map<number, number>): string[] {
-  const names = new Map(db.select({ id: users.id, name: users.fullName }).from(users).all().map((u) => [u.id, u.name]));
-  return [...notGraded]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 20)
-    .map(([id, n]) => `${id === 0 ? "Not assigned" : (names.get(id) ?? "Unknown")}: ${n}`);
+  const top = [...notGraded].sort((a, b) => b[1] - a[1]).slice(0, 20);
+  const ids = top.map(([id]) => id).filter((id) => id !== 0);
+  const names = new Map(ids.length === 0 ? [] : db.select({ id: users.id, name: users.fullName }).from(users).where(inArray(users.id, ids)).all().map((u) => [u.id, u.name]));
+  return top.map(([id, n]) => `${id === 0 ? "Not assigned" : (names.get(id) ?? "Unknown")}: ${n}`);
 }
 
-function checkReviewWaiting(tx: Writer, task: Task, gradeBy: Date | null, now: Date): number {
+const isDueOver = (task: Pick<Task, "dueAt">, now: Date) => !task.dueAt || task.dueAt.getTime() < now.getTime();
+
+function checkReviewWaiting(tx: Writer, task: Task, p: TaskProgress, gradeBy: Date, now: Date): number {
+  if (p.needs === 0) return 0;
   const reviewer = effectiveReviewer(tx, task.courseId!);
   if (!reviewer) return 0;
-  const p = taskProgress(tx, task, now);
-  if (p.needs === 0) return 0;
   const notGraded = sum(p.notGraded);
-  const dueOver = !task.dueAt || task.dueAt.getTime() < now.getTime();
-  if (dueOver && notGraded === 0 && !p.extensionOpen && p.waiting > 0) {
-    const key = `review_waiting:${task.id}:done:${generation(tx, task.id)}:${reviewer.id}`;
+  if (isDueOver(task, now) && notGraded === 0 && !p.extensionOpen && p.waiting > 0) {
+    const key = `review_waiting:${task.id}:done:${generation(p)}:${reviewer.id}`;
     return notify(tx, { kind: "review_waiting", taskId: task.id, reviewerId: reviewer.id, dedupeKey: key, data: { reason: "complete", waiting: p.waiting, notGraded: 0, byGrader: [] } }, now);
   }
-  if (!gradeBy || tallinnDay(now) !== tallinnDay(gradeBy) || now < tallinnTime(tallinnDay(gradeBy), MORNING_HOUR)) return 0;
+  if (gradeDueStage(gradeBy, now) !== "today") return 0;
   const already = tx
     .select({ id: notifications.id })
     .from(notifications)
@@ -109,22 +111,28 @@ export function gradeDueStage(gradeBy: Date, now: Date): "soon" | "today" | null
   return null;
 }
 
-function checkGradeDue(tx: Writer, task: Task, gradeBy: Date, now: Date): number {
+/** Whole Tallinn calendar days from `now` to the grade-by day (0 on the day). */
+function daysLeft(gradeBy: Date, now: Date): number {
+  const ms = (day: string) => Date.parse(`${day}T00:00:00Z`);
+  return Math.round((ms(tallinnDay(gradeBy)) - ms(tallinnDay(now))) / DAY_MS);
+}
+
+function checkGradeDue(tx: Writer, task: Task, p: TaskProgress, gradeBy: Date, now: Date): number {
   const stage = gradeDueStage(gradeBy, now);
   if (!stage) return 0;
-  const p = taskProgress(tx, task, now);
   let written = 0;
   for (const [graderId, remaining] of p.notGraded) {
     if (graderId === 0) continue;
-    written += notify(tx, { kind: "grade_due", taskId: task.id, graderId, stage, remaining, gradeBy }, now);
+    written += notify(tx, { kind: "grade_due", taskId: task.id, graderId, stage, remaining, gradeBy, daysLeft: daysLeft(gradeBy, now) }, now);
   }
   return written;
 }
 
 /**
  * Runs on every mail-worker tick: `review_waiting` (once per task completion, or once on the grade-by date) and
- * `grade_due` (2 days before and on the grade-by date). Live tasks of active courses only; tasks more than 7 days past
- * their grade-by date are skipped. Idempotent: every message has a dedupe key.
+ * `grade_due` (2 days before and on the grade-by date). Live tasks of active courses with a grade-by date (explicit or
+ * due date + 7 days) only; tasks more than 7 days past it are skipped. Idempotent: every message has a dedupe key,
+ * checked against `notifications` (see lib/notify/notify.ts).
  */
 export function runNotifyChecks(db: Db, now: Date = new Date()): { reviewWaiting: number; gradeDue: number } {
   const live = db
@@ -137,12 +145,15 @@ export function runNotifyChecks(db: Db, now: Date = new Date()): { reviewWaiting
   const result = { reviewWaiting: 0, gradeDue: 0 };
   for (const task of live) {
     const gradeBy = effectiveGradeBy(task);
-    if (gradeBy && now.getTime() - gradeBy.getTime() > STALE_AFTER_GRADE_BY_MS) continue;
+    // cheap pre-filter, before any per-task query: no date at all, long past it, or not due and no reminder window
+    if (!gradeBy || now.getTime() - gradeBy.getTime() > STALE_AFTER_GRADE_BY_MS) continue;
+    if (!isDueOver(task, now) && !gradeDueStage(gradeBy, now)) continue;
     try {
       db.transaction(
         (tx) => {
-          result.reviewWaiting += checkReviewWaiting(tx, task, gradeBy, now);
-          if (gradeBy) result.gradeDue += checkGradeDue(tx, task, gradeBy, now);
+          const progress = taskProgress(tx, task, now);
+          result.reviewWaiting += checkReviewWaiting(tx, task, progress, gradeBy, now);
+          result.gradeDue += checkGradeDue(tx, task, progress, gradeBy, now);
         },
         { behavior: "immediate" },
       );

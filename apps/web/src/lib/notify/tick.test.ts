@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import type { Db } from "@/lib/db/db";
-import { courses, grades, mailOutbox, tasks } from "@/lib/db/schema";
+import { courses, grades, mailOutbox, notifications, submissions, tasks } from "@/lib/db/schema";
 import { renderQueued } from "@/lib/mail/outbox";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { effectiveGradeBy, gradeByEndOfDay, setGradeBy } from "./grade-by";
@@ -50,13 +50,29 @@ beforeEach(() => {
 });
 
 describe("grade-by date", () => {
-  it("defaults to the due date + 7 days; an explicit date wins and is the end of that Tallinn day", () => {
+  it("defaults to the end of the Tallinn day 7 days after the due date; an explicit date wins and is the end of that day", () => {
     const w = world(0);
     db.update(tasks).set({ gradeByAt: null }).where(eq(tasks.id, w.task.id)).run();
     const task = db.select().from(tasks).where(eq(tasks.id, w.task.id)).get()!;
-    expect(effectiveGradeBy(task)?.toISOString()).toBe("2026-10-08T20:59:00.000Z");
+    expect(effectiveGradeBy(task)?.toISOString()).toBe("2026-10-08T20:59:59.999Z");
     setGradeBy(db, { id: w.admin.id, role: "admin" }, w.task.id, "2026-10-20", BEFORE);
     expect(effectiveGradeBy(db.select().from(tasks).where(eq(tasks.id, w.task.id)).get()!)?.toISOString()).toBe("2026-10-20T20:59:59.999Z");
+  });
+
+  it("a due time of 00:00 Tallinn still gets its 'on the day' reminder (the default is a whole day)", () => {
+    const w = world(2);
+    // due 2 Oct 00:00 Tallinn → grade by the end of 9 Oct
+    db.update(tasks).set({ dueAt: at("2026-10-01T21:00:00Z"), gradeByAt: null }).where(eq(tasks.id, w.task.id)).run();
+    expect(effectiveGradeBy(db.select().from(tasks).where(eq(tasks.id, w.task.id)).get()!)?.toISOString()).toBe("2026-10-09T20:59:59.999Z");
+    runNotifyChecks(db, at("2026-10-09T06:00:00Z"));
+    expect(mails("grade_due").map((m) => renderQueued(m).subject)).toEqual([expect.stringMatching(/today/i)]);
+  });
+
+  it("the default crosses the end of summer time correctly (EEST → EET)", () => {
+    const w = world(0);
+    // due 18 Oct 23:30 EEST → grade by the end of 25 Oct, which is EET (UTC+2)
+    db.update(tasks).set({ dueAt: at("2026-10-18T20:30:00Z"), gradeByAt: null }).where(eq(tasks.id, w.task.id)).run();
+    expect(effectiveGradeBy(db.select().from(tasks).where(eq(tasks.id, w.task.id)).get()!)?.toISOString()).toBe("2026-10-25T21:59:59.999Z");
   });
 
   it("only admins set it, and a malformed or impossible date is refused", () => {
@@ -113,16 +129,56 @@ describe("review_waiting", () => {
     expect(mails("review_waiting")).toHaveLength(1);
   });
 
-  it("re-fires once after a resubmission makes the task incomplete and then complete again", () => {
+  it("re-fires once after a new Moodle version makes the task incomplete and then complete again", () => {
     const w = world(1);
-    const g = makeGrade(db, w.task.id, w.s[0].id, w.grader.id, 8);
+    makeGrade(db, w.task.id, w.s[0].id, w.grader.id, 8);
     runNotifyChecks(db, BEFORE);
-    db.update(grades).set({ reviewStatus: "returned" }).where(eq(grades.id, g.id)).run();
-    runNotifyChecks(db, new Date(BEFORE.getTime() + 60_000));
+    // the student submits a new version; the grader re-grades it
+    db.update(submissions).set({ versionHash: "v2" }).where(and(eq(submissions.taskId, w.task.id), eq(submissions.studentId, w.s[0].id))).run();
     resubmit(w.task.id, w.s[0].id, w.grader.id, new Date(BEFORE.getTime() + 120_000));
     runNotifyChecks(db, new Date(BEFORE.getTime() + 180_000));
     runNotifyChecks(db, new Date(BEFORE.getTime() + 240_000));
     expect(mails("review_waiting")).toHaveLength(2);
+  });
+
+  it("grade saves after completion never re-fire it (re-saving every grade: still one mail)", () => {
+    const w = world(3);
+    for (const st of w.s) makeGrade(db, w.task.id, st.id, w.grader.id, 8);
+    runNotifyChecks(db, BEFORE);
+    w.s.forEach((st, i) => resubmit(w.task.id, st.id, w.grader.id, new Date(BEFORE.getTime() + (i + 1) * 60_000)));
+    runNotifyChecks(db, new Date(BEFORE.getTime() + 300_000));
+    expect(mails("review_waiting")).toHaveLength(1);
+  });
+
+  it("a rescore, or a return that the grader fixes, never re-fires it", () => {
+    const w = world(1);
+    const g = makeGrade(db, w.task.id, w.s[0].id, w.grader.id, 8);
+    runNotifyChecks(db, BEFORE);
+    db.update(grades).set({ points: 6 }).where(eq(grades.id, g.id)).run();
+    runNotifyChecks(db, new Date(BEFORE.getTime() + 60_000));
+    db.update(grades).set({ reviewStatus: "returned" }).where(eq(grades.id, g.id)).run();
+    runNotifyChecks(db, new Date(BEFORE.getTime() + 120_000));
+    resubmit(w.task.id, w.s[0].id, w.grader.id, new Date(BEFORE.getTime() + 180_000));
+    runNotifyChecks(db, new Date(BEFORE.getTime() + 240_000));
+    expect(mails("review_waiting")).toHaveLength(1);
+  });
+
+  it("completion sent, then incomplete again, then the grade-by day: still one message", () => {
+    const w = world(1);
+    const g = makeGrade(db, w.task.id, w.s[0].id, w.grader.id, 8);
+    runNotifyChecks(db, BEFORE);
+    db.update(grades).set({ reviewStatus: "returned" }).where(eq(grades.id, g.id)).run();
+    runNotifyChecks(db, DAY_OF);
+    expect(mails("review_waiting")).toHaveLength(1);
+  });
+
+  it("the outbox is not the dedupe source: a pruned outbox row never lets the same message go twice", () => {
+    const w = world(1);
+    makeGrade(db, w.task.id, w.s[0].id, w.grader.id, 8);
+    runNotifyChecks(db, BEFORE);
+    db.delete(mailOutbox).run();
+    runNotifyChecks(db, new Date(BEFORE.getTime() + 60_000));
+    expect(mails("review_waiting")).toHaveLength(0);
   });
 
   it("not before the task's due date, even when every submission is graded", () => {
@@ -193,6 +249,24 @@ describe("grade_due", () => {
     setEmailPref(db, w.grader.id, "grade_due", false, BEFORE);
     runNotifyChecks(db, SOON);
     expect(mails("grade_due")).toHaveLength(0);
+  });
+
+  it("moving the grade-by date after the reminders went out arms them again for the new date", () => {
+    const w = world(2);
+    runNotifyChecks(db, SOON);
+    runNotifyChecks(db, DAY_OF);
+    expect(mails("grade_due")).toHaveLength(2);
+    setGradeBy(db, { id: w.admin.id, role: "admin" }, w.task.id, "2026-10-25", DAY_OF);
+    runNotifyChecks(db, at("2026-10-23T06:00:00Z"));
+    runNotifyChecks(db, at("2026-10-25T06:30:00Z"));
+    expect(mails("grade_due")).toHaveLength(4);
+  });
+
+  it("the in-app text gives the real number of days left", () => {
+    const w = world(2);
+    runNotifyChecks(db, at("2026-10-14T06:00:00Z"));
+    const [row] = db.select().from(notifications).where(eq(notifications.userId, w.grader.id)).all();
+    expect(row.payload.body).toMatch(/tomorrow/i);
   });
 
   it("a missed '2 days before' window is not sent late on the day itself", () => {

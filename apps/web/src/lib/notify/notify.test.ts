@@ -101,6 +101,40 @@ describe("notify — email kinds and prefs", () => {
   });
 });
 
+describe("notify — failures and dedupe", () => {
+  it("without the secret key the mail is skipped, the in-app row stays and the action is not aborted", () => {
+    const w = world();
+    const key = process.env.ROSGRADER_SECRET_KEY;
+    delete process.env.ROSGRADER_SECRET_KEY;
+    try {
+      expect(() => notify(db, { kind: "assigned", taskId: w.task.id, actionKey: "run:9", actorId: w.admin.id, counts: new Map([[w.grader.id, 1]]) }, T0)).not.toThrow();
+    } finally {
+      process.env.ROSGRADER_SECRET_KEY = key;
+    }
+    expect(inApp(w.grader.id)).toHaveLength(1);
+    expect(mails()).toHaveLength(0);
+  });
+
+  it("a pruned outbox row never lets the same event mail twice (notifications are the dedupe source)", () => {
+    const w = world();
+    const event = { kind: "assigned", taskId: w.task.id, actionKey: "run:10", actorId: w.admin.id, counts: new Map([[w.grader.id, 2]]) } as const;
+    notify(db, event, T0);
+    db.delete(mailOutbox).run();
+    notify(db, event, T0);
+    expect(mails()).toHaveLength(0);
+  });
+
+  it("an event first seen with email off is not mailed later when email is switched back on", () => {
+    const w = world();
+    const event = { kind: "assigned", taskId: w.task.id, actionKey: "run:11", actorId: w.admin.id, counts: new Map([[w.grader.id, 2]]) } as const;
+    setEmailPref(db, w.grader.id, "assigned", false, T0);
+    notify(db, event, T0);
+    setEmailPref(db, w.grader.id, "assigned", true, T0);
+    notify(db, event, T0);
+    expect(mails()).toHaveLength(0);
+  });
+});
+
 describe("notify — safe mode", () => {
   it("in-app always works; the mail is stored suppressed", () => {
     const w = world({ safe: true });

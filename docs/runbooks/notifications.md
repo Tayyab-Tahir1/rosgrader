@@ -29,15 +29,18 @@ At most one message per task "completion":
   returned, no student with a running extension is still ungraded, and at least one grade waits for review.
 - **Grade-by date**: from 08:00 Tallinn on the grade-by date, if no "fully graded" message went: "N waiting, M not
   graded yet", with the graders who still have work.
-- After a resubmission makes the task incomplete and the grader completes it again, the "fully graded" message may go
-  once more. The reviewer's own *Edit and approve* never triggers it again.
+- Only a **new or resubmitted Moodle submission** (or one whose extension ended) re-arms it: once the grader has graded
+  that too, the "fully graded" message may go once more. Grade saves, rescores, returns and the reviewer's own *Edit
+  and approve* never trigger it again.
 - **Tasks more than 7 days past their grade-by date are not checked at all** (no late "fully graded" message — the
-  grade-by-date message already went). Tasks of archived courses and tasks removed from Moodle are skipped too.
+  grade-by-date message already went). Tasks of archived courses, tasks removed from Moodle and tasks with neither a
+  due date nor a grade-by date are skipped too.
 
 ## Grade-by date
 
-Admin → Tasks → a task → **Settings → Grade by**. Empty = the Moodle due date + 7 days. Graders see it in their queue.
-It is a whole day in Europe/Tallinn.
+Admin → Tasks → a task → **Settings → Grade by**. Empty = the Tallinn day 7 days after the Moodle due date. Graders see
+it in their queue. It is always a whole day in Europe/Tallinn (it ends at 23:59), so the 08:00 "on the day" reminder
+always has its morning. Moving the date arms the deadline reminders again for the new date.
 
 ## Switching email off
 
@@ -51,4 +54,9 @@ covers the admin's manual "Remind graders". The column is kept in step for now.
   action (`lib/notify`).
 - The review and deadline checks run on the in-process mail sender's 30-second tick (`lib/notify/tick.ts`), so a mail
   can take up to ~30 s to leave. `/admin/outbox` refreshes itself every 5 s while anything is queued.
-- Everything is idempotent (dedupe keys), so restarts and repeated ticks never send twice.
+- Everything is idempotent, so restarts and repeated ticks never send twice. The **`notifications` table is the dedupe
+  source of truth** (not `mail_outbox.dedupe_key`): a mail is queued only when its notification row is written for the
+  first time, so pruning old outbox rows never re-sends anything. Any retention of `notifications` must keep the rows
+  of live tasks.
+- A mail that cannot be queued (bad address, missing secret key, …) is skipped and logged; the action that caused it
+  (Distribute, a sync, a return) still succeeds and the in-app notification stays.
