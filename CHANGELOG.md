@@ -1,5 +1,41 @@
 # Changelog
 
+## v0.13.0 — 2026-10-03
+
+### Features
+
+- add demo videos for admins and graders
+- read the new UI's #idRemoteNGC_DisplaySign as the number
+- **import:** Apply must match the dry run's fingerprint, or 409
+
+### Fixes
+
+- **shell:** the account button names the user's role
+- **import:** fingerprint only plain data; test the IMMEDIATE apply lock
+- **import:** always show an Apply's result, even if the file changed mid-apply
+- take a known number element only when it holds just the number
+- check the system build tools before building
+- keep foreign temp files and name a missing archive tool
+- **import:** do not echo SQLite errors; reject a non-finite busy timeout
+- keep files cached under the pre-S23 names reachable
+- **e2e:** test-side database writes wait for the server instead of failing
+- harden the S23 changes after the security review
+- **shell:** the top bar fits 320 px at Large text
+- make safeSegment idempotent and strip C1 and bidi characters
+- download to a dot-leading random temp name
+- never store an analysis while an archive is not opened
+- run node and npm in the update CLI from the system PATH
+
+### Performance
+
+- **db:** index audit_log on (target, action) for the Link broken query
+
+### Refactoring
+
+- **env:** the Publish, sheet and disk e2e seams use isE2eSeamEnabled
+- **rubrics:** the points input clamps to the schema's own POINTS_LIMIT
+- **env:** one isE2eSeamEnabled helper for every e2e seam
+
 ## v0.12.1 — 2026-10-03
 
 ### Fixes
