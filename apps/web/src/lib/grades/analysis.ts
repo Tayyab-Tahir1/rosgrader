@@ -165,13 +165,13 @@ export async function ensureAnalysis(
     deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
     return { state: "no_spec" };
   }
-  if (!archivesSettled) {
-    // an archive that is not opened yet (backing off, no tools, failed): no report on its unopened bytes — the next
-    // open runs it again
+  // an archive that is not opened yet (backing off, no tools, failed): no report on its unopened bytes — the next open
+  // runs it again. Decided by the prepare step; the view is checked too, in case it changed in between.
+  const view = archivesSettled ? await viewSource(fetched.files, tools) : null;
+  if (!view || view.pending.length > 0 || view.unavailable || view.transient) {
     deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
     return { state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE };
   }
-  const view = await viewSource(fetched.files, tools);
   // a .rar / .7z goes to the checker as its repacked view zip; several files go as a clean dir of the student's own
   // files (the version dir also holds `.rosgrader/` and download leftovers)
   let input: string | null = null;

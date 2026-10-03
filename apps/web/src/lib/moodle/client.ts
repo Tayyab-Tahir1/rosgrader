@@ -264,7 +264,7 @@ export class MoodleClient {
       },
     });
     try {
-      await pipeline(Readable.fromWeb(res.body as WebReadableStream), limiter, createWriteStream(partPath));
+      await pipeline(Readable.fromWeb(res.body as WebReadableStream), limiter, createWriteStream(partPath, { flags: "wx" }));
       await rename(partPath, destPath);
     } catch (err) {
       await rm(partPath, { force: true });

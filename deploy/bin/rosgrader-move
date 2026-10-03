@@ -113,7 +113,8 @@ sys() {
   local self=$0
   case $self in */*) ;; *) self=$(command -v -- "$self" || echo "$self") ;; esac
   while [ -L "$self" ]; do case $(readlink "$self") in /*) self=$(readlink "$self") ;; *) self=$(dirname "$self")/$(readlink "$self") ;; esac; done
-  PATH="${RG_SYS_PATH:-/usr/local/bin:/usr/bin:/bin}:${self%/*}" "$@"
+  case $self in */*) self=$(cd -- "${self%/*}" && pwd -P) ;; *) self=$(pwd -P) ;; esac
+  PATH="${RG_SYS_PATH:-/usr/local/bin:/usr/bin:/bin}:$self" "$@"
 }
 
 dbtool() {

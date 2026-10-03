@@ -205,7 +205,7 @@ self_dir() {
   local self=$0
   case $self in */*) ;; *) self=$(command -v -- "$self" || echo "$self") ;; esac
   while [ -L "$self" ]; do case $(readlink "$self") in /*) self=$(readlink "$self") ;; *) self=$(dirname "$self")/$(readlink "$self") ;; esac; done
-  echo "${self%/*}"
+  case $self in */*) cd -- "${self%/*}" && pwd -P ;; *) pwd -P ;; esac # absolute: PATH never gets a relative entry
 }
 
 # node and npm (dbtool, npm ci, the build) come from the system, never from an nvm Node first on the caller's PATH: the
@@ -469,7 +469,7 @@ cmd_recover() {
 check_node() {
   local was
   NODE_NOW=$(sys node -p process.versions.node 2>/dev/null) || die "no Node.js in $(sys_path); install it system-wide first"
-  was=$(cat "$CURRENT/.rg-node" 2>/dev/null || true)
+  was=$(tr -cd 0-9. <"$CURRENT/.rg-node" 2>/dev/null | head -c 20 || true)
   if [ -n "$was" ] && [ "${was%%.*}" != "${NODE_NOW%%.*}" ] && [ "${RG_NODE_CHANGE:-}" != 1 ]; then
     die "$PREV was built with Node $was but the system Node ($(sys command -v node)) is Node $NODE_NOW; refusing to build. Install Node ${was%%.*} system-wide, or rerun with RG_NODE_CHANGE=1 if the change is intended."
   fi
