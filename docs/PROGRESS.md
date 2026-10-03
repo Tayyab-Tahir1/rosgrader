@@ -242,3 +242,19 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   (MEDIUM); tests for the EXDEV/EPERM copy path; `safeSegment` idempotence and stripping C1/bidi characters; the
   `.part` download name collision (pre-existing); the flaky e2e tests review.spec.ts:134 and rubric-sheet.spec.ts:54.
 - **Next**: S20 (migration 0019), S21 (0020) and S13 (0021) started; S17 after S20.
+
+## 2026-10-03 — S20 notifications — ACCEPTED, merged (PR #22, `7953588`)
+- **Evidence (supervisor, fresh checkout `903bed7`)**: test:deploy 110 · web lint/typecheck · 1408 tests ✓ (also
+  under test:clock at 3 dates) · build ✓ · e2e 116 + 8 (under the shared e2e lock) · CI green.
+- **Built**: `notify()` for assigned, resubmitted, review_waiting (once per task completion, re-armed only by a new
+  Moodle version; or once on the grade-by day), grade_due (2 days before and on the day), review_returned; in-app
+  `/notifications` with an unread count; per-kind email opt-out; grade-by date (default: the Tallinn day 7 days after
+  the due date, end of day); outbox auto-refresh (stops after 60 refreshes). Migration 0019; tables in schema-notify.ts;
+  a journal test enforces idx/tag/strictly increasing `when`.
+- **Review (Opus)**: 2 fix rounds. Re-fire on every grade save (HIGH), the on-the-day reminder for 00:00 due times,
+  re-arming after a date move, SQLite engine errors rolling back with the action, the summary waiting for the re-grade,
+  dedupe on `notifications` (safe with outbox pruning). Emails use student codes only; safe mode only through
+  `enqueueMail`.
+- **Note**: "graded for this version" compares app time with Moodle time; large clock skew could delay one summary.
+- **Coordination**: one shared e2e lock (`/tmp/rosgrader-e2e.lock`) for all worktrees; merge order S20 → S21 → S13 to
+  keep migration `when` increasing (drizzle skips a migration with an older `when`).
