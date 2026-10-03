@@ -1,4 +1,5 @@
 import { DomainError } from "@/lib/auth/types";
+import { isE2eSeamEnabled } from "@/lib/env/e2e-seam";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -211,8 +212,7 @@ export function checkCustomBaseUrl(raw: string, env: Record<string, string | und
  * value is ignored, so the presets can never be redirected in a real deployment.
  */
 export function presetBaseUrlOverride(env: Record<string, string | undefined> = process.env): string | null {
-  // an allowlist, not "not production": an unset NODE_ENV must not enable it either
-  if ((env.NODE_ENV !== "development" && env.NODE_ENV !== "test") || env.ROSGRADER_E2E !== "1") return null;
+  if (!isE2eSeamEnabled(env)) return null;
   const raw = env.ROSGRADER_AI_PRESET_BASE_URL_OVERRIDE;
   if (!raw) return null;
   let url: URL;

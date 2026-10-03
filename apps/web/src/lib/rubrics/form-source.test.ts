@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FormParseError } from "@/lib/google/form-parser";
-import { fakeFormFetch, formFetcher, isE2eSeamEnabled } from "./form-source";
+import { isE2eSeamEnabled } from "@/lib/env/e2e-seam";
+import { fakeFormFetch, formFetcher } from "./form-source";
 
 const ROOT = path.resolve(process.cwd(), "../..");
 const task2 = JSON.parse(readFileSync(path.join(ROOT, "fixtures/forms/task-2.json"), "utf8"));

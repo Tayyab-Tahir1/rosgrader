@@ -3,6 +3,8 @@ import type { ApplyResult, ImportPlan } from "./plan";
 /** What the Import/Export page shows for a dry run or an apply (JSON from `/admin/import-export/xlsx`). */
 export interface ImportSummary {
   mode: "dry-run" | "apply";
+  /** Dry run only: what Apply must send back (see importFingerprint). */
+  fingerprint?: string;
   applied?: ApplyResult["applied"];
   matchedStudents: number;
   unmatched: ImportPlan["unmatchedStudents"];

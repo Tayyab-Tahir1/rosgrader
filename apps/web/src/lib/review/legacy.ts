@@ -23,6 +23,8 @@ export const LEGACY_SETTLED_KEY = "review.legacy_settled";
  * when the app happens to restart. Returns how many grades kept an approval.
  */
 export function settleLegacyApprovals(db: Db): number {
+  // already settled (every open after the first): a plain read, so opening the database takes no write lock
+  if (db.select().from(appSettings).where(eq(appSettings.key, LEGACY_SETTLED_KEY)).get()) return 0;
   return db.transaction(
     (tx) => {
       if (tx.select().from(appSettings).where(eq(appSettings.key, LEGACY_SETTLED_KEY)).get()) return 0;

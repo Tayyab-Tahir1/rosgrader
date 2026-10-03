@@ -1,0 +1,1 @@
+CREATE INDEX `audit_log_target_action_idx` ON `audit_log` (`target`,`action`);

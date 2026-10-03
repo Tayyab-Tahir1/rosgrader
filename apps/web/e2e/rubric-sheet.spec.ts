@@ -60,7 +60,9 @@ test("builder demo: add an item, reorder it by keyboard, lint blocks publishing"
   const items = section.getByTestId("item-editor");
   await expect(items).toHaveCount(3);
   await expect(items.nth(2)).toHaveAttribute("aria-label", /Dropdown/);
-  await items.nth(2).getByRole("button", { name: "Move item up" }).click();
+  // Alt+↑ from the new item's question (the keyboard path; the move buttons are unit-tested). A click here waited for
+  // the button to be "stable" and timed out on loaded CI runners.
+  await items.nth(2).getByLabel("Question", { exact: true }).press("Alt+ArrowUp");
   await expect(items.nth(1)).toHaveAttribute("aria-label", /Dropdown/);
 
   // Two options with the same label → error, Publish disabled until fixed.
@@ -73,6 +75,7 @@ test("builder demo: add an item, reorder it by keyboard, lint blocks publishing"
 
   // The live preview shows the new question.
   const preview = page.getByRole("complementary", { name: "Preview as grader" });
-  await preview.getByRole("tab", { name: /All/ }).click();
+  // Enter on the focused tab, not a click: on CI the click's "stable" wait stalled here too (see the Alt+↑ note above)
+  await preview.getByRole("tab", { name: /All/ }).press("Enter");
   await expect(preview.getByText("New question")).toBeVisible();
 });

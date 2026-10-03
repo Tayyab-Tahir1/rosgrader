@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
@@ -10,7 +10,7 @@ import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { rubricFromGoogleForm } from "./import-google";
 import type { GridItem, Rubric } from "./model";
 import { editRubric, getTaskRubricVersionId, getVersion, saveDraft } from "./repo";
-import { editorTaskFor, type LoadedForm, loadSheetForTask, recordLoadFailure, sheetStatusOf, taskSheetStatuses, updateFromLink, putVersionInUse } from "./task-sheet";
+import { editorTaskFor, lastLoadAttemptsQuery, type LoadedForm, loadSheetForTask, recordLoadFailure, sheetStatusOf, taskSheetStatuses, updateFromLink, putVersionInUse } from "./task-sheet";
 
 const ROOT = path.resolve(process.cwd(), "../..");
 const fixture = (name: string) => JSON.parse(readFileSync(path.join(ROOT, "fixtures/forms", `${name}.json`), "utf8"));
@@ -281,5 +281,15 @@ describe("grading sheets in one step", () => {
       expect(row?.target).toBe(`task:${taskId}`);
       expect(String(row?.meta?.reason).length).toBeLessThanOrEqual(300);
     });
+  });
+});
+
+describe("the Link broken query", () => {
+  it("is served by the audit_log (target, action) index, not a scan of the log", () => {
+    const db = memoryDb();
+    const plan = db.all<{ detail: string }>(sql`EXPLAIN QUERY PLAN ${lastLoadAttemptsQuery(db, ["task:1", "task:2"]).getSQL()}`);
+    const details = plan.map((p) => p.detail).join("\n");
+    expect(details).toMatch(/USING (COVERING )?INDEX audit_log_target_action_idx/);
+    expect(details).not.toMatch(/SCAN audit_log(?! USING)/);
   });
 });

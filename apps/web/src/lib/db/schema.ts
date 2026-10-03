@@ -370,7 +370,7 @@ export const auditLog = sqliteTable(
     meta: text("meta", { mode: "json" }).$type<Record<string, unknown>>(),
     at: timestamp("at").notNull(),
   },
-  (t) => [index("audit_log_at_idx").on(t.at), index("audit_log_actor_idx").on(t.actorId)],
+  (t) => [index("audit_log_at_idx").on(t.at), index("audit_log_actor_idx").on(t.actorId), index("audit_log_target_action_idx").on(t.target, t.action)],
 );
 
 export const REMOVAL_ACTIONS = ["remove", "demote"] as const;

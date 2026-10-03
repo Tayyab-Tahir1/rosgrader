@@ -28,6 +28,7 @@ import {
   summarisePending,
   unclaimedPendingRow,
 } from "./pending";
+import { importFingerprint } from "./fingerprint";
 import type { GradingRow, GradingWorkbook } from "./types";
 
 /** Lower-case, strip diacritics, collapse whitespace — for forgiving name comparison. */
@@ -384,6 +385,8 @@ export interface ApplyOptions {
   /** Replace an existing allocation to a different grader (default: keep the app's allocation). */
   overwriteAllocations?: boolean;
   now?: Date;
+  /** The dry run's fingerprint and the uploaded file's sha256: apply refuses (`stale_dry_run`) unless the plan still matches. */
+  expected?: { fingerprint: string; fileSha256: string };
 }
 
 export interface ApplyResult {
@@ -401,57 +404,64 @@ export function applyImport(
 ): ApplyResult {
   assertAdmin(db, actor);
   const now = opts.now ?? new Date();
-  return db.transaction((tx) => {
-    assertCourseWritable(tx, courseId);
-    const plan = computePlan(tx, courseId, wb, opts);
-    const fresh = plan.pendingGraders.filter((p) => p.isNew).length;
-    if (fresh > MAX_NEW_PENDING_GRADERS) {
-      throw new DomainError("too_many_pending", `Too many grader names without an account (${fresh}); check the workbook's Grader column.`);
-    }
-    const applied = { codes: 0, allocations: 0, marks: 0, pending: 0, retired: 0 };
-
-    for (const c of plan.codeChanges) {
-      if (applyStudentCode(tx, c.student.studentId, { excel: c.incoming }, { actorId: actor.id, now })) applied.codes += 1;
-    }
-
-    for (const a of plan.allocationChanges) {
-      const holds = holdsCell(a, opts);
-      // the workbook now names a real user for this cell, and they hold it: the old pending row is not history any more
-      if (holds && a.retiresPendingRow !== null) {
-        tx.delete(pendingAllocations).where(eq(pendingAllocations.id, a.retiresPendingRow.id)).run();
-        applied.retired += 1;
+  // immediate: the write lock is taken before the plan is recomputed, so the fingerprint check and the writes see one state
+  return db.transaction(
+    (tx) => {
+      assertCourseWritable(tx, courseId);
+      const plan = computePlan(tx, courseId, wb, opts);
+      if (opts.expected && importFingerprint(opts.expected.fileSha256, plan, opts.overwriteAllocations ?? false) !== opts.expected.fingerprint) {
+        throw new DomainError("stale_dry_run", "The workbook, the Replace choice or the app's data changed since the dry run — run the dry run again.");
       }
-      if (a.action === "unchanged" || !holds) continue;
-      tx.insert(allocations)
-        .values({ taskId: a.taskId, studentId: a.student.studentId, graderId: a.graderId, assignedBy: actor.id, assignedAt: now })
-        .onConflictDoUpdate({
-          target: [allocations.taskId, allocations.studentId],
-          set: { graderId: a.graderId, assignedBy: actor.id, assignedAt: now, overrideConfirmed: false },
-        })
-        .run();
-      applied.allocations += 1;
-    }
+      const fresh = plan.pendingGraders.filter((p) => p.isNew).length;
+      if (fresh > MAX_NEW_PENDING_GRADERS) {
+        throw new DomainError("too_many_pending", `Too many grader names without an account (${fresh}); check the workbook's Grader column.`);
+      }
+      const applied = { codes: 0, allocations: 0, marks: 0, pending: 0, retired: 0 };
 
-    for (const m of plan.markChanges) {
-      if (m.action === "unchanged" || m.action === "kept_manual") continue;
-      const explicit = {
-        ...(m.comments === null ? {} : { comments: m.comments }),
-        ...(m.hwSubmitted === null ? {} : { hwSubmitted: m.hwSubmitted }),
-        ...(m.overviewDone === null ? {} : { overviewDone: m.overviewDone }),
-      };
-      tx.insert(gradingMarks)
-        .values({ taskId: m.taskId, studentId: m.student.studentId, done: m.done, ...explicit, source: "excel", updatedAt: now })
-        .onConflictDoUpdate({ target: [gradingMarks.taskId, gradingMarks.studentId], set: { done: m.done, ...explicit, updatedAt: now } })
-        .run();
-      applied.marks += 1;
-    }
-    applied.pending = applyPendingHistory(tx, courseId, plan.pendingAllocationChanges, now);
+      for (const c of plan.codeChanges) {
+        if (applyStudentCode(tx, c.student.studentId, { excel: c.incoming }, { actorId: actor.id, now })) applied.codes += 1;
+      }
 
-    audit(
-      tx,
-      { actorId: actor.id, action: "excel.import", target: `course:${courseId}`, meta: { ...applied, unmatched: plan.unmatchedStudents.length, pendingGraders: plan.pendingGraders.length } },
-      now,
-    );
-    return { plan, applied };
-  });
+      for (const a of plan.allocationChanges) {
+        const holds = holdsCell(a, opts);
+        // the workbook now names a real user for this cell, and they hold it: the old pending row is not history any more
+        if (holds && a.retiresPendingRow !== null) {
+          tx.delete(pendingAllocations).where(eq(pendingAllocations.id, a.retiresPendingRow.id)).run();
+          applied.retired += 1;
+        }
+        if (a.action === "unchanged" || !holds) continue;
+        tx.insert(allocations)
+          .values({ taskId: a.taskId, studentId: a.student.studentId, graderId: a.graderId, assignedBy: actor.id, assignedAt: now })
+          .onConflictDoUpdate({
+            target: [allocations.taskId, allocations.studentId],
+            set: { graderId: a.graderId, assignedBy: actor.id, assignedAt: now, overrideConfirmed: false },
+          })
+          .run();
+        applied.allocations += 1;
+      }
+
+      for (const m of plan.markChanges) {
+        if (m.action === "unchanged" || m.action === "kept_manual") continue;
+        const explicit = {
+          ...(m.comments === null ? {} : { comments: m.comments }),
+          ...(m.hwSubmitted === null ? {} : { hwSubmitted: m.hwSubmitted }),
+          ...(m.overviewDone === null ? {} : { overviewDone: m.overviewDone }),
+        };
+        tx.insert(gradingMarks)
+          .values({ taskId: m.taskId, studentId: m.student.studentId, done: m.done, ...explicit, source: "excel", updatedAt: now })
+          .onConflictDoUpdate({ target: [gradingMarks.taskId, gradingMarks.studentId], set: { done: m.done, ...explicit, updatedAt: now } })
+          .run();
+        applied.marks += 1;
+      }
+      applied.pending = applyPendingHistory(tx, courseId, plan.pendingAllocationChanges, now);
+
+      audit(
+        tx,
+        { actorId: actor.id, action: "excel.import", target: `course:${courseId}`, meta: { ...applied, unmatched: plan.unmatchedStudents.length, pendingGraders: plan.pendingGraders.length } },
+        now,
+      );
+      return { plan, applied };
+    },
+    { behavior: "immediate" },
+  );
 }

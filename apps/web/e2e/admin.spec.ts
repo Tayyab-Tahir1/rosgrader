@@ -119,10 +119,25 @@ test("import: dry run lists the changes, apply writes them; exports download", a
   await admin.goto("/admin/import-export");
   await admin.locator('input[type="file"]').setInputFiles({ name: "Grading.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: file });
   await expect(admin.getByRole("button", { name: "Apply" })).toBeDisabled();
+  const dryRun = admin.waitForResponse((r) => r.url().endsWith("/admin/import-export/xlsx") && r.request().method() === "POST");
   await admin.getByRole("button", { name: "Dry run" }).click();
+  const { fingerprint } = (await (await dryRun).json()) as { fingerprint: string };
   const summary = admin.getByTestId("import-summary");
   await expect(summary).toContainText("Dry run — nothing was written.");
   await expect(summary).toContainText("1 unmatched");
+  // the dry run's fingerprint does not vouch for another file: Apply of it is refused, nothing written
+  ws.getRow(2).getCell(7).value = "a different comment";
+  const other = await admin.request.post("/admin/import-export/xlsx", {
+    headers: { origin: new URL(admin.url()).origin },
+    multipart: {
+      file: { name: "Grading.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(await wb.xlsx.writeBuffer()) },
+      mode: "apply",
+      courseId: String(demo.courseId),
+      fingerprint,
+    },
+  });
+  expect(other.status()).toBe(409);
+  expect((await other.json()).error).toMatch(/run the dry run again/);
   await admin.getByRole("button", { name: "Apply" }).click();
   await expect(summary).toContainText("Applied:");
   await expect(summary).toContainText("1 allocations");

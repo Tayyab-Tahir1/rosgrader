@@ -28,7 +28,9 @@ export type FieldRole = (typeof FIELD_ROLES)[number];
 
 const id = z.string().min(1).max(64);
 const title = z.string().max(2000);
-const points = z.number().finite().min(-1000).max(1000);
+/** Points per option are bounded to ±POINTS_LIMIT; the builder's points input clamps to the same constant. */
+export const POINTS_LIMIT = 1000;
+const points = z.number().finite().min(-POINTS_LIMIT).max(POINTS_LIMIT);
 
 export const mediaSchema = z.object({
   id,

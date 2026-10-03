@@ -23,8 +23,10 @@ class BrowserLikeFormData extends FormData {
   }
 }
 
+const FP = "a".repeat(64);
 const summary = (mode: ImportSummary["mode"]): ImportSummary => ({
   mode,
+  ...(mode === "dry-run" ? { fingerprint: FP } : {}),
   matchedStudents: 1,
   unmatched: [],
   unknownTaskSheets: [],
@@ -67,5 +69,21 @@ describe("WorkbookImport", () => {
     expect(sent.get("mode")).toBe("apply");
     expect(sent.get("overwrite")).toBe("on");
     expect(sent.get("dryRunOverwrite")).toBe("on");
+    expect(sent.get("fingerprint")).toBe(FP);
+  });
+
+  it("drops a dry-run response that arrives after the file or Replace changed", async () => {
+    let reply: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => (reply = r))));
+    vi.stubGlobal("FormData", BrowserLikeFormData);
+    const { container } = render(<WorkbookImport disabled={false} courseId={7} />);
+    await userEvent.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File(["synthetic"], "Grading.xlsx"));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Dry run/ })));
+    // Replace toggled while that dry run is still in flight
+    await act(async () => fireEvent.click(screen.getByRole("checkbox", { name: /Replace app allocations/ })));
+    await act(async () => reply(new Response(JSON.stringify(summary("dry-run")), { status: 200 })));
+    expect(screen.queryByTestId("import-summary")).toBeNull();
+    expect(screen.getByRole("button", { name: /Apply/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Dry run/ })).toBeEnabled();
   });
 });
