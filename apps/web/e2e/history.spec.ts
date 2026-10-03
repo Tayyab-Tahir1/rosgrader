@@ -58,8 +58,10 @@ async function workbook(): Promise<Buffer> {
 test("1. upload, dry run shows pending “Dimitris”, apply keeps their rows", async ({ browser }) => {
   const admin = await signIn(browser, "admin.bootstrap@example.test");
   await admin.goto("/admin/import-export");
-  await admin.locator('input[type="file"]').setInputFiles({ name: "Grading.xlsx", mimeType: XLSX, buffer: await workbook() });
-  await admin.getByRole("button", { name: "Dry run" }).click();
+  // the page also has the responses-sheet upload (S26): stay inside the workbook section
+  const workbookImport = admin.getByRole("region", { name: /Import workbook/ });
+  await workbookImport.locator('input[type="file"]').setInputFiles({ name: "Grading.xlsx", mimeType: XLSX, buffer: await workbook() });
+  await workbookImport.getByRole("button", { name: "Dry run" }).click();
   const summary = admin.getByTestId("import-summary");
   await expect(summary).toContainText("Dry run — nothing was written.");
   await expect(summary.getByRole("list", { name: "Graders without an account" })).toContainText("Kept for Dimitris until they join (3 students across 1 task)");
@@ -76,7 +78,7 @@ test("1. upload, dry run shows pending “Dimitris”, apply keeps their rows", 
     },
   });
   expect(mismatch.status()).toBe(409);
-  await admin.getByRole("button", { name: "Apply" }).click();
+  await workbookImport.getByRole("button", { name: "Apply" }).click();
   await expect(summary).toContainText("3 rows kept for graders without an account");
   await admin.goto(`/admin/tasks/${demo.tasks.t31.id}/allocation`);
   await expect(admin.getByTestId("unjoined-history")).toContainText("imported history with Dimitris, not yet joined");
