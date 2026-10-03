@@ -1,6 +1,7 @@
 import { copyFileSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { openDb } from "@/lib/db/db";
+import { immediateTransactions } from "@/lib/db/immediate";
 import { and, eq, inArray } from "drizzle-orm";
 import { dropStudent } from "@/lib/allocation/drops";
 import { type DemoCourse, seedDemoCourse } from "@/lib/allocation/testing/demo-course";
@@ -22,13 +23,14 @@ let shared: ReturnType<typeof openDb> | null = null;
 /**
  * The e2e server's database, for assertions about what a request did (or did not) store. One connection per worker,
  * and a write waits up to 30 s for the server's write lock: on a loaded CI runner the server can hold it past the
- * app's 5 s, and the test's write then failed with "database is locked".
+ * app's 5 s, and the test's write then failed with "database is locked". Its transactions begin IMMEDIATE: a deferred
+ * one (saveGrade, rubric assignment) that read before the server committed failed at once, whatever the timeout.
  */
 export function e2eDb() {
   if (shared) return shared;
   const dir = process.env.E2E_DATA_DIR;
   if (!dir) throw new Error("E2E_DATA_DIR is not set (run through playwright.config.ts)");
-  shared = openDb(path.join(dir, "rosgrader.sqlite"), { busyTimeoutMs: 30_000 });
+  shared = immediateTransactions(openDb(path.join(dir, "rosgrader.sqlite"), { busyTimeoutMs: 30_000 }));
   return shared;
 }
 
