@@ -38,6 +38,10 @@ export async function POST(request: Request): Promise<Response> {
     const db = getDb();
     const actor = actorOf(auth.admin);
     const overwriteAllocations = form.get("overwrite") === "on";
+    const checked = form.get("dryRunOverwrite");
+    if (mode === "apply" && checked !== null && (checked === "on") !== overwriteAllocations) {
+      return Response.json({ error: "“Replace app allocations” changed since the dry run — run the dry run again" }, { status: 409, headers: noStore });
+    }
     if (mode === "apply") {
       const result = applyImport(db, actor, course.id, wb, { overwriteAllocations });
       return Response.json(summarise(result.plan, mode, result.applied), { headers: noStore });

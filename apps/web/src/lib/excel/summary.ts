@@ -38,7 +38,7 @@ export function summarise(plan: ImportPlan, mode: ImportSummary["mode"], applied
       .map((m) => ({ task: m.task, student: m.student.name, action: m.action, done: m.done, comments: m.comments, hwSubmitted: m.hwSubmitted, overviewDone: m.overviewDone })),
     pending: plan.pendingGraders,
     retired: plan.retirements.map((r) => `${rows(r.rows)} kept for ${r.excelName} will be replaced by ${r.userName}`),
-    reclaims: plan.codeReclaims.map((r) => `${r.code}: package holder ${r.holder} loses it to ${r.to}`),
+    reclaims: plan.codeReclaims.map((r) => `${r.code}: package holder ${r.holder}${r.outsideCourse ? " (not in this course)" : ""} loses it to ${r.to}`),
     overviewMismatches: plan.overviewMismatches,
     warnings: plan.warnings,
   };

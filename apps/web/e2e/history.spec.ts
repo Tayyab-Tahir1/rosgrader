@@ -64,6 +64,18 @@ test("1. upload, dry run shows pending “Dimitris”, apply keeps their rows", 
   await expect(summary).toContainText("Dry run — nothing was written.");
   await expect(summary.getByRole("list", { name: "Graders without an account" })).toContainText("Kept for Dimitris until they join (3 students across 1 task)");
   await capture(admin, "import-dry-run");
+  // an Apply whose Replace choice differs from the dry run's is refused (nothing written)
+  const mismatch = await admin.request.post("/admin/import-export/xlsx", {
+    headers: { origin: new URL(admin.url()).origin },
+    multipart: {
+      file: { name: "Grading.xlsx", mimeType: XLSX, buffer: await workbook() },
+      mode: "apply",
+      courseId: String(demo.courseId),
+      overwrite: "on",
+      dryRunOverwrite: "off",
+    },
+  });
+  expect(mismatch.status()).toBe(409);
   await admin.getByRole("button", { name: "Apply" }).click();
   await expect(summary).toContainText("3 rows kept for graders without an account");
   await admin.goto(`/admin/tasks/${demo.tasks.t31.id}/allocation`);

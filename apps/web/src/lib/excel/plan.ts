@@ -99,7 +99,7 @@ export interface ImportPlan {
   /** The same, per workbook name and user, for the dry run ("N rows kept for Dimitris will be replaced by …"). */
   retirements: { excelName: string; userName: string; rows: number }[];
   /** Codes an Excel code takes from a classmate who held them only through a package name. */
-  codeReclaims: { code: string; holder: string; to: string }[];
+  codeReclaims: { code: string; holder: string; to: string; outsideCourse: boolean }[];
   /** Overview cells that contradict the task sheets. */
   overviewMismatches: { student: string; task: string; overview: boolean | null; sheet: boolean | null }[];
   warnings: string[];
@@ -267,7 +267,10 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pi
 
       if (code && !codeSeen.has(student.id)) {
         codeSeen.add(student.id);
-        const cur = db.select().from(students).where(eq(students.id, student.id)).get()!;
+        // the plan may already have taken this student's code away (an earlier row reclaimed it): plan from that state
+        const stored = db.select().from(students).where(eq(students.id, student.id)).get()!;
+        const lost = stored.code !== null && holders.has(stored.code) && holders.get(stored.code)!.id !== student.id;
+        const cur = lost ? { ...stored, code: null, codeSource: null } : stored;
         // same rule as applyStudentCode: an Excel code takes over one another student (any course) holds only through a
         // package name; the holders map follows the plan, so a code planned for one row is blocked for the next
         const other = (c: string) => {
@@ -281,7 +284,10 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pi
         const next = previewStudentCode(cur, { excel: code }, blocked);
         if (next.changed) {
           const squatter = next.code && next.code !== cur.code ? other(next.code) : undefined;
-          if (squatter && next.code) plan.codeReclaims.push({ code: next.code, holder: squatter.fullName, to: student.fullName });
+          if (squatter && next.code) {
+            const outside = !ctx.roster.some((s) => s.id === squatter.id);
+            plan.codeReclaims.push({ code: next.code, holder: squatter.fullName, to: student.fullName, outsideCourse: outside });
+          }
           plan.codeChanges.push({ student: ref, from: cur.code, to: next.code, source: next.source, conflict: next.conflict, incoming: code });
           if (cur.code && holders.get(cur.code)?.id === student.id) holders.delete(cur.code);
           if (next.code) holders.set(next.code, { id: student.id, fullName: student.fullName, codeSource: next.source });

@@ -55,6 +55,12 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [checkedName, setCheckedName] = useState<string | null>(null);
+  /** The Replace choice the last dry run was made with; Apply sends it so the server can refuse a different one. */
+  const [checkedOverwrite, setCheckedOverwrite] = useState(false);
+  const invalidate = () => {
+    setSummary(null);
+    setCheckedName(null);
+  };
 
   async function send(mode: "dry-run" | "apply") {
     if (!form.current) return;
@@ -65,6 +71,8 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
       return;
     }
     data.set("mode", mode);
+    const overwrite = data.get("overwrite") === "on";
+    if (mode === "apply") data.set("dryRunOverwrite", checkedOverwrite ? "on" : "off");
     // the server refuses when the current course changed since this page was opened (another tab)
     data.set("courseId", String(courseId));
     setBusy(mode);
@@ -75,6 +83,7 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
       if (!res.ok) throw new Error(body.error ?? "Import failed");
       setSummary(body as ImportSummary);
       setCheckedName(mode === "dry-run" ? file.name : null);
+      if (mode === "dry-run") setCheckedOverwrite(overwrite);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Import failed");
     } finally {
@@ -93,15 +102,13 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
             name="file"
             accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             disabled={disabled}
-            onChange={() => {
-              setSummary(null);
-              setCheckedName(null);
-            }}
+            onChange={invalidate}
             className="text-[0.8125rem] file:mr-2 file:rounded-[var(--control-radius)] file:border file:border-rule-strong file:bg-surface file:px-2.5 file:py-1 file:text-[0.8125rem]"
           />
         </label>
         <label className="flex items-center gap-1.5 text-[0.8125rem] text-ink-2">
-          <input type="checkbox" name="overwrite" className="accent-[var(--accent)]" /> Replace app allocations that differ
+          {/* a different choice changes what Apply does: it needs a new dry run */}
+          <input type="checkbox" name="overwrite" onChange={invalidate} className="accent-[var(--accent)]" /> Replace app allocations that differ
         </label>
         <Button type="button" variant="outline" size="sm" disabled={disabled || busy !== null} onClick={() => send("dry-run")}>
           <ShieldCheck aria-hidden /> {busy === "dry-run" ? "Checking…" : "Dry run"}

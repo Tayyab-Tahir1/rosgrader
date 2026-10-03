@@ -212,12 +212,47 @@ describe("workbook history: graders without an account, HW submitted, Overview",
     const t2 = wb.tasks.find((t) => t.slug === "task-2")!;
     t2.rows = t2.rows.map((r) => (r.firstName === "Zeta" ? { ...r, packageNumber: "900005" } : r));
     const plan = planImport(db, admin, courseId, wb);
-    expect(summarise(plan, "dry-run").reclaims).toEqual(["900005: package holder Out Sider loses it to Epsilon Student"]);
+    expect(summarise(plan, "dry-run").reclaims).toEqual(["900005: package holder Out Sider (not in this course) loses it to Epsilon Student"]);
     expect(plan.codeChanges.find((c) => c.student.studentId === sid(1006))?.conflict).toMatch(/already assigned/);
     applyImport(db, admin, courseId, wb);
     expect(db.select().from(students).where(eq(students.id, outsider)).get()).toMatchObject({ code: null });
     expect(db.select().from(students).where(eq(students.moodleUserId, 1005)).get()).toMatchObject({ code: "900005", codeSource: "excel" });
     expect(db.select().from(students).where(eq(students.moodleUserId, 1006)).get()?.code).toBeNull();
+  });
+
+  it("a holder who lost their code earlier in the plan is planned like apply does it (blocked, not kept)", async () => {
+    db.update(students).set({ code: "900005", codeSource: "package" }).where(eq(students.moodleUserId, 1006)).run(); // Zeta squats
+    const wb = await workbook();
+    const t2 = wb.tasks.find((t) => t.slug === "task-2")!;
+    t2.rows = t2.rows.map((r) => (r.firstName === "Zeta" ? { ...r, packageNumber: "900005" } : r)); // after Epsilon's row
+    const plan = planImport(db, admin, courseId, wb);
+    expect(plan.codeReclaims.map((r) => r.code)).toEqual(["900005"]);
+    const zeta = plan.codeChanges.find((c) => c.student.studentId === sid(1006))!;
+    expect(zeta).toMatchObject({ from: null, to: null });
+    expect(zeta.conflict).toMatch(/already assigned/);
+    applyImport(db, admin, courseId, wb);
+    expect(db.select().from(students).where(eq(students.moodleUserId, 1006)).get()).toMatchObject({ code: null });
+    expect(db.select().from(students).where(eq(students.moodleUserId, 1006)).get()?.codeConflict).toMatch(/already assigned/);
+    expect(db.select().from(students).where(eq(students.moodleUserId, 1005)).get()).toMatchObject({ code: "900005" });
+  });
+
+  it("a package holder who moves to another code first frees it: a later row takes it without a reclaim", async () => {
+    db.update(students).set({ code: "900005", codeSource: "package" }).where(eq(students.moodleUserId, 1006)).run();
+    const wb = await workbook();
+    wb.tasks[0].rows.push({ firstName: "Zeta", lastName: "Student", packageNumber: "900066", submitted: null, grader: "", done: null, comments: "" }); // Task1, before Epsilon's Task2 row
+    const plan = planImport(db, admin, courseId, wb);
+    expect(plan.codeReclaims).toEqual([]);
+    applyImport(db, admin, courseId, wb);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "student.code_reclaimed")).all()).toHaveLength(0);
+    expect(db.select().from(students).where(eq(students.moodleUserId, 1005)).get()?.code).toBe("900005");
+  });
+
+  it.each([499, 500])("finds a holder whose code is at position %i of the workbook's codes (lookups are chunked)", async (at) => {
+    db.insert(students).values({ fullName: "Out Sider", code: "900005", codeSource: "package", createdAt: new Date() }).run();
+    const ghost = (i: number) => ({ firstName: "Ghost", lastName: String(i), packageNumber: String(800000 + i), submitted: null, grader: "", done: null, comments: "" });
+    const epsilon = { firstName: "Epsilon", lastName: "Student", packageNumber: "900005", submitted: null, grader: "", done: null, comments: "" };
+    const wb = { tasks: [{ slug: "task-1", sheetName: "Task1", rows: [...Array.from({ length: at }, (_, i) => ghost(i)), epsilon] }], overview: [], warnings: [] };
+    expect(planImport(db, admin, courseId, wb).codeReclaims.map((r) => r.code)).toEqual(["900005"]);
   });
 });
 
