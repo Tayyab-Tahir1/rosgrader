@@ -139,3 +139,23 @@ describe("RubricBuilder points entry", () => {
     expect(screen.getByRole("spinbutton", { name: "Row 1 points for No" })).toHaveFocus();
   });
 });
+
+describe("RubricBuilder reordering", () => {
+  const titles = () => screen.getAllByTestId("item-editor").map((i) => i.getAttribute("aria-label"));
+
+  it("Move item up / down and Alt+↑ / Alt+↓ inside an item reorder it the same way", () => {
+    render(<RubricBuilder initial={draft()} editable onSave={ok} autosaveMs={60_000} />);
+    const [a, b] = titles();
+    expect(a).not.toBe(b);
+    const second = () => screen.getAllByTestId("item-editor")[1];
+    fireEvent.click(within(second()).getByRole("button", { name: "Move item up" }));
+    expect(titles()).toEqual([b, a]);
+    fireEvent.keyDown(labelled(screen.getAllByTestId("item-editor")[0], "Question"), { key: "ArrowDown", altKey: true });
+    expect(titles()).toEqual([a, b]);
+    fireEvent.keyDown(labelled(second(), "Question"), { key: "ArrowUp", altKey: true });
+    expect(titles()).toEqual([b, a]);
+    // without Alt the arrows stay with the text field
+    fireEvent.keyDown(labelled(second(), "Question"), { key: "ArrowUp" });
+    expect(titles()).toEqual([b, a]);
+  });
+});
