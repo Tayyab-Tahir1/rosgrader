@@ -96,6 +96,36 @@ export function modelSupportsVision(provider: string, model: string | null | und
   return presetOf(provider)?.vision === true && m === "";
 }
 
+/** Providers a pasted key can be recognised for (and picked from when it can't). */
+export const QUICK_PROVIDERS = ["gemini", "groq", "openrouter", "openai"] as const;
+export type QuickProvider = (typeof QUICK_PROVIDERS)[number];
+
+/** Which provider issued a key, from its prefix; null when it can't be told (the grader picks). */
+export function detectProvider(key: string): QuickProvider | null {
+  const k = key.trim();
+  if (k.startsWith("AIza")) return "gemini";
+  if (k.startsWith("gsk_")) return "groq";
+  // before "sk-": an OpenRouter key must never be sent to OpenAI
+  if (k.startsWith("sk-or-")) return "openrouter";
+  if (k.startsWith("sk-")) return "openai";
+  return null;
+}
+
+export type AiFailureKind = "wrong_key" | "quota" | "network" | "rate_limited" | "other";
+
+/** A failed key test, in words a grader can act on. Unknown errors never show their own text. */
+export function classifyAiFailure(error: unknown): { kind: AiFailureKind; message: string } {
+  if (error instanceof DomainError && error.code === "ai_rate_limited") return { kind: "rate_limited", message: error.message };
+  if (error instanceof AiProviderError) {
+    if (error.status === 401 || error.status === 403 || (error.status === 400 && /api key/i.test(error.message)))
+      return { kind: "wrong_key", message: "That key was not accepted. Copy it again from the key page — the whole key, nothing else — and paste it here." };
+    if (error.status === 429) return { kind: "quota", message: "The key works, but its free quota is used up right now. Wait a minute and paste it again." };
+    if (error.status === null) return { kind: "network", message: "Couldn't reach the AI provider. Check your connection and try again." };
+    return { kind: "other", message: error.message };
+  }
+  return { kind: "other", message: "The key could not be checked right now. Try again in a moment." };
+}
+
 export class AiProviderError extends DomainError {
   constructor(
     readonly status: number | null,
@@ -175,12 +205,34 @@ export function checkCustomBaseUrl(raw: string, env: Record<string, string | und
   return url.toString().replace(/\/+$/, "") + "/";
 }
 
+/**
+ * Test-only: the e2e run points the built-in presets at its loopback fake (`ROSGRADER_AI_PRESET_BASE_URL_OVERRIDE`).
+ * Honoured only in development/test (never production, nor with NODE_ENV unset), only with `ROSGRADER_E2E=1`, and only for a plain-http loopback URL — any other
+ * value is ignored, so the presets can never be redirected in a real deployment.
+ */
+export function presetBaseUrlOverride(env: Record<string, string | undefined> = process.env): string | null {
+  // an allowlist, not "not production": an unset NODE_ENV must not enable it either
+  if ((env.NODE_ENV !== "development" && env.NODE_ENV !== "test") || env.ROSGRADER_E2E !== "1") return null;
+  const raw = env.ROSGRADER_AI_PRESET_BASE_URL_OVERRIDE;
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" || url.username || url.password || !["127.0.0.1", "localhost"].includes(url.hostname)) return null;
+  url.hash = "";
+  url.search = "";
+  return url.toString().replace(/\/+$/, "") + "/";
+}
+
 /** The base URL of a provider choice: the preset's, or the validated custom one. */
 export function resolveBaseUrl(provider: string, customBaseUrl: string | null, env: Record<string, string | undefined> = process.env): string {
   if (provider === CHATGPT_PLAN_ID) throw new DomainError("provider_unavailable", "The ChatGPT plan isn't available yet.");
   const preset = presetOf(provider);
   if (!preset) throw new DomainError("unknown_provider", "Unknown AI provider.");
-  if (preset.baseUrl) return preset.baseUrl.replace(/\/+$/, "") + "/";
+  if (preset.baseUrl) return presetBaseUrlOverride(env) ?? preset.baseUrl.replace(/\/+$/, "") + "/";
   if (!customBaseUrl) throw new DomainError("invalid_base_url", "Enter the server's base URL.");
   return checkCustomBaseUrl(customBaseUrl, env);
 }

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
+import { QuickKeySetup } from "@/components/ai/QuickKeySetup";
 import { type AiKeyTestState, type AiSaveState, deleteAiKeyAction, saveAiKeyAction, setAiModelAction, testAiKeyAction } from "./actions";
 
 export interface PresetView {
@@ -34,7 +35,8 @@ export interface UsageView {
 }
 
 /**
- * Profile → AI assistant: guided "get a free key → paste → test → pick a model → save". The key is sent to the server
+ * Profile → AI assistant: the one-step Gemini setup first; "More options" keeps the guided "pick a provider → paste →
+ * test → pick a model → save" for other providers and custom servers. The key is sent to the server
  * once and never comes back: saved keys are listed by provider and model only.
  */
 export function AiAssistant({ presets, saved, usage, courseDefault }: { presets: PresetView[]; saved: SavedKeyView[]; usage: UsageView; courseDefault: { provider: string | null; model: string | null } }) {
@@ -78,87 +80,92 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
         </ul>
       )}
 
-      <form action={runSave} className="grid gap-3" data-testid="ai-add-key">
-        <fieldset className="grid gap-1.5">
-          <Label htmlFor="ai-provider">1. Provider</Label>
-          <NativeSelect id="ai-provider" name="provider" value={provider} onChange={(e) => setProvider(e.target.value)} className="w-64">
-            {presets.map((p) => (
-              <option key={p.id} value={p.id} disabled={p.disabled}>
-                {p.label}
-                {p.disabled ? " — coming later" : ""}
-              </option>
-            ))}
-          </NativeSelect>
-          {presets.filter((p) => p.disabled).map((p) => (
-            <p key={p.id} className="text-xs text-ink-3" data-testid="ai-chatgpt-plan-note">
-              {p.label}: {p.note}
-            </p>
-          ))}
-        </fieldset>
-        <div className="grid gap-1 text-xs text-ink-2" data-testid="ai-key-help">
-          <span className="font-medium">2. Get a key</span>
-          <span>{preset.keyHint}</span>
-          {preset.keyUrl && (
-            <a href={preset.keyUrl} target="_blank" rel="noopener noreferrer" className="inline-flex w-fit items-center gap-1 font-medium text-accent hover:underline">
-              Open the key page <ExternalLink className="size-3" aria-hidden />
-              <span className="sr-only">(opens in a new tab)</span>
-            </a>
-          )}
-        </div>
-        {preset.needsBaseUrl && (
-          <div className="grid gap-1.5">
-            <Label htmlFor="ai-base-url">Base URL</Label>
-            <Input id="ai-base-url" name="baseUrl" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://llm.example.org/v1" autoComplete="off" />
-          </div>
-        )}
-        <div className="grid gap-1.5">
-          <Label htmlFor="ai-key">3. Paste the key</Label>
-          <Input id="ai-key" name="apiKey" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} autoComplete="off" spellCheck={false} placeholder="Paste here — it is not shown again" className="font-mono" />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="ai-model">4. Model</Label>
-          {models.length > 0 ? (
-            <NativeSelect id="ai-model" name="model" value={model || (models.includes(preset.defaultModel ?? "") ? (preset.defaultModel ?? "") : models[0])} onChange={(e) => setModel(e.target.value)} data-testid="ai-model-select">
-              {models.map((m) => (
-                <option key={m} value={m}>
-                  {m}
+      <QuickKeySetup />
+
+      <details className="group rounded-[var(--p-radius-1)] border border-rule" data-testid="ai-more-options">
+        <summary className="cursor-pointer px-3 py-2 text-[0.8125rem] font-medium text-ink-2 select-none hover:text-ink">More options — another provider, a custom server or a specific model</summary>
+        <form action={runSave} className="grid gap-3 border-t border-rule p-3" data-testid="ai-add-key">
+          <fieldset className="grid gap-1.5">
+            <Label htmlFor="ai-provider">1. Provider</Label>
+            <NativeSelect id="ai-provider" name="provider" value={provider} onChange={(e) => setProvider(e.target.value)} className="w-64">
+              {presets.map((p) => (
+                <option key={p.id} value={p.id} disabled={p.disabled}>
+                  {p.label}
+                  {p.disabled ? " — coming later" : ""}
                 </option>
               ))}
             </NativeSelect>
-          ) : (
-            <Input id="ai-model" name="model" value={model} onChange={(e) => setModel(e.target.value)} placeholder={preset.defaultModel ?? "model name"} autoComplete="off" />
+            {presets.filter((p) => p.disabled).map((p) => (
+              <p key={p.id} className="text-xs text-ink-3" data-testid="ai-chatgpt-plan-note">
+                {p.label}: {p.note}
+              </p>
+            ))}
+          </fieldset>
+          <div className="grid gap-1 text-xs text-ink-2" data-testid="ai-key-help">
+            <span className="font-medium">2. Get a key</span>
+            <span>{preset.keyHint}</span>
+            {preset.keyUrl && (
+              <a href={preset.keyUrl} target="_blank" rel="noopener noreferrer" className="inline-flex w-fit items-center gap-1 font-medium text-accent hover:underline">
+                Open the key page <ExternalLink className="size-3" aria-hidden />
+                <span className="sr-only">(opens in a new tab)</span>
+              </a>
+            )}
+          </div>
+          {preset.needsBaseUrl && (
+            <div className="grid gap-1.5">
+              <Label htmlFor="ai-base-url">Base URL</Label>
+              <Input id="ai-base-url" name="baseUrl" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://llm.example.org/v1" autoComplete="off" />
+            </div>
           )}
-          <p className="text-xs text-ink-3">Test the key to load the provider&apos;s model list; leave the model empty to use the default.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" formAction={runTest} variant="outline" disabled={testing || apiKey.length === 0} data-testid="ai-test-key">
-            {testing ? "Testing…" : "Test key"}
-          </Button>
-          <Button type="submit" disabled={saving || apiKey.length === 0} data-testid="ai-save-key">
-            Save key
-          </Button>
-        </div>
-        {test.ok && (
-          <p role="status" className="flex items-center gap-1 text-[0.8125rem] text-pass" data-testid="ai-test-ok">
-            <Check className="size-4" aria-hidden /> The key works ({test.model}){models.length ? ` — ${models.length} models available` : ""}.
-          </p>
-        )}
-        {test.error && (
-          <p role="alert" className="text-[0.8125rem] text-danger" data-testid="ai-test-error">
-            {test.error}
-          </p>
-        )}
-        {save.error && (
-          <p role="alert" className="text-[0.8125rem] text-danger">
-            {save.error}
-          </p>
-        )}
-        {save.saved && (
-          <p role="status" className="text-[0.8125rem] text-pass" data-testid="ai-saved">
-            Key saved.
-          </p>
-        )}
-      </form>
+          <div className="grid gap-1.5">
+            <Label htmlFor="ai-key">3. Paste the key</Label>
+            <Input id="ai-key" name="apiKey" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} autoComplete="off" spellCheck={false} placeholder="Paste here — it is not shown again" className="font-mono" />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="ai-model">4. Model</Label>
+            {models.length > 0 ? (
+              <NativeSelect id="ai-model" name="model" value={model || (models.includes(preset.defaultModel ?? "") ? (preset.defaultModel ?? "") : models[0])} onChange={(e) => setModel(e.target.value)} data-testid="ai-model-select">
+                {models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </NativeSelect>
+            ) : (
+              <Input id="ai-model" name="model" value={model} onChange={(e) => setModel(e.target.value)} placeholder={preset.defaultModel ?? "model name"} autoComplete="off" />
+            )}
+            <p className="text-xs text-ink-3">Test the key to load the provider&apos;s model list; leave the model empty to use the default.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" formAction={runTest} variant="outline" disabled={testing || apiKey.length === 0} data-testid="ai-test-key">
+              {testing ? "Testing…" : "Test key"}
+            </Button>
+            <Button type="submit" disabled={saving || apiKey.length === 0} data-testid="ai-save-key">
+              Save key
+            </Button>
+          </div>
+          {test.ok && (
+            <p role="status" className="flex items-center gap-1 text-[0.8125rem] text-pass" data-testid="ai-test-ok">
+              <Check className="size-4" aria-hidden /> The key works ({test.model}){models.length ? ` — ${models.length} models available` : ""}.
+            </p>
+          )}
+          {test.error && (
+            <p role="alert" className="text-[0.8125rem] text-danger" data-testid="ai-test-error">
+              {test.error}
+            </p>
+          )}
+          {save.error && (
+            <p role="alert" className="text-[0.8125rem] text-danger">
+              {save.error}
+            </p>
+          )}
+          {save.saved && (
+            <p role="status" className="text-[0.8125rem] text-pass" data-testid="ai-saved">
+              Key saved.
+            </p>
+          )}
+        </form>
+      </details>
 
       <p className="text-xs text-ink-3" data-testid="ai-usage">
         Your usage here: {usage.requests} suggestion request{usage.requests === 1 ? "" : "s"} ({usage.last24h} in the last 24 h) · {usage.promptTokens.toLocaleString("en")} tokens in,{" "}
