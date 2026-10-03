@@ -2,10 +2,11 @@
 
 import { Copy } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LINE_HEIGHT, TOKEN_CLASS, useHighlightedLines } from "@/components/similarity/code-lines";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { codeMetrics, currentLinePx, lineAt, scrollTopForLine, TOKEN_CLASS, useCodeZoom, useHighlightedLines } from "@/components/similarity/code-lines";
 import { percent } from "@/components/similarity/peer-colors";
 import { type CopyPeer, strongestPeers } from "@/components/similarity/types";
+import { CodeZoomControl, onCodeZoomKey } from "@/components/theme/CodeZoomControl";
 import { Button } from "@/components/ui/button";
 import { adjacentSection, type CopySection } from "@/lib/checker-client/regions";
 import { cn } from "@/lib/utils";
@@ -74,15 +75,27 @@ export function CopyCodeViewer({
     [],
   );
 
+  const zoom = useCodeZoom();
   const scrollToLine = useCallback((line: number) => {
     const box = scroller.current;
-    if (box) box.scrollTop = Math.max(0, PAD_TOP + (line - 1) * LINE_HEIGHT - box.clientHeight / 2);
+    if (box) box.scrollTop = scrollTopForLine(line, currentLinePx(), PAD_TOP, box.clientHeight);
   }, []);
   useEffect(() => {
     if (highlightLine) scrollToLine(highlightLine);
     else if (scroller.current && !scrollTo) scroller.current.scrollTop = 0;
     // a requested jump is applied by the next effect
   }, [highlightLine, path, scrollToLine, scrollTo]);
+  // a zoom change keeps the line being read in place: the last jump target, else the evidence line, else the top line
+  const lastZoom = useRef(zoom);
+  useLayoutEffect(() => {
+    const before = lastZoom.current;
+    lastZoom.current = zoom;
+    const box = scroller.current;
+    if (before === zoom || !box) return;
+    const line = cursor.current ?? highlightLine;
+    if (line) scrollToLine(line);
+    else box.scrollTop = scrollTopForLine(lineAt(box.scrollTop, codeMetrics(before).linePx, PAD_TOP), codeMetrics(zoom).linePx, PAD_TOP);
+  }, [zoom, highlightLine, scrollToLine]);
   useEffect(() => {
     if (scrollTo) {
       cursor.current = scrollTo.line;
@@ -94,10 +107,11 @@ export function CopyCodeViewer({
     (dir: 1 | -1) => {
       const box = scroller.current;
       if (!box || sections.length === 0) return;
-      const top = Math.floor((box.scrollTop - PAD_TOP) / LINE_HEIGHT) + 1;
-      const centre = Math.round((box.scrollTop + box.clientHeight / 2 - PAD_TOP) / LINE_HEIGHT) + 1;
+      const linePx = currentLinePx();
+      const top = lineAt(box.scrollTop, linePx, PAD_TOP);
+      const centre = Math.round((box.scrollTop + box.clientHeight / 2 - PAD_TOP) / linePx) + 1;
       // after a jump the section sits mid-pane: keep stepping from it; once the reader has scrolled away, step from the top of the view
-      const from = cursor.current !== null && Math.abs(cursor.current - centre) <= Math.ceil(box.clientHeight / LINE_HEIGHT / 2) + 1 ? cursor.current : top;
+      const from = cursor.current !== null && Math.abs(cursor.current - centre) <= Math.ceil(box.clientHeight / linePx / 2) + 1 ? cursor.current : top;
       const next = adjacentSection(sections, from, dir);
       if (!next) return;
       cursor.current = next.start;
@@ -137,67 +151,70 @@ export function CopyCodeViewer({
         }
       }}
     >
-      <div ref={scroller} className="relative h-full overflow-auto bg-surface font-mono text-[0.78rem] leading-5" aria-label={`Source of ${path}`}>
-        <div className="relative min-w-max py-2">
-          {active && (
-            <PopoverPrimitive.Anchor asChild>
-              <div aria-hidden className="pointer-events-none absolute left-0 w-6" style={{ top: PAD_TOP + (active.line - 1) * LINE_HEIGHT, height: LINE_HEIGHT }} />
-            </PopoverPrimitive.Anchor>
-          )}
-          {lines.map((tokens, i) => {
-            const n = i + 1;
-            const index = owner[n];
-            const copied = index >= 0 ? sections[index] : null;
-            const strong = copied ? copied.peers.some((p) => peers.get(p.studentId)?.level === "strong") : false;
-            const evidence = n === highlightLine;
-            return (
-              <div
-                key={n}
-                data-line={n}
-                data-copied={copied ? index : undefined}
-                onPointerEnter={copied ? (e) => e.pointerType === "mouse" && schedule({ section: index, line: n }, HOVER_OPEN_MS) : undefined}
-                onPointerLeave={copied ? (e) => e.pointerType === "mouse" && schedule(null, HOVER_CLOSE_MS) : undefined}
-                className={cn(
-                  "flex",
-                  copied && (strong ? "bg-fail-bg shadow-[inset_3px_0_0_var(--status-fail)]" : "bg-warn-bg shadow-[inset_3px_0_0_var(--status-warn)]"),
-                  evidence && "outline outline-1 -outline-offset-1 outline-fail",
-                )}
-              >
-                <span className="flex w-6 shrink-0 items-center justify-center">
-                  {copied && n === copied.start && (
-                    <button
-                      type="button"
-                      data-marker={index}
-                      data-testid="copy-marker"
-                      aria-label={`Copied lines ${copied.start} to ${copied.end}: matches ${new Set(copied.peers.map((p) => p.studentId)).size} student${new Set(copied.peers.map((p) => p.studentId)).size === 1 ? "" : "s"}`}
-                      onFocus={() => schedule({ section: index, line: n }, 0)}
-                      onBlur={(e) => {
-                        // moving into the popover (or clicking in it) is not leaving
-                        if (content.current?.contains(e.relatedTarget as Node | null)) return;
-                        schedule(null, HOVER_CLOSE_MS);
-                      }}
-                      onClick={() => {
-                        if (timer.current) clearTimeout(timer.current);
-                        setFocusContent(true);
-                        setActive({ section: index, line: n });
-                      }}
-                      className={cn("grid size-4 place-items-center rounded-[var(--p-radius-1)] outline-none focus-visible:outline-2 focus-visible:outline-focus", strong ? "text-fail" : "text-warn")}
-                    >
-                      <Copy className="size-3" aria-hidden strokeWidth={2.5} />
-                    </button>
+      <div className="relative h-full">
+        <CodeZoomControl className="absolute top-1.5 right-4 z-10" />
+        <div ref={scroller} onKeyDown={onCodeZoomKey} tabIndex={0} className="code-text relative h-full overflow-auto bg-surface font-mono" aria-label={`Source of ${path}`}>
+          <div className="relative min-w-max py-2">
+            {active && (
+              <PopoverPrimitive.Anchor asChild>
+                <div aria-hidden className="pointer-events-none absolute left-0 w-6" style={{ top: `calc(${PAD_TOP}px + ${active.line - 1} * var(--code-line))`, height: "var(--code-line)" }} />
+              </PopoverPrimitive.Anchor>
+            )}
+            {lines.map((tokens, i) => {
+              const n = i + 1;
+              const index = owner[n];
+              const copied = index >= 0 ? sections[index] : null;
+              const strong = copied ? copied.peers.some((p) => peers.get(p.studentId)?.level === "strong") : false;
+              const evidence = n === highlightLine;
+              return (
+                <div
+                  key={n}
+                  data-line={n}
+                  data-copied={copied ? index : undefined}
+                  onPointerEnter={copied ? (e) => e.pointerType === "mouse" && schedule({ section: index, line: n }, HOVER_OPEN_MS) : undefined}
+                  onPointerLeave={copied ? (e) => e.pointerType === "mouse" && schedule(null, HOVER_CLOSE_MS) : undefined}
+                  className={cn(
+                    "flex h-[var(--code-line)]",
+                    copied && (strong ? "bg-fail-bg shadow-[inset_3px_0_0_var(--status-fail)]" : "bg-warn-bg shadow-[inset_3px_0_0_var(--status-warn)]"),
+                    evidence && "outline outline-1 -outline-offset-1 outline-fail",
                   )}
-                </span>
-                <span className={cn("w-10 shrink-0 pr-4 text-right text-ink-3 select-none", evidence && "font-medium text-fail")}>{n}</span>
-                <code className="pr-6 whitespace-pre">
-                  {tokens.map((t, j) => (
-                    <span key={j} className={TOKEN_CLASS[t.kind]}>
-                      {t.text}
-                    </span>
-                  ))}
-                </code>
-              </div>
-            );
-          })}
+                >
+                  <span className="flex w-6 shrink-0 items-center justify-center">
+                    {copied && n === copied.start && (
+                      <button
+                        type="button"
+                        data-marker={index}
+                        data-testid="copy-marker"
+                        aria-label={`Copied lines ${copied.start} to ${copied.end}: matches ${new Set(copied.peers.map((p) => p.studentId)).size} student${new Set(copied.peers.map((p) => p.studentId)).size === 1 ? "" : "s"}`}
+                        onFocus={() => schedule({ section: index, line: n }, 0)}
+                        onBlur={(e) => {
+                          // moving into the popover (or clicking in it) is not leaving
+                          if (content.current?.contains(e.relatedTarget as Node | null)) return;
+                          schedule(null, HOVER_CLOSE_MS);
+                        }}
+                        onClick={() => {
+                          if (timer.current) clearTimeout(timer.current);
+                          setFocusContent(true);
+                          setActive({ section: index, line: n });
+                        }}
+                        className={cn("grid size-4 place-items-center rounded-[var(--p-radius-1)] outline-none focus-visible:outline-2 focus-visible:outline-focus", strong ? "text-fail" : "text-warn")}
+                      >
+                        <Copy className="size-3" aria-hidden strokeWidth={2.5} />
+                      </button>
+                    )}
+                  </span>
+                  <span className={cn("w-10 shrink-0 pr-4 text-right text-ink-3 select-none", evidence && "font-medium text-fail")}>{n}</span>
+                  <code className="pr-6 whitespace-pre">
+                    {tokens.map((t, j) => (
+                      <span key={j} className={TOKEN_CLASS[t.kind]}>
+                        {t.text}
+                      </span>
+                    ))}
+                  </code>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
       <PopoverPrimitive.Portal>

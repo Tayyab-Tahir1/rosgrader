@@ -38,6 +38,10 @@ export const users = sqliteTable(
     remindersOptOut: integer("reminders_opt_out", { mode: "boolean" }).notNull().default(false),
     /** Which needed Moodle web-service functions the user's token can call (refreshed at login). */
     moodleCapabilities: text("moodle_capabilities", { mode: "json" }).$type<MoodleCapabilities>(),
+    /** App text size preset (s|m|l), saved per user so it follows the account (lib/db/appearance). */
+    textSize: text("text_size", { enum: ["s", "m", "l"] }).notNull().default("m"),
+    /** Code/file viewer zoom in percent (90–160), separate from the text size. Both columns carry a CHECK (0020). */
+    codeZoom: integer("code_zoom").notNull().default(100),
     createdAt: timestamp("created_at").notNull(),
     lastLoginAt: timestamp("last_login_at"),
   },
