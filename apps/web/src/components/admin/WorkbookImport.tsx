@@ -56,7 +56,7 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   /** What the last dry run vouched for: Apply sends its Replace choice and fingerprint, and the server refuses a mismatch. */
   const [checked, setChecked] = useState<{ fingerprint: string; overwrite: boolean } | null>(null);
-  /** Bumped by every request and every change: a response for an older generation is dropped. */
+  /** Bumped by every request and every change: a dry-run response for an older generation is dropped. */
   const generation = useRef(0);
   const invalidate = () => {
     generation.current += 1;
@@ -86,13 +86,14 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
     try {
       const res = await fetch("/admin/import-export/xlsx", { method: "POST", body: data });
       const body = await res.json();
-      if (gen !== generation.current) return;
+      // a dry run for a file or Replace choice that changed since is dropped; an Apply's outcome always shows (it wrote)
+      if (mode === "dry-run" && gen !== generation.current) return;
       if (!res.ok) throw new Error(body.error ?? "Import failed");
       const result = body as ImportSummary;
       setSummary(result);
       setChecked(mode === "dry-run" && result.fingerprint ? { fingerprint: result.fingerprint, overwrite } : null);
     } catch (e) {
-      if (gen === generation.current) setError(e instanceof Error ? e.message : "Import failed");
+      if (mode === "apply" || gen === generation.current) setError(e instanceof Error ? e.message : "Import failed");
     } finally {
       setBusy(null);
     }
