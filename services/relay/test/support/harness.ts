@@ -71,6 +71,7 @@ export const USERS: Record<string, FakeUser> = {
   "approve.twonumbers@example.test": user("number", 45, { approveUi: "twonumbers" }),
   "approve.outside@example.test": user("number", 46, { approveUi: "outside" }),
   "approve.opacity@example.test": user("number", 47, { approveUi: "opacity" }),
+  "approve.remotengc@example.test": user("number", 48, { approveUi: "remotengc" }),
   // A passkey page whose only way on is Back, then a pick that leads to a passkey page again.
   "pk.relistgap@example.test": user("passkey", 39, { otherWay: "proofs", proofs: ["PhoneAppNotification", "OneWaySMS"], relistAfterMs: 1000 }),
   "pk.backleft@example.test": user("passkey", 38, { otherWay: "back", proofs: ["PhoneAppNotification"], proofTarget: "passkey" }),

@@ -57,7 +57,8 @@ export const MS = {
   totpInput: ["#idTxtBx_SAOTCC_OTC", 'input[name="otc"]'], // ✔
   totpSubmit: ["#idSubmit_SAOTCC_Continue"], // ✔
   totpError: ["#idSpan_SAOTCC_Error_OTC"], // ?
-  numberDisplay: ["#idRichContext_DisplaySign", ".displaySign"], // ✔
+  /** The number to type in Authenticator: the classic id, the new UI's id, the shared class. */
+  numberDisplay: ["#idRichContext_DisplaySign", "#idRemoteNGC_DisplaySign", ".displaySign"], // ✔ (#idRemoteNGC_DisplaySign: live 2026-10-03)
   /**
    * New-UI "Approve sign in" page (live 2026-10-02: seen, without a known id for the number). Only when no
    * `numberDisplay` element is shown, the number is looked for by its shape (detect.ts, FIND_NUMBER_SOURCE):

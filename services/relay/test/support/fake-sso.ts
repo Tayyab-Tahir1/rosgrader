@@ -89,7 +89,9 @@ export type ApproveVariant =
   // With the words asking for a number: two numbers (→ push), a digit outside <main> or under an opacity:0 parent (→ 47).
   | "twonumbers"
   | "outside"
-  | "opacity";
+  | "opacity"
+  // The new UI's own number id (live 2026-10-03), with nothing else that could find it: no cue, no class, aria-live.
+  | "remotengc";
 
 export type LaunchMode = "redirect" | "html" | "bad_siteid" | "no_token";
 
@@ -234,6 +236,8 @@ function approveBlock(variant: ApproveVariant, n: string): string {
       return `${push}<div id="c">59</div><script>let c=59;setInterval(()=>{c-=1;document.getElementById("c").textContent=String(c);},200)</script>`;
     case "formfooter":
       return `${push}<div class="card-footer"><div>12</div></div>`;
+    case "remotengc":
+      return `<div id="idRemoteNGC_DisplaySign" aria-live="polite">${n}</div><div>12</div>${push}`;
     case "twonumbers":
       return `${number}<div>12</div>`;
     case "outside":
