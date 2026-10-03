@@ -1,7 +1,7 @@
 // rosgrader export / import (deploy/bin/rosgrader-move): one encrypted archive moves the deployment to a new machine.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { envPath, exe, openRgx, PASS, runTty, writeEnv } from "./move-sandbox.mjs";
@@ -139,6 +139,36 @@ describe("export", () => {
     const ok = await runTty(a, ["export", "--out", path.join(a.base, "y.rgx")], { tty: twice });
     assert.equal(ok.code, 0, ok.out);
     assert.ok(existsSync(cl), "a stale cleanup lock is not deleted by the CLI");
+  });
+
+  test("sweeps stale staging dirs left by a crashed export or import", async () => {
+    populate(a);
+    const old = new Date(Date.now() - 2 * 3600_000);
+    for (const d of [".export.crashed", ".import.crashed"]) {
+      mkdirSync(path.join(a.root, "shared", d, "p"), { recursive: true });
+      writeFileSync(path.join(a.root, "shared", d, "p/env"), "SECRET=plaintext");
+      utimesSync(path.join(a.root, "shared", d), old, old);
+    }
+    const res = await runTty(a, ["export", "--out", path.join(a.base, "x.rgx")], { tty: twice });
+    assert.equal(res.code, 0, res.out);
+    assert.deepEqual(readdirSync(path.join(a.root, "shared")).filter((f) => f.startsWith(".")), []);
+  });
+
+  test("a cleanup lock whose pid was reused by another process (start time differs) does not block", async () => {
+    populate(a);
+    const cl = path.join(a.root, "shared/cleanup.lock");
+    mkdirSync(cl);
+    writeFileSync(path.join(cl, "state"), `pid=${process.pid}\nstart=4242\n`);
+    const proc = path.join(a.base, "proc");
+    mkdirSync(path.join(proc, String(process.pid)), { recursive: true });
+    const stat = (start) => `${process.pid} (node) x) S ${Array.from({ length: 18 }, (_, i) => i + 4).join(" ")} ${start} 99 100\n`;
+    writeFileSync(path.join(proc, String(process.pid), "stat"), stat(4242));
+    const live = await runTty(a, ["export", "--out", path.join(a.base, "x.rgx")], { tty: twice, env: { RG_PROC_ROOT: proc } });
+    assert.notEqual(live.code, 0);
+    assert.match(live.out, /daily cleanup is running/);
+    writeFileSync(path.join(proc, String(process.pid), "stat"), stat(777));
+    const reused = await runTty(a, ["export", "--out", path.join(a.base, "y.rgx")], { tty: twice, env: { RG_PROC_ROOT: proc } });
+    assert.equal(reused.code, 0, reused.out);
   });
 
   test("refuses an --out that exists or is a symlink", async () => {

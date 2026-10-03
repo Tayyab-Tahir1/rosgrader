@@ -21,14 +21,16 @@ locks), [`link-page/README.md`](../../link-page/README.md) (short link).
 | `VERSION`: release tag + git sha; `MANIFEST`: sha256 of every file | |
 
 On import, the env's **instance keys** (`DATA_DIR`, `CHECKER_DATA_ROOT`, `CHECKER_PORT`, `CHECKER_URL`,
-`ROSGRADER_RELAY_URL`) come from the new machine's env, the one `install.sh` created. Everything else (secrets, mail,
+`ROSGRADER_RELAY_URL`, `CHECKER_WORK_ROOT`, `CHECKER_TASKS_DIR`, `CHECKER_FORMS_DIR`) come from the new machine's env,
+the one `install.sh` created; one the new env does not set is dropped, not copied from the archive. Everything else (secrets, mail,
 Moodle, `ROSGRADER_BASE_URL`, safe-mode settings) comes from the archive.
 
 ## Stable address: the `rosgrader` Tailscale node
 
 `rosgrader-tailscaled.service` runs a second `tailscaled` in userspace mode (no TUN device, no root), with its
 state and socket in `~/Projects/rosgrader/shared/tailscale/`. It is installed with the units of the release that
-ships it, but nothing enables it. Funnel then serves `:443` of that node → `127.0.0.1:7810`. The machine's own
+ships it, but nothing enables it. The node serves `:443` → `127.0.0.1:7810` inside the tailnet; Funnel (public
+internet) is a separate, explicit step. The machine's own
 node and its Funnel mappings (`/` → 7788 for the other project, `:8443` → 7810) are not touched.
 
 ### 1. Admin console (you, at https://login.tailscale.com/admin)
@@ -65,25 +67,33 @@ The release with this unit must be deployed first (`rosgrader --update`). Its un
 ```bash
 tailscale version                                        # 1.60 or newer (for --auth-key=file:)
 systemctl --user enable --now rosgrader-tailscaled       # starts the second tailscaled; not part of rosgrader.target
-rosgrader tailscale up                                   # paste the auth key at the prompt (not echoed)
+rosgrader tailscale up                                   # paste the auth key at the prompt (not echoed); tailnet only
 ```
 
 `up` writes the key to a 0600 file in a private temp dir, runs
 `tailscale --socket=… up --hostname=rosgrader --auth-key=file:<that file>` and deletes the file. The key never
-appears in argv, the environment or a log. Then it runs `serve --bg --https=443 http://127.0.0.1:7810` and
-`funnel --bg 443` on that node. Before the funnel step it prints a notice: **Funnel makes ROSGrader reachable from
-the public internet** at `https://rosgrader.<tailnet>.ts.net`, not only from devices in the tailnet. That is the
-point (students and staff sign in from anywhere), but to test the node privately first use
-`rosgrader tailscale up --no-funnel`: it serves `:443` inside the tailnet only. `rosgrader tailscale serve
-[--no-funnel]` re-applies just the serve (and funnel) step; `status` and `down` do what they say.
+appears in argv, the environment or a log. Then it runs `serve --bg --https=443 http://127.0.0.1:7810` on that
+node. **Funnel is opt-in**: by default the app is reachable only from devices in the tailnet. Check it from a tailnet
+device first (`curl -sI https://rosgrader.tail7ead09.ts.net/login`), then **go public** (needs the supervisor's
+approval):
+
+```bash
+rosgrader tailscale serve --funnel      # prints a notice, then: tailscale --socket=… funnel --bg 443
+```
+
+Before the funnel step it prints: **Funnel makes ROSGrader reachable from the public internet** at
+`https://rosgrader.<tailnet>.ts.net`. `rosgrader tailscale up --funnel` does both in one go. `rosgrader tailscale
+serve` without `--funnel` re-applies only the tailnet serve (`--no-funnel` is accepted and does the same); `status`
+and `down` do what they say. To take the app off the internet again:
+`tailscale --socket=~/Projects/rosgrader/shared/tailscale/tailscaled.sock funnel --https=443 off`.
 
 **Verify:**
 
 ```bash
 S=~/Projects/rosgrader/shared/tailscale/tailscaled.sock
 tailscale --socket="$S" status                           # shows rosgrader (tagged) online
-tailscale --socket="$S" funnel status                    # https://rosgrader.tail7ead09.ts.net (Funnel on) → 127.0.0.1:7810
-curl -sI https://rosgrader.tail7ead09.ts.net/login       # HTTP/2 200 (or 307 to /login)
+tailscale --socket="$S" funnel status                    # after serve --funnel: https://rosgrader.tail7ead09.ts.net (Funnel on) → 127.0.0.1:7810
+curl -sI https://rosgrader.tail7ead09.ts.net/login       # HTTP/2 200 (or 307 to /login); from outside the tailnet only after --funnel
 tailscale funnel status                                  # the machine's own node: / -> 7788 and :8443 -> 7810, unchanged
 ```
 
@@ -116,7 +126,7 @@ Symptoms: `funnel --bg 443` fails, `funnel status` shows no Funnel, or `curl` fr
 tag, or the Tailscale version is too old. Fix those first. If Funnel still fails on the userspace node:
 
 - keep `ROSGRADER_BASE_URL=https://newpc.tail7ead09.ts.net:8443` and the `:8443` mapping;
-- optionally keep the node for tailnet-only access: `rosgrader tailscale serve --no-funnel`;
+- optionally keep the node for tailnet-only access (`rosgrader tailscale serve`, the default);
 - `rosgrader tailscale down` and `systemctl --user disable --now rosgrader-tailscaled`;
 - use the short link ([`link-page/README.md`](../../link-page/README.md)) as the address people remember. Point
   it at the `:8443` URL.
@@ -208,8 +218,11 @@ It does, in this order:
    against `MANIFEST`, checks that `VERSION` names a release tag, and parses the archived env strictly (only
    `KEY=value` lines, `#` comments and blank lines; one value per key; never sourced or printed). The archive is
    refused if a value ends in a backslash (systemd would join it with the next line) or if it sets a key that
-   changes what the services or the CLI run: `PATH`, `NODE_OPTIONS`, `NODE_PATH`, `LD_*`, `DYLD_*`, `PYTHONPATH`,
-   `PYTHONHOME`, `PYTHONSTARTUP`, `BASH_ENV`, `ENV`, `HOME`, `SHELL`, `ROSGRADER_ROOT` or any `RG_*`.
+   changes what the services or the CLI run or trust, or turns on development/test behaviour: `PATH`, `HOME`,
+   `SHELL`, `ENV`, `BASH_ENV`, `BROWSER`, `NODE_OPTIONS`, `NODE_PATH`, `NODE_ENV`, `NODE_EXTRA_CA_CERTS`,
+   `NODE_TLS_REJECT_UNAUTHORIZED`, `LD_*`, `DYLD_*`, `GCONV_PATH`, `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`,
+   `PYTHONUSERBASE`, `PYTHONWARNINGS`, `OPENSSL_CONF`, `OPENSSL_MODULES`, `SSL_CERT_FILE`, `ROSGRADER_ROOT`,
+   `ROSGRADER_DEV_LOGIN`, `TEST_NOW`, any `E2E_*` or any `RG_*`.
 4. Asks you to type `MOVED` (step 4 above), unless you pass `--no-tailscale`. It refuses, before changing anything,
    while `rosgrader-tailscaled` is running on this machine, and (without `--force`) when `shared/tailscale` already
    holds a node state.
@@ -222,7 +235,7 @@ It does, in this order:
 
 ```bash
 systemctl --user enable --now rosgrader-tailscaled
-rosgrader tailscale status                        # rosgrader online; Funnel :443 → 127.0.0.1:7810
+rosgrader tailscale status                        # rosgrader online; :443 → 127.0.0.1:7810 (Funnel too, if it was on before)
 rosgrader status                                  # all units active, health ok
 curl -sI https://rosgrader.tail7ead09.ts.net/login
 ```

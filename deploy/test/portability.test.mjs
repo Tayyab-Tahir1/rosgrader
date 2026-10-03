@@ -182,6 +182,24 @@ describe("backup retention (prune_backups)", () => {
   });
 });
 
+describe("migration level check", () => {
+  test("an update whose migrate lands on a level other than the release's rolls back and restores the DB", async () => {
+    sb.tag("v0.9.0", { migrations: 3 });
+    sb.deploy("v0.9.0");
+    sb.write("grade=before-update");
+    const before = sb.db();
+    sb.tag("v0.10.0", { migrations: 4 });
+    writeFileSync(path.join(sb.base, "MIGRATE_TO"), "5");
+    const res = await sb.run(["--update", "v0.10.0"]);
+    assert.notEqual(res.code, 0);
+    assert.match(res.out, /database level 5 after migrating, but v0\.10\.0 expects 4/);
+    assert.equal(sb.current(), "v0.9.0");
+    assert.equal(sb.db(), before, "the pre-update backup is restored");
+    assert.ok(readdirSync(B()).some((f) => f.startsWith("failed-update-v0.9.0-to-v0.10.0-")), "the wrong-level DB is kept");
+    assert.ok(!existsSync(path.join(sb.root, "shared/update.lock")));
+  });
+});
+
 describe("the web app's cleanup lock", () => {
   const cleanupLock = (pid) => {
     mkdirSync(path.join(sb.root, "shared/cleanup.lock"), { recursive: true });
@@ -208,6 +226,45 @@ describe("the web app's cleanup lock", () => {
     const res = await sb.run(["--update", "v0.9.1"]);
     assert.equal(res.code, 0, res.out);
     assert.ok(existsSync(path.join(sb.root, "shared/cleanup.lock")));
+  });
+
+  describe("pid reuse: state carries start= (field 22 of /proc/<pid>/stat)", () => {
+    const proc = () => path.join(sb.base, "proc");
+    const fakeStat = (start, comm = "node (cleanup) worker)") => {
+      mkdirSync(path.join(proc(), String(process.pid)), { recursive: true });
+      const rest = Array.from({ length: 18 }, (_, i) => i + 4).join(" ");
+      writeFileSync(path.join(proc(), String(process.pid), "stat"), `${process.pid} (${comm}) S ${rest} ${start} 5000 6000\n`);
+    };
+    const lockWithStart = (start) => {
+      mkdirSync(path.join(sb.root, "shared/cleanup.lock"), { recursive: true });
+      writeFileSync(path.join(sb.root, "shared/cleanup.lock/state"), `pid=${process.pid}\nstart=${start}\n`);
+    };
+    test("matching start time: live, even with spaces and parentheses in comm", async () => {
+      sb.tag("v0.9.0");
+      sb.deploy("v0.9.0");
+      lockWithStart(123456);
+      fakeStat(123456);
+      const res = await sb.run(["backup", "--daily"], { env: { RG_PROC_ROOT: proc() } });
+      assert.notEqual(res.code, 0);
+      assert.match(res.out, /daily cleanup is running/);
+    });
+    test("different start time: the pid was reused, so the lock is stale", async () => {
+      sb.tag("v0.9.0");
+      sb.deploy("v0.9.0");
+      lockWithStart(123456);
+      fakeStat(654321);
+      const res = await sb.run(["backup", "--daily"], { env: { RG_PROC_ROOT: proc() } });
+      assert.equal(res.code, 0, res.out);
+    });
+    test("no /proc entry: falls back to kill -0", async () => {
+      sb.tag("v0.9.0");
+      sb.deploy("v0.9.0");
+      lockWithStart(123456);
+      mkdirSync(proc(), { recursive: true });
+      const res = await sb.run(["backup", "--daily"], { env: { RG_PROC_ROOT: proc() } });
+      assert.notEqual(res.code, 0);
+      assert.match(res.out, /daily cleanup is running/);
+    });
   });
 
   test("backup --daily is refused while a live cleanup runs", async () => {

@@ -35,7 +35,7 @@ Port 443 of the same Funnel (`/` → `http://127.0.0.1:7788`) belongs to another
 | `rosgrader-checker` | `127.0.0.1:7791` (`CHECKER_PORT`; its default 7790 is the relay's) | venv `python -m checker`; health `GET /health` |
 | `rosgrader.target` | — | Groups the three; `systemctl --user restart rosgrader.target` restarts all. |
 | `rosgrader-backup.timer` | 03:00 daily | `rosgrader backup --daily` |
-| `rosgrader-tailscaled` | — (userspace, no TUN) | A second `tailscaled` for the node `rosgrader`; Funnel `:443` → `127.0.0.1:7810`. Installed but **not enabled** by `install.sh`; not part of `rosgrader.target`. `rosgrader tailscale up --no-funnel` keeps it tailnet-only. Set up in [move-server.md](move-server.md#stable-address-the-rosgrader-tailscale-node). |
+| `rosgrader-tailscaled` | — (userspace, no TUN) | A second `tailscaled` for the node `rosgrader`; `:443` → `127.0.0.1:7810` inside the tailnet, public only after `rosgrader tailscale serve --funnel`. Installed (by the next `rosgrader --update`) but **not enabled or started** by anything; not part of `rosgrader.target`. Set up in [move-server.md](move-server.md#stable-address-the-rosgrader-tailscale-node). |
 
 Nothing binds beyond loopback; the only way in from outside is the Funnel.
 
@@ -161,6 +161,9 @@ files and `ls -a ~/Projects/rosgrader/shared/data/submissions/<task>/<moodle-id>
   `pre-rollback-*` / `failed-update-*` together (by the timestamp in the name), every `manual-*`, and always the backup
   named in `shared/restore-point`. Files with other names are never touched, so copy a backup you want to keep to a
   `keep-*` name. The nightly backup and updates wait while the web app's daily cleanup holds `shared/cleanup.lock`.
+  The first update to an S13 release applies this pruning to the old copies, which were kept forever before; see
+  [updates.md](updates.md#what-the-first-update-to-an-s13-release-changes-on-newpc) (it also installs, but does
+  not enable, `rosgrader-tailscaled`, and installs `rosgrader-move`).
 - Every update stops web first, then takes `pre-update-*`, so the restore point holds every grade the old release
   saved. `shared/restore-point` records which backup undoes the last switch; `rosgrader --rollback` uses that record,
   not a file name.

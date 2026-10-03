@@ -83,7 +83,7 @@ Usage: rosgrader <command>
                          journal of the rosgrader units (default: all three, last 100 lines)
   backup [--daily]       immediate database backup (manual-*, never pruned); --daily is what the timer runs
                          (daily-*, newest $KEEP_DAILY kept; also the newest $KEEP_EVENT update/rollback copies)
-  export [--out FILE] | import FILE [--force] [--no-tailscale] | tailscale up|serve [--no-funnel] | status|down
+  export [--out FILE] | import FILE [--force] [--no-tailscale] | tailscale up|serve [--funnel] | status|down
                          move to another machine; the app's own Tailscale node (docs/runbooks/move-server.md)
   recover                finish the rollback of an update that crashed mid-way (uses the lock's record)
   unlock                 clear a stale lock once you have checked nothing is left to undo
@@ -158,8 +158,15 @@ set_phase() {
   log "phase: $1"
 }
 
-# The pid of a live daily cleanup (the web app's cleanup.lock); fails when there is none or it is stale (left alone).
-cleanup_pid() { local p; p=$(sed -n 's/^pid=//p' "$CLEANUP_LOCK/state" 2>/dev/null | head -n 1 || true); [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && echo "$p"; }
+# The pid of a live daily cleanup (web app's cleanup.lock), else fail; a stale lock is left alone. With start= and
+# /proc/<pid>/stat, live = same start time (field 22, after the LAST ')': comm may hold ')' and spaces); else kill -0.
+cleanup_pid() {
+  local p t f=$CLEANUP_LOCK/state
+  p=$(sed -n 's/^pid=//p' "$f" 2>/dev/null | head -n 1 || true) t=$(sed -n 's/^start=//p' "$f" 2>/dev/null | head -n 1 || true)
+  [[ $p =~ ^[0-9]+$ ]] || return 1
+  f=${RG_PROC_ROOT:-/proc}/$p/stat
+  if [[ $t =~ ^[0-9]+$ ]] && [ -r "$f" ]; then [ "$(sed -n '1s/.*) //p' "$f" | cut -d' ' -f20)" = "$t" ] && echo "$p"; else kill -0 "$p" 2>/dev/null && echo "$p"; fi
+}
 
 acquire_lock() {
   local pid phase
@@ -514,6 +521,7 @@ cmd_update() {
   set_phase migrating
   dbtool "$rel" migrate "$DB" >>"$LOG" 2>&1 || fail_update "migrations failed"
   after=$(db_level "$rel") || fail_update "cannot read the database level after migrating"
+  [ "$after" = "$(release_level "$rel")" ] || fail_update "database level $after after migrating, but $target expects $(release_level "$rel")"
   if [ "$after" = "$before" ]; then MIGRATED=0; fi
   info "migrations: database level $before -> $after"
 

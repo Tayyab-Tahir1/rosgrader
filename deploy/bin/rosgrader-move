@@ -4,7 +4,7 @@
 #
 #   export [--out FILE]                    stop web briefly, write one encrypted archive (DB, data, env, node state)
 #   import FILE [--force] [--no-tailscale] restore such an archive after `install.sh --no-update`, then deploy it
-#   tailscale up|serve [--no-funnel] | status|down   the "rosgrader" node run by rosgrader-tailscaled.service
+#   tailscale up|serve [--funnel] | status|down   the "rosgrader" node run by rosgrader-tailscaled.service
 #
 # Archive format (.rgx): `age -p` output when age is installed, otherwise one header line
 #   RGX1 openssl-aes-256-cbc-pbkdf2-sha256 iter=600000 macsalt=<32 hex> hmac-sha256=<64 hex>
@@ -37,9 +37,10 @@ WEB_PORT=${RG_WEB_PORT:-7810}
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 ITER=600000
 FORMAT='RGX1 openssl-aes-256-cbc-pbkdf2-sha256'
-INSTANCE_KEYS="DATA_DIR CHECKER_DATA_ROOT CHECKER_PORT CHECKER_URL ROSGRADER_RELAY_URL"
-# Keys an archive may never set: they would change what the services or this CLI execute.
-DENY_KEY_RE='^(PATH|NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|BASH_ENV|ENV|HOME|SHELL|ROSGRADER_ROOT|RG_.*)$'
+INSTANCE_KEYS="DATA_DIR CHECKER_DATA_ROOT CHECKER_PORT CHECKER_URL ROSGRADER_RELAY_URL CHECKER_WORK_ROOT CHECKER_TASKS_DIR CHECKER_FORMS_DIR"
+# Keys an archive may never set: they would change what the services or this CLI execute or trust, or switch on
+# development / test behaviour.
+DENY_KEY_RE='^(PATH|NODE_OPTIONS|NODE_PATH|NODE_ENV|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|LD_.*|DYLD_.*|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|PYTHONUSERBASE|PYTHONWARNINGS|BASH_ENV|ENV|HOME|SHELL|BROWSER|OPENSSL_CONF|OPENSSL_MODULES|GCONV_PATH|SSL_CERT_FILE|ROSGRADER_ROOT|ROSGRADER_DEV_LOGIN|TEST_NOW|E2E_.*|RG_.*)$'
 MIN_TAILSCALE=1.60.0
 MAX_ITER=2000000   # an archive header may not make import run an unbounded key derivation
 
@@ -118,10 +119,30 @@ preflight() {
     || warn "WARNING: bubblewrap (bwrap) is not installed: the checker cannot build submissions (sudo apt install bubblewrap)"
 }
 
+# Same rule as in rosgrader: with start= and /proc/<pid>/stat, live means field 22 (after the LAST ')') matches.
 cleanup_pid() {
-  local pid
-  pid=$(sed -n 's/^pid=//p' "$CLEANUP_LOCK/state" 2>/dev/null | head -n 1 || true)
-  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && printf '%s' "$pid"
+  local p t f
+  p=$(sed -n 's/^pid=//p' "$CLEANUP_LOCK/state" 2>/dev/null | head -n 1 || true)
+  t=$(sed -n 's/^start=//p' "$CLEANUP_LOCK/state" 2>/dev/null | head -n 1 || true)
+  f=${RG_PROC_ROOT:-/proc}/$p/stat
+  [[ $p =~ ^[0-9]+$ ]] || return 1
+  if [[ $t =~ ^[0-9]+$ ]] && [ -r "$f" ]; then
+    [ "$(sed -n '1s/.*) //p' "$f" | cut -d' ' -f20)" = "$t" ] && printf '%s' "$p"
+    return
+  fi
+  kill -0 "$p" 2>/dev/null && printf '%s' "$p"
+}
+
+# sweep_stale NAME... — remove our own staging dirs in shared/ (plaintext secrets and data) left by a crash more than
+# an hour ago. Real directories only (find -type d never follows or matches a symlink), owned by this user.
+sweep_stale() {
+  local d n args=()
+  [ -d "$SHARED" ] || return 0
+  for n in "$@"; do args+=(-o -name "$n"); done
+  while IFS= read -r d; do
+    [ -n "$d" ] && [ -d "$d" ] && [ ! -L "$d" ] || continue
+    rm -rf -- "${d:?}" && log "removed a stale staging dir ${d##*/}"
+  done < <(find "${SHARED:?}" -mindepth 1 -maxdepth 1 -type d \( "${args[@]:1}" \) -user "$(id -u)" -mmin +60 -print 2>/dev/null || true)
 }
 
 # The same mkdir lock as `rosgrader --update`: an export or import never overlaps an update, a rollback or the cleanup.
@@ -132,6 +153,7 @@ take_lock() {
     || die "an update, rollback or export is in progress, or one was interrupted (see 'rosgrader status'); not starting"
   if pid=$(cleanup_pid); then rm -rf -- "${LOCK:?}"; die "the daily cleanup is running (pid $pid); try again in a minute"; fi
   LOCK_HELD=1
+  sweep_stale '.export.*' '.import.*' '.tskey.*'   # we hold the lock: no export or import is running
   # phase=started: if this process dies, `rosgrader recover` / `unlock` only clear the lock (nothing to roll back).
   printf 'pid=%s\nkind=%s\ntarget=\nphase=started\n' "$$" "$1" >"$LOCK/state"
 }
@@ -455,21 +477,27 @@ ts() { "$TAILSCALE" "--socket=$SOCK" "$@"; }
 ts_serve() {
   ts serve --bg --https=443 "http://127.0.0.1:$WEB_PORT" || die "tailscale serve failed"
   if [ "$1" = 0 ]; then
-    info "https://rosgrader.<tailnet>.ts.net serves 127.0.0.1:$WEB_PORT inside the tailnet only (no funnel)"
+    info "https://rosgrader.<tailnet>.ts.net serves 127.0.0.1:$WEB_PORT inside the tailnet only. To open it to the internet: rosgrader tailscale serve --funnel"
     return 0
   fi
-  info "NOTICE: Funnel makes ROSGrader reachable from the public internet at https://rosgrader.<tailnet>.ts.net (use --no-funnel to stay inside the tailnet)"
+  info "NOTICE: Funnel makes ROSGrader reachable from the public internet at https://rosgrader.<tailnet>.ts.net (rosgrader tailscale serve without --funnel keeps it inside the tailnet)"
   ts funnel --bg 443 || die "tailscale funnel failed (is Funnel allowed for tag:rosgrader in the tailnet policy?)"
   info "https://rosgrader.<tailnet>.ts.net now serves 127.0.0.1:$WEB_PORT (funnel on :443)"
 }
 
 cmd_tailscale() {
-  local sub=${1:-} v funnel=1
+  local sub=${1:-} v funnel=0
   [ $# -gt 0 ] && shift
   case $sub in up | status | down | serve) ;; *) usage >&2; exit 2 ;; esac
   while [ $# -gt 0 ]; do
-    case $sub:$1 in up:--no-funnel | serve:--no-funnel) funnel=0; shift ;; *) die "tailscale $sub: unknown argument '$1'" ;; esac
+    case $sub:$1 in
+      up:--funnel | serve:--funnel) funnel=1; shift ;;
+      up:--no-funnel | serve:--no-funnel) funnel=0; shift ;;   # the old opt-out, now the default
+      *) die "tailscale $sub: unknown argument '$1'" ;;
+    esac
   done
+  sweep_stale '.tskey.*'
+  [ -d "$LOCK" ] || sweep_stale '.export.*' '.import.*'   # never while an export or import may be running
   [ -e "$SOCK" ] || die "no tailscaled socket at $SOCK: start the node first with 'systemctl --user enable --now rosgrader-tailscaled'"
   case $sub in
     status) ts status && ts funnel status ;;

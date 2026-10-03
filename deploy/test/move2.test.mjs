@@ -1,6 +1,6 @@
 // rosgrader-move: hostile archives, env-merge injection, the tailscale node and the preflight checks.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { BASE_FILES, craftArchive, envPath, exe, goodMembers, MOVE, PASS, runTty, writeEnv } from "./move-sandbox.mjs";
@@ -102,7 +102,9 @@ describe("env merge", () => {
   });
 
   const HIJACK = ["PATH", "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES",
-    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "BASH_ENV", "ENV", "HOME", "SHELL", "ROSGRADER_ROOT", "RG_SYSTEMCTL", "RG_DBTOOL"];
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "BASH_ENV", "ENV", "HOME", "SHELL", "ROSGRADER_ROOT", "RG_SYSTEMCTL", "RG_DBTOOL",
+    "NODE_ENV", "ROSGRADER_DEV_LOGIN", "E2E_FAKE_MOODLE", "E2E_X", "TEST_NOW", "OPENSSL_CONF", "OPENSSL_MODULES", "GCONV_PATH",
+    "PYTHONUSERBASE", "PYTHONWARNINGS", "BROWSER", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "SSL_CERT_FILE"];
   for (const key of HIJACK) {
     test(`a ${key}= line (could hijack the services or the CLI) rejects the archive`, async () => {
       const env = `ROSGRADER_SECRET_KEY=x\n${key}=/tmp/evil\n`;
@@ -119,6 +121,17 @@ describe("env merge", () => {
     assert.equal(res.code, 0, res.out);
     const merged = readFileSync(envPath(sb), "utf8");
     for (const k of ["MY_PATH=/a", "HOMEPAGE=https://x", "RGB_THEME=dark", "PYTHONPATHS=y"]) assert.ok(merged.includes(`${k}\n`), k);
+  });
+
+  test("the checker's work, tasks and forms dirs are instance keys: taken from the target, dropped from the archive", async () => {
+    writeEnv(sb, "DATA_DIR=/target/data\nROSGRADER_SECRET_KEY=target-secret\nCHECKER_WORK_ROOT=/target/work\nCHECKER_TASKS_DIR=/target/tasks\n");
+    const env = "ROSGRADER_SECRET_KEY=x\nCHECKER_WORK_ROOT=/old/work\nCHECKER_TASKS_DIR=/old/tasks\nCHECKER_FORMS_DIR=/old/forms\n";
+    const res = await runTty(sb, ["import", craftArchive(path.join(sb.base, "craft"), goodMembers({ ...BASE_FILES, env })), "--no-tailscale"], { tty: `${PASS}\n` });
+    assert.equal(res.code, 0, res.out);
+    const merged = readFileSync(envPath(sb), "utf8");
+    assert.match(merged, /^CHECKER_WORK_ROOT=\/target\/work$/m);
+    assert.match(merged, /^CHECKER_TASKS_DIR=\/target\/tasks$/m);
+    assert.doesNotMatch(merged, /CHECKER_FORMS_DIR|\/old\//, "an instance key the target does not set is dropped, not copied");
   });
 
   test("values are copied literally and never executed; instance keys come from the target", async () => {
@@ -148,9 +161,9 @@ case "$*" in *version*) printf '%s\\n  tailscale commit: x\\n' "${version}";; es
   }
   const KEY = "tskey-auth-kAbCdEf1CNTRL-0123456789abcdef";
 
-  test("up reads the auth key from the tty into a private temp file, never argv, then serves and funnels :443", async () => {
+  test("up --funnel reads the auth key from the tty into a private temp file, never argv, then serves and funnels :443", async () => {
     const ts = fakeTailscale();
-    const res = await runTty(sb, ["tailscale", "up"], { tty: `${KEY}\n`, env: { RG_TAILSCALE: ts } });
+    const res = await runTty(sb, ["tailscale", "up", "--funnel"], { tty: `${KEY}\n`, env: { RG_TAILSCALE: ts } });
     assert.equal(res.code, 0, res.out);
     const argv = sb.log("tailscale.log");
     assert.ok(!argv.includes(KEY), "the key never appears on a command line");
@@ -169,17 +182,20 @@ case "$*" in *version*) printf '%s\\n  tailscale commit: x\\n' "${version}";; es
     assert.ok(res.out.indexOf("public internet") < res.out.lastIndexOf("funnel"), "the notice comes before funnel runs");
   });
 
-  test("up --no-funnel and serve --no-funnel only serve inside the tailnet", async () => {
+  test("Funnel is opt-in: up and serve (and the old --no-funnel alias) only serve inside the tailnet", async () => {
     const ts = fakeTailscale();
-    const res = await runTty(sb, ["tailscale", "up", "--no-funnel"], { tty: `${KEY}\n`, env: { RG_TAILSCALE: ts } });
+    const res = await runTty(sb, ["tailscale", "up"], { tty: `${KEY}\n`, env: { RG_TAILSCALE: ts } });
     assert.equal(res.code, 0, res.out);
-    const serve = await runTty(sb, ["tailscale", "serve", "--no-funnel"], { env: { RG_TAILSCALE: ts } });
+    const serve = await runTty(sb, ["tailscale", "serve"], { env: { RG_TAILSCALE: ts } });
     assert.equal(serve.code, 0, serve.out);
+    const alias = await runTty(sb, ["tailscale", "serve", "--no-funnel"], { env: { RG_TAILSCALE: ts } });
+    assert.equal(alias.code, 0, alias.out);
+    assert.match(res.out, /serve --funnel/, "says how to go public");
     const argv = sb.log("tailscale.log");
     assert.match(argv, /serve --bg --https=443 http:\/\/127\.0\.0\.1:7810/);
     assert.doesNotMatch(argv, /funnel/);
     assert.doesNotMatch(res.out + serve.out, /public internet/);
-    const bad = await runTty(sb, ["tailscale", "status", "--no-funnel"], { env: { RG_TAILSCALE: ts } });
+    const bad = await runTty(sb, ["tailscale", "status", "--funnel"], { env: { RG_TAILSCALE: ts } });
     assert.notEqual(bad.code, 0);
   });
 
@@ -196,8 +212,8 @@ case "$*" in *version*) printf '%s\\n  tailscale commit: x\\n' "${version}";; es
 
   test("status/down/serve talk to the rosgrader node's socket; a missing socket points at the unit", async () => {
     const ts = fakeTailscale();
-    for (const sub of ["status", "down", "serve"]) {
-      const res = await runTty(sb, ["tailscale", sub], { env: { RG_TAILSCALE: ts } });
+    for (const args of [["status"], ["down"], ["serve", "--funnel"]]) {
+      const res = await runTty(sb, ["tailscale", ...args], { env: { RG_TAILSCALE: ts } });
       assert.equal(res.code, 0, res.out);
     }
     const argv = sb.log("tailscale.log");
@@ -209,6 +225,27 @@ case "$*" in *version*) printf '%s\\n  tailscale commit: x\\n' "${version}";; es
     const res = await runTty(sb, ["tailscale", "status"], { env: { RG_TAILSCALE: ts } });
     assert.notEqual(res.code, 0);
     assert.match(res.out, /rosgrader-tailscaled/);
+  });
+
+  test("removes our own plaintext staging dirs older than 1 h, nothing else", async () => {
+    const ts = fakeTailscale();
+    const shared = path.join(sb.root, "shared");
+    const old = new Date(Date.now() - 2 * 3600_000);
+    const outside = path.join(sb.base, "outside");
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, "keep"), "x");
+    for (const d of [".export.old1", ".import.old2", ".tskey.old3", ".export.fresh", ".other.old", "exports"]) {
+      mkdirSync(path.join(shared, d, "p"), { recursive: true });
+      writeFileSync(path.join(shared, d, "p/secret"), "plaintext");
+      if (!d.includes("fresh")) utimesSync(path.join(shared, d), old, old);
+    }
+    symlinkSync(outside, path.join(shared, ".import.link"));
+    const res = await runTty(sb, ["tailscale", "status"], { env: { RG_TAILSCALE: ts } });
+    assert.equal(res.code, 0, res.out);
+    const left = readdirSync(shared).sort();
+    for (const gone of [".export.old1", ".import.old2", ".tskey.old3"]) assert.ok(!left.includes(gone), gone);
+    for (const kept of [".export.fresh", ".other.old", "exports", ".import.link"]) assert.ok(left.includes(kept), kept);
+    assert.ok(existsSync(path.join(outside, "keep")), "never through a symlink");
   });
 
   test("an unknown subcommand fails with usage", async () => {
