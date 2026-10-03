@@ -200,16 +200,14 @@ cmd_unlock() {
 
 # ---- tools: database, units, health -----------------------------------------------------------------------------
 
-# Directory of this script with symlinks resolved.
-self_dir() {
+self_dir() { # this script's directory: symlinks resolved, always absolute (PATH never gets a relative entry)
   local self=$0
   case $self in */*) ;; *) self=$(command -v -- "$self" || echo "$self") ;; esac
   while [ -L "$self" ]; do case $(readlink "$self") in /*) self=$(readlink "$self") ;; *) self=$(dirname "$self")/$(readlink "$self") ;; esac; done
-  case $self in */*) cd -- "${self%/*}" && pwd -P ;; *) pwd -P ;; esac # absolute: PATH never gets a relative entry
+  case $self in */*) cd -- "${self%/*}" && pwd -P ;; *) pwd -P ;; esac
 }
 
-# node and npm (dbtool, npm ci, the build) come from the system, never from an nvm Node first on the caller's PATH: the
-# services run on the system Node and native modules (better-sqlite3) must be built for it.
+# node/npm/python3 come from the system (the services' Node, native modules built for it), never from an nvm PATH.
 sys_path() { echo "${RG_SYS_PATH:-/usr/local/bin:/usr/bin:/bin}:$(self_dir)"; }
 sys() { PATH=$(sys_path) "$@"; }
 
@@ -465,12 +463,14 @@ cmd_recover() {
   [ "$RECOVERED" = 1 ]
 }
 
-# The release is built with the system Node (NODE_NOW); refuse a different major than the running release was built with.
+# Build tools present; refuse a Node major other than the running release's (a missing/odd .rg-node is ignored).
 check_node() {
-  local was
+  local was=""
   NODE_NOW=$(sys node -p process.versions.node 2>/dev/null) || die "no Node.js in $(sys_path); install it system-wide first"
-  was=$(tr -cd 0-9. <"$CURRENT/.rg-node" 2>/dev/null | head -c 20 || true)
-  if [ -n "$was" ] && [ "${was%%.*}" != "${NODE_NOW%%.*}" ] && [ "${RG_NODE_CHANGE:-}" != 1 ]; then
+  sys command -v npm >/dev/null || die "no npm in $(sys_path); install it with the system Node first"
+  sys python3 -c 'import venv, ensurepip' 2>/dev/null || die "no python3 with venv in $(sys_path); sudo apt install python3-venv"
+  [ -f "$CURRENT/.rg-node" ] && was=$(head -c 32 "$CURRENT/.rg-node" | tr -d '[:space:]')
+  if [[ $was =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "${was%%.*}" != "${NODE_NOW%%.*}" ] && [ "${RG_NODE_CHANGE:-}" != 1 ]; then
     die "$PREV was built with Node $was but the system Node ($(sys command -v node)) is Node $NODE_NOW; refusing to build. Install Node ${was%%.*} system-wide, or rerun with RG_NODE_CHANGE=1 if the change is intended."
   fi
 }

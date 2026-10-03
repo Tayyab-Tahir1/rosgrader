@@ -1,7 +1,7 @@
 // node/npm in `rosgrader --update` come from the system PATH, never from an nvm Node first on the caller's PATH (S23).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { makeSandbox } from "./sandbox.mjs";
@@ -54,13 +54,14 @@ describe("--update with an nvm Node first on PATH", () => {
     writeFileSync(path.join(sb.root, "releases/v1.0.0/.rg-node"), "1.2.3\n");
     sb.tag("v1.1.0");
     const calls = sb.log("systemctl.log").length;
+    const builds = sb.log("build-node.log").length;
     const res = await sb.run(["--update", "v1.1.0"], { env });
     assert.notEqual(res.code, 0);
     assert.match(res.out, /Node 1\.2\.3/);
     assert.ok(res.out.includes(`Node ${systemNode()}`), res.out);
     assert.match(res.out, /RG_NODE_CHANGE=1/);
     assert.equal(sb.current(), "v1.0.0");
-    assert.ok(!existsSync(path.join(sb.root, "releases/v1.1.0/BUILT")), "nothing was built");
+    assert.equal(sb.log("build-node.log").length, builds, "check_node runs before the build hook");
     assert.ok(!existsSync(path.join(sb.root, "releases/v1.1.0")), "the partial checkout is removed");
     assert.doesNotMatch(sb.log("systemctl.log").slice(calls), /stop|restart/, "the running release is not stopped");
     assert.equal(ranNvm(), "");
@@ -83,6 +84,51 @@ describe("--update with an nvm Node first on PATH", () => {
     sb.tag("v1.1.0");
     const res = await sb.run(["--update", "v1.1.0"], { env });
     assert.equal(res.code, 0, res.out);
+    assert.doesNotMatch(res.out, /No such file/);
     assert.equal(recorded("v1.1.0"), systemNode());
+  });
+
+  test("a .rg-node that is not a version is ignored, not refused (and never printed)", async () => {
+    sb.tag("v1.0.0");
+    assert.equal((await sb.run(["--update", "v1.0.0"], { env })).code, 0);
+    writeFileSync(path.join(sb.root, "releases/v1.0.0/.rg-node"), "1.2.3\u001b[31m-evil\n");
+    sb.tag("v1.1.0");
+    const res = await sb.run(["--update", "v1.1.0"], { env });
+    assert.equal(res.code, 0, res.out);
+    assert.doesNotMatch(res.out, /evil|\u001b/);
+  });
+});
+
+describe("--update checks the system build tools before building", () => {
+  // RG_SYS_PATH stands in for /usr/local/bin:/usr/bin:/bin; /usr/bin:/bin stay for the hooks' bash and coreutils.
+  const sysWith = (tools) => {
+    const dir = path.join(sb.base, "sys");
+    mkdirSync(dir, { recursive: true });
+    for (const [name, target] of Object.entries(tools)) {
+      if (target.startsWith("/")) symlinkSync(target, path.join(dir, name));
+      else {
+        writeFileSync(path.join(dir, name), `#!/bin/sh\n${target}\n`);
+        chmodSync(path.join(dir, name), 0o755);
+      }
+    }
+    return `${dir}:/usr/bin:/bin`;
+  };
+  const which = (tool) => execFileSync("sh", ["-c", `command -v ${tool}`], { env: { PATH: SYSTEM }, encoding: "utf8" }).trim();
+
+  test("no npm next to the system Node: refused, nothing built", async () => {
+    sb.tag("v1.0.0");
+    const res = await sb.run(["--update", "v1.0.0"], { env: { ...env, RG_SYS_PATH: sysWith({ node: which("node") }) } });
+    assert.notEqual(res.code, 0);
+    assert.match(res.out, /no npm/);
+    assert.equal(sb.log("build-node.log"), "");
+  });
+
+  test("a python3 without venv / ensurepip: refused with the package to install, nothing built", async () => {
+    sb.tag("v1.0.0");
+    const RG_SYS_PATH = sysWith({ node: which("node"), npm: which("npm"), python3: "exit 1" });
+    const res = await sb.run(["--update", "v1.0.0"], { env: { ...env, RG_SYS_PATH } });
+    assert.notEqual(res.code, 0);
+    assert.match(res.out, /python3-venv/);
+    assert.equal(sb.log("build-node.log"), "");
   });
 });
