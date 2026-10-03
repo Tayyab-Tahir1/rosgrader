@@ -162,3 +162,13 @@ test("re-running on a deployed host exits 0, says so, runs no update and never o
   assert.match(readFileSync(cli, "utf8"), /newer cli/);
   assert.equal(value(sb.envFile, "CHECKER_SANDBOX_NPROC"), "4096", "but missing env keys are still filled in");
 });
+
+test("only warns when bsdtar (libarchive-tools) is missing, and never runs apt", () => {
+  const sb = sandbox();
+  const res = spawnSync(INSTALL, ["--no-update"], { env: { ...sb.env, RG_BSDTAR: path.join(sb.home, "no-such-bsdtar") }, encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.match(res.stderr, /WARNING: bsdtar is not installed.*sudo apt install libarchive-tools/);
+  assert.doesNotMatch(readFileSync(INSTALL, "utf8"), /^\s*(sudo\s+)?apt(-get)?\s+install/m);
+  const ok = install(sb);
+  assert.doesNotMatch(ok.stderr, /bsdtar/, "no warning when bsdtar is there");
+});

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import type { AiPanelResult } from "@/components/ai/types";
 import type { AnalyseResult } from "@/components/workspace/AnalysisRunner";
+import type { FetchFilesResult } from "@/components/workspace/FilesFetcher";
 import type { SubmitResult } from "@/components/workspace/SheetHost";
 import { assertStudentAccess } from "@/lib/allocation/access";
 import { actorOf, requireUser } from "@/lib/auth/server";
@@ -11,7 +12,7 @@ import { checkerClientFromEnv } from "@/lib/checker-client/client";
 import { eq } from "drizzle-orm";
 import { dataDir, getDb } from "@/lib/db/db";
 import { grades, tasks } from "@/lib/db/schema";
-import { ensureAnalysis } from "@/lib/grades/analysis";
+import { ensureAnalysis, ensureSubmissionFiles } from "@/lib/grades/analysis";
 import { saveGrade, saveGradeDraft } from "@/lib/grades/save";
 import { getSafetyMode } from "@/lib/safety/mode";
 import { appendGradeToSheet, sheetRetryable } from "@/lib/grades/sheet-append";
@@ -60,6 +61,30 @@ export async function analyseAction(taskId: number, studentId: number, force: bo
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { state: "failed", message: error.message };
     console.error("analyseAction", { taskId, studentId }, error);
     return { state: "failed", message: "The analysis failed (internal error) — try again, or tell an admin if it keeps failing" };
+  }
+}
+
+/**
+ * S18: download the student's files as soon as the review page opens (spec or not, checker up or not). Admins in
+ * view / review mode too — nothing is marked opened here; read-only history gets only what is cached.
+ */
+export async function fetchFilesAction(taskId: number, studentId: number): Promise<FetchFilesResult> {
+  const user = await requireUser();
+  try {
+    const access = courseAccess(Number(taskId));
+    const r = await ensureSubmissionFiles(
+      { db: getDb(), moodle: new MoodleClient({ baseUrl: process.env.MOODLE_URL || "https://moodle.invalid" }), dataDir: dataDir(), access: () => access },
+      actorOf(user),
+      Number(taskId),
+      Number(studentId),
+    );
+    if (r.state === "failed" && r.reason === "moodle_auth" && access) expireAccess(access);
+    revalidatePath(`/review/${taskId}/${studentId}`);
+    return { state: r.state, message: r.state === "failed" ? r.message : undefined };
+  } catch (error) {
+    if (error instanceof DomainError || error instanceof AccessDeniedError) return { state: "failed", message: error.message };
+    console.error("fetchFilesAction", { taskId, studentId }, error instanceof Error ? error.name : "unknown");
+    return { state: "failed", message: "The files could not be downloaded (internal error) — reload the page, or tell an admin if it keeps failing" };
   }
 }
 

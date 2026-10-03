@@ -6,7 +6,7 @@ import type { Db } from "@/lib/db/db";
 import { students } from "@/lib/db/schema";
 import type { Actor } from "@/lib/auth/types";
 import { listReview } from "@/lib/review/review";
-import type { AnalysisState } from "@/lib/grades/analysis";
+import { type AnalysisState, NO_SPEC_MESSAGE } from "@/lib/grades/analysis";
 import type { TreeEntry } from "@/lib/grades/submission-view";
 
 /**
@@ -17,7 +17,7 @@ export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, 
   if (state.state !== "done") {
     return {
       state: state.state === "failed" && state.runId === null ? "not_run" : state.state,
-      message: state.state === "failed" ? state.message : undefined,
+      message: state.state === "failed" ? state.message : state.state === "no_spec" ? NO_SPEC_MESSAGE : undefined,
       checks: [],
       build: null,
       similarity: [],
@@ -75,6 +75,16 @@ export function workspaceAnalysis(db: Pick<Db, "select">, state: AnalysisState, 
     detectedCode: r.submission?.detected_student_code ?? null,
     finishedAt: finishedAt?.toISOString() ?? null,
   };
+}
+
+/**
+ * The review header's code: a code from Moodle / Excel / an admin as it is, one that only the package names (saved
+ * with source `package`, or detected by the checker but not saved because of a conflict) as "Code from package: …".
+ */
+export function codeLabel(student: { code: string | null; codeSource: string | null }, detected: string | null): string {
+  if (student.code && student.codeSource !== "package") return student.code;
+  const fromPackage = student.code ?? detected;
+  return fromPackage ? `Code from package: ${fromPackage}` : "no code";
 }
 
 /** Tree entries with fail / warn dots where checks point. */

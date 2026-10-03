@@ -217,3 +217,28 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - The passkey page did not appear in these attempts, so the Back path is still unconfirmed on the real tenant.
 - `RELAY_TRACE_PROOFS` turned off on newpc. Follow-up (next relay touch): add `#idRemoteNGC_DisplaySign` to
   `MS.numberDisplay` explicitly and mark it ✔.
+
+## 2026-10-03 — S19 codes, history, pending graders — ACCEPTED, merged (PR #20, `a551763`)
+- **Evidence (supervisor, fresh checkout `6863d4d`)**: relay lint/tsc + 151 tests · test:deploy 109 · web
+  lint/typecheck · 1289 tests ✓ (also under test:clock at 3 dates) · build ✓ · e2e 109 + 8 · CI green (one re-run:
+  review.spec.ts:134 drawer Escape flake, which also fails on main).
+- **Review (Opus)**: 4 fix rounds. Package-code squatting reclaim, grade count on reclaim with the acting admin
+  audited, `grades: null` never deletes history, the dry run names every destructive change (retired workbook rows,
+  reclaimed codes, including holders outside the course), and toggling Replace invalidates the dry run (409 on
+  mismatch). Mutation-checked.
+- **Follow-ups**: dry-run fingerprint (stale dry run when a file is swapped mid-request or the DB changes before
+  Apply; a missing `dryRunOverwrite` skips the 409); confirm TalTech Moodle locks the ID-number profile field
+  (otherwise a student could take a package-held code).
+
+## 2026-10-03 — S18 files on open — ACCEPTED, merged (PR #21, `d35611f`)
+- **Evidence (supervisor, fresh checkout `eae99ab`)**: test:deploy 110 · web lint/typecheck · 1278 tests ✓ (also
+  under test:clock at 3 dates) · build ✓ · e2e 108 + 8. CI on the merged head `f997a9b`: 1345 tests, 0 skipped,
+  e2e 113 + 8. CI now installs libarchive-tools and bubblewrap and checks that the sandbox starts.
+- **Review (Opus)**: 2 fix rounds. Views and markers moved into `.rosgrader/`; checker input dir collisions (HIGH)
+  fixed with de-duplicated names and copy only with COPYFILE_EXCL; `safeSegment` can't yield a leading dot (fuzzed);
+  marker-write failure backs off; a transient archive failure is never stored as a done analysis.
+- **newpc (read-only check)**: bsdtar, bwrap and prlimit are present; `bwrap --unshare-all` works.
+- **Follow-ups**: an archive still pending or unavailable when the checker runs should not be stored as done
+  (MEDIUM); tests for the EXDEV/EPERM copy path; `safeSegment` idempotence and stripping C1/bidi characters; the
+  `.part` download name collision (pre-existing); the flaky e2e tests review.spec.ts:134 and rubric-sheet.spec.ts:54.
+- **Next**: S20 (migration 0019), S21 (0020) and S13 (0021) started; S17 after S20.
