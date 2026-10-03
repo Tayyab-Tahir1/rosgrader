@@ -18,11 +18,13 @@ Port 443 of the same Funnel (`/` → `http://127.0.0.1:7788`) belongs to another
 | `~/Projects/rosgrader/current`, `previous` | Symlinks to the active and the previous release. The updater switches them atomically. |
 | `~/Projects/rosgrader/repo.git` | Bare mirror of the GitHub repo, fetched through the deploy key. |
 | `~/Projects/rosgrader/shared/data/` | `DATA_DIR`: `rosgrader.sqlite`, submissions, media. **Real student data. Never leaves newpc**, never goes in git or chat. Mode 0700. |
-| `~/Projects/rosgrader/shared/backups/` | `daily-*.sqlite` (newest 14 kept) and `pre-update-*` / `pre-rollback-*` (kept forever). |
+| `~/Projects/rosgrader/shared/backups/` | `daily-*.sqlite` (newest 14 kept), `pre-update-*` / `pre-rollback-*` / `failed-update-*` (newest 5 kept, plus the restore point's) and `manual-*` (kept). |
+| `~/Projects/rosgrader/shared/tailscale/` | State and socket of the app's own Tailscale node `rosgrader` (`rosgrader-tailscaled`). Holds the node key: never copy it except through `rosgrader export`. |
+| `~/Projects/rosgrader/shared/exports/` | Default place for `rosgrader export` archives (encrypted; delete them after the import, [move-server.md](move-server.md)). |
 | `~/Projects/rosgrader/shared/update.log` | Every `rosgrader` run, and the build output of updates. No secrets. |
 | `~/.config/rosgrader/env` | Secrets and settings. **Mode 0600.** Never `cat` it into a terminal you share, a log or a chat. |
 | `~/.config/systemd/user/rosgrader*` | The units, the target and the backup timer (copied from `deploy/systemd/`). |
-| `~/.local/bin/rosgrader` | The CLI (`deploy/bin/rosgrader`). |
+| `~/.local/bin/rosgrader`, `rosgrader-move` | The CLI (`deploy/bin/rosgrader`); `export`, `import` and `tailscale` run its sibling `rosgrader-move`. |
 
 ## Ports and units
 
@@ -33,6 +35,7 @@ Port 443 of the same Funnel (`/` → `http://127.0.0.1:7788`) belongs to another
 | `rosgrader-checker` | `127.0.0.1:7791` (`CHECKER_PORT`; its default 7790 is the relay's) | venv `python -m checker`; health `GET /health` |
 | `rosgrader.target` | — | Groups the three; `systemctl --user restart rosgrader.target` restarts all. |
 | `rosgrader-backup.timer` | 03:00 daily | `rosgrader backup --daily` |
+| `rosgrader-tailscaled` | — (userspace, no TUN) | A second `tailscaled` for the node `rosgrader`; Funnel `:443` → `127.0.0.1:7810`. Installed but **not enabled** by `install.sh`; not part of `rosgrader.target`. `rosgrader tailscale up --no-funnel` keeps it tailnet-only. Set up in [move-server.md](move-server.md#stable-address-the-rosgrader-tailscale-node). |
 
 Nothing binds beyond loopback; the only way in from outside is the Funnel.
 
@@ -153,12 +156,17 @@ files and `ls -a ~/Projects/rosgrader/shared/data/submissions/<task>/<moodle-id>
   also warns when the newest backup is older than 36 hours.
 - File names in `shared/backups/`: `daily-*` (newest 14 kept), `manual-*` (`rosgrader backup`, never pruned),
   `pre-update-<old>-to-<new>-*` (the restore point of an update), `pre-rollback-*` and `failed-update-*` (the
-  database as it was when an update failed or a rollback replaced it). Everything except `daily-*` is kept forever.
+  database as it was when an update failed or a rollback replaced it). After every successful update or rollback and
+  every nightly backup, `prune_backups` keeps the newest 14 `daily-*`, the newest 5 of `pre-update-*` /
+  `pre-rollback-*` / `failed-update-*` together (by the timestamp in the name), every `manual-*`, and always the backup
+  named in `shared/restore-point`. Files with other names are never touched, so copy a backup you want to keep to a
+  `keep-*` name. The nightly backup and updates wait while the web app's daily cleanup holds `shared/cleanup.lock`.
 - Every update stops web first, then takes `pre-update-*`, so the restore point holds every grade the old release
   saved. `shared/restore-point` records which backup undoes the last switch; `rosgrader --rollback` uses that record,
   not a file name.
 - Submissions and media in `shared/data/` are **not** in these backups (they are re-fetchable from Moodle). Copy
-  `~/.config/rosgrader/env` somewhere safe yourself.
+  `~/.config/rosgrader/env` somewhere safe yourself. `rosgrader export` packs all of it (database, data, env, node
+  state) into one encrypted file; see [move-server.md](move-server.md).
 
 Restore a database by hand (loses everything saved after the backup). Always keep what you are replacing with the
 online backup tool, never by copying the live file (its newest writes sit in the `-wal` file):
@@ -176,6 +184,7 @@ The `&&` chain matters: if saving the current database fails, nothing is deleted
 
 ## Everyday commands
 
-`rosgrader status` · `rosgrader logs [web|relay|checker] [-f]` · `rosgrader backup` · `rosgrader --version` ·
+`rosgrader status` (units, health, backups, the last daily cleanup, disk) · `rosgrader logs [web|relay|checker] [-f]` ·
+`rosgrader backup` · `rosgrader --version` · `rosgrader export` / `import` / `tailscale` ([move-server.md](move-server.md)) ·
 `rosgrader recover` / `unlock` (after a crashed update, see [updates.md](updates.md)).
 Never run `playwright install`, never put secrets in unit files, never expose the service ports directly.

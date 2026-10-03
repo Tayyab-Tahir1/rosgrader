@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# systemctl-rgmove — stand-in for `systemctl` during the move rehearsal (docs/runbooks/move-server.md).
+#
+# Set RG_SYSTEMCTL to this file and the rosgrader CLIs drive throwaway transient units instead of the live ones:
+#   rosgrader-web / -relay / -checker, rosgrader.target  ->  rgmove-web / rgmove-relay / rgmove-checker
+# started with `systemd-run --user` from the rehearsal root, with the rehearsal env file and its own ports.
+# It never names a rosgrader-* unit, so the live services, timer and node are never touched. The units read
+# $RG_CONF_DIR/env.rehearsal: the rehearsal env without SMTP_* keys, so the restored outbox cannot send real mail.
+#
+#   ROSGRADER_ROOT     rehearsal root (required; must not be the live ~/Projects/rosgrader)
+#   RG_CONF_DIR        dir of the rehearsal env file (default ~/.config/rosgrader is refused: it is the live one)
+#   RGMOVE_WEB_PORT    default 7910    RGMOVE_RELAY_PORT  default 7890    RGMOVE_CHECKER_PORT  default 7891
+#   RG_SYSTEMD_RUN / RG_REAL_SYSTEMCTL   binaries (tests only)
+set -euo pipefail
+
+ROOT=${ROSGRADER_ROOT:-}
+CONF_DIR=${RG_CONF_DIR:-$HOME/.config/rosgrader}
+ENV_FILE=$CONF_DIR/env
+RUN_ENV=$CONF_DIR/env.rehearsal
+WEB_PORT=${RGMOVE_WEB_PORT:-7910}
+RELAY_PORT=${RGMOVE_RELAY_PORT:-7890}
+CHECKER_PORT=${RGMOVE_CHECKER_PORT:-7891}
+SYSTEMD_RUN=${RG_SYSTEMD_RUN:-systemd-run}
+REAL=${RG_REAL_SYSTEMCTL:-systemctl}
+PATH_LINE=/usr/local/bin:/usr/bin:/bin
+
+die() { printf 'systemctl-rgmove: %s\n' "$*" >&2; exit 2; }
+
+[ -n "$ROOT" ] || die "set ROSGRADER_ROOT to the rehearsal root"
+case ${ROOT%/} in "$HOME/Projects/rosgrader" | "$HOME/Projects/rosgrader/"*) die "refusing the live root $ROOT" ;; esac
+[ "${CONF_DIR%/}" != "$HOME/.config/rosgrader" ] || die "set RG_CONF_DIR to the rehearsal config dir (not the live one)"
+for p in "$WEB_PORT" "$RELAY_PORT" "$CHECKER_PORT"; do
+  [[ $p =~ ^[0-9]{2,5}$ ]] || die "ports must be numbers"
+  case $p in 7810 | 7790 | 7791) die "port $p belongs to the live services" ;; esac
+done
+
+# rosgrader-web -> web; rosgrader.target -> all three. Anything else is refused.
+map() {
+  case $1 in
+    rosgrader-web | rosgrader-web.service) echo web ;;
+    rosgrader-relay | rosgrader-relay.service) echo relay ;;
+    rosgrader-checker | rosgrader-checker.service) echo checker ;;
+    rosgrader.target) echo "web relay checker" ;;
+    *) die "unit '$1' is not part of the rehearsal" ;;
+  esac
+}
+
+# The env the rgmove units load: the rehearsal env minus mail credentials. Values are never printed.
+write_run_env() {
+  local tmp
+  [ -f "$ENV_FILE" ] || die "no rehearsal env file at $ENV_FILE"
+  tmp=$(umask 077 && mktemp "$CONF_DIR/.env.rehearsal.XXXXXX")
+  grep -Ev '^SMTP_[A-Z0-9_]*=' "$ENV_FILE" >"$tmp" || true
+  mv -f -- "$tmp" "$RUN_ENV"
+}
+
+start_one() {
+  local svc=$1 common
+  common=(--user "--unit=rgmove-$svc" --collect --quiet "--property=EnvironmentFile=$RUN_ENV"
+    "--setenv=PATH=$PATH_LINE" "--setenv=NODE_ENV=production")
+  "$REAL" --user stop "rgmove-$svc" >/dev/null 2>&1 || true
+  "$REAL" --user reset-failed "rgmove-$svc" >/dev/null 2>&1 || true
+  case $svc in
+    web)
+      "$SYSTEMD_RUN" "${common[@]}" "--working-directory=$ROOT/current/apps/web" \
+        /usr/bin/env node node_modules/next/dist/bin/next start -p "$WEB_PORT" -H 127.0.0.1 ;;
+    relay)
+      "$SYSTEMD_RUN" "${common[@]}" "--working-directory=$ROOT/current/services/relay" "--setenv=RELAY_PORT=$RELAY_PORT" \
+        /usr/bin/env node node_modules/.bin/tsx src/main.ts ;;
+    checker)
+      "$SYSTEMD_RUN" "${common[@]}" "--working-directory=$ROOT/current/services/checker" \
+        "--setenv=CHECKER_PORT=$CHECKER_PORT" "--setenv=CHECKER_DATA_ROOT=$ROOT/shared/data" \
+        "$ROOT/current/services/checker/.venv/bin/python" -m checker ;;
+  esac
+}
+
+[ "${1:-}" = "--user" ] || die "only --user calls are supported"
+shift
+verb=${1:-}
+[ $# -gt 0 ] && shift
+# Enabling, disabling and reloading concern installed units; the rehearsal has none (install.sh calls these).
+case $verb in daemon-reload | enable | disable) exit 0 ;; esac
+units=()
+for u in "$@"; do
+  case $u in -*) continue ;; esac
+  m=$(map "$u") || exit 2
+  for s in $m; do units+=("$s"); done
+done
+
+case $verb in
+  start | restart)
+    [ ${#units[@]} -eq 0 ] || write_run_env
+    for s in ${units[@]+"${units[@]}"}; do start_one "$s"; done ;;
+  stop)
+    for s in ${units[@]+"${units[@]}"}; do "$REAL" --user stop "rgmove-$s" || true; done ;;
+  reset-failed)
+    for s in ${units[@]+"${units[@]}"}; do "$REAL" --user reset-failed "rgmove-$s" >/dev/null 2>&1 || true; done ;;
+  is-active)
+    for s in ${units[@]+"${units[@]}"}; do "$REAL" --user is-active "rgmove-$s"; done ;;
+  *) die "'$verb' is not supported in the rehearsal" ;;
+esac

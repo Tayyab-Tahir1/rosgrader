@@ -22,6 +22,7 @@ DB=$DATA/rosgrader.sqlite
 BACKUPS=$SHARED/backups
 LOG=$SHARED/update.log
 LOCK=$SHARED/update.lock
+CLEANUP_LOCK=$SHARED/cleanup.lock   # held by the web app's daily cleanup (pid=<pid> in state)
 RESTORE_POINT=$SHARED/restore-point
 BACKUP_FAILED=$SHARED/backup-failed
 MIRROR=$ROOT/repo.git
@@ -35,6 +36,7 @@ RELAY_HEALTH=${RG_RELAY_HEALTH:-http://127.0.0.1:7790/healthz}
 CHECKER_HEALTH=${RG_CHECKER_HEALTH:-http://127.0.0.1:7791/health}
 KEEP_RELEASES=3
 KEEP_DAILY=14
+KEEP_EVENT=5   # pre-update-*, pre-rollback-*, failed-update-* (newest by their timestamp)
 BACKUP_STALE_MIN=2160   # 36 hours
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 
@@ -80,7 +82,9 @@ Usage: rosgrader <command>
   logs [web|relay|checker] [journalctl flags]
                          journal of the rosgrader units (default: all three, last 100 lines)
   backup [--daily]       immediate database backup (manual-*, never pruned); --daily is what the timer runs
-                         (daily-*, newest $KEEP_DAILY kept)
+                         (daily-*, newest $KEEP_DAILY kept; also the newest $KEEP_EVENT update/rollback copies)
+  export [--out FILE] | import FILE [--force] [--no-tailscale] | tailscale up|serve [--no-funnel] | status|down
+                         move to another machine; the app's own Tailscale node (docs/runbooks/move-server.md)
   recover                finish the rollback of an update that crashed mid-way (uses the lock's record)
   unlock                 clear a stale lock once you have checked nothing is left to undo
   --help                 this text
@@ -154,10 +158,13 @@ set_phase() {
   log "phase: $1"
 }
 
+# The pid of a live daily cleanup (the web app's cleanup.lock); fails when there is none or it is stale (left alone).
+cleanup_pid() { local p; p=$(sed -n 's/^pid=//p' "$CLEANUP_LOCK/state" 2>/dev/null | head -n 1 || true); [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && echo "$p"; }
+
 acquire_lock() {
+  local pid phase
   mkdir -p "$SHARED"
   if ! mkdir "$LOCK" 2>/dev/null; then
-    local pid phase
     pid=$(lock_field pid)
     phase=$(lock_field phase)
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then die "another rosgrader update is running (pid $pid)"; fi
@@ -170,6 +177,7 @@ acquire_lock() {
         die "a previous update (target $(lock_field target)) did not finish; it was in phase '$phase', so it is half-done: the services may be stopped and the database may already be migrated. Run 'rosgrader recover' to return to $(lock_field previous) with the database as it was before the update (a copy of the database as it is now is kept first). Check $LOG. Only use 'rosgrader unlock' if you have checked by hand that nothing is left to undo." ;;
     esac
   fi
+  if pid=$(cleanup_pid); then rm -rf -- "$LOCK"; die "the daily cleanup is running (pid $pid); try again in a minute"; fi
   LOCK_HELD=1
   set_phase started
 }
@@ -281,12 +289,14 @@ sync_units() {
   if [ "$changed" = 1 ]; then sctl daemon-reload; log "unit files updated from $(basename "$rel")"; fi
 }
 
-# Replace the installed CLI with the release's copy (rename, so a running copy is untouched).
+# Install the release's CLI (rename, so a running copy is untouched); rosgrader-move first, as rosgrader execs it.
 sync_cli() {
-  local src=$1/deploy/bin/rosgrader
-  [ -f "$src" ] || return 0
+  local f
   mkdir -p "$BIN_DIR"
-  install -m 755 "$src" "$BIN_DIR/rosgrader.new" && mv -f -- "$BIN_DIR/rosgrader.new" "$BIN_DIR/rosgrader"
+  for f in rosgrader-move rosgrader; do
+    [ -f "$1/deploy/bin/$f" ] || continue
+    install -m 755 "$1/deploy/bin/$f" "$BIN_DIR/$f.new" && mv -f -- "$BIN_DIR/$f.new" "$BIN_DIR/$f" || return 1
+  done
 }
 
 # ---- build ------------------------------------------------------------------------------------------------------
@@ -319,12 +329,22 @@ prune_releases() {
   done
 }
 
-# Only daily-* is pruned; manual-*, pre-update-*, pre-rollback-* and failed-update-* are kept.
-prune_daily() {
-  local f n=0
-  for f in $(ls -1 "$BACKUPS" 2>/dev/null | grep -E '^daily-.*\.sqlite$' | sort -r); do
-    n=$((n + 1))
-    if [ "$n" -gt "$KEEP_DAILY" ]; then rm -f -- "${BACKUPS:?}/$f"; fi
+# Keep the newest KEEP_DAILY daily-*, the newest KEEP_EVENT pre-update/pre-rollback/failed-update (by name timestamp),
+# every manual-*, and always the restore point's backup. Names not matching these exact patterns are never touched.
+prune_backups() {
+  local rp f n re keep
+  rp=$(rp_field backup)
+  rp=${rp##*/}
+  rp=${rp%.files}
+  for re in "daily-[0-9]{8}-[0-9]{6}\.sqlite:$KEEP_DAILY" \
+    "(pre-update|pre-rollback|failed-update)-(none|v[0-9]+\.[0-9]+\.[0-9]+)-to-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}-[0-9]{6}\.sqlite(\.files)?:$KEEP_EVENT"; do
+    keep=${re##*:}
+    n=0
+    # X.sqlite and its X.sqlite.files fallback are one event: counted, kept and removed together.
+    for f in $(ls -1 "$BACKUPS" 2>/dev/null | grep -E "^(${re%:*})\$" | sed 's/\.files$//' | sort -u | sed -E 's/^(.*-([0-9]{8}-[0-9]{6})\.sqlite)$/\2 \1/' | sort -r | cut -d' ' -f2); do
+      n=$((n + 1))
+      if [ "$n" -gt "$keep" ] && [ "$f" != "$rp" ]; then rm -rf -- "${BACKUPS:?}/$f" "${BACKUPS:?}/$f.files"; fi
+    done
   done
 }
 
@@ -519,6 +539,7 @@ cmd_update() {
   info "updated to $target (sha $(git_sha "$rel"))"
   sync_cli "$rel" || warn "could not install the new rosgrader command; the old one stays"
   prune_releases || warn "pruning old releases failed; they stay on disk"
+  prune_backups || warn "pruning old backups failed; they stay on disk"
 }
 
 # ---- rollback ---------------------------------------------------------------------------------------------------
@@ -598,6 +619,7 @@ cmd_rollback() {
   if wait_healthy; then
     KEEP_LOCK=0
     info "rolled back to $prev"
+    prune_backups || warn "pruning old backups failed; they stay on disk"
   else
     warn "rolled back to $prev but the health check fails. The lock stays; inspect: rosgrader status, rosgrader logs"
     return 1
@@ -651,18 +673,32 @@ backup_health() {
   fi
 }
 
+# The web app's daily cleanup writes $DATA/retention-last.json; read it with sed only and print nothing raw from it.
+cleanup_status() {
+  local f=$DATA/retention-last.json json at bytes skipped extra=""
+  if [ ! -f "$f" ]; then echo "cleanup: no run yet (daily at 04:00, in the web app)"; return 0; fi
+  json=$(tr -d '\n' <"$f")
+  at=$(printf '%s' "$json" | sed -n 's/.*"finishedAt"[[:space:]]*:[[:space:]]*"\([0-9TZ:.+-]*\)".*/\1/p')
+  bytes=$(printf '%s' "$json" | sed -n 's/.*"bytesFreed"[[:space:]]*:[[:space:]]*\([0-9]\{1,18\}\).*/\1/p')
+  skipped=$(printf '%s' "$json" | sed -n 's/.*"skipped"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tr -cd 'A-Za-z0-9 ._-')
+  if printf '%s' "$json" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*false'; then extra=", FAILED"; fi
+  [ -z "$skipped" ] || extra="$extra (skipped: $skipped)"
+  echo "cleanup: last run ${at:-unknown}, freed $(awk -v b="${bytes:-0}" 'BEGIN { split("B KiB MiB GiB TiB", u); for (i = 1; b >= 1024 && i < 5; i++) b /= 1024; printf (i == 1 ? "%d %s" : "%.1f %s"), b, u[i] }')$extra"
+}
+
 cmd_status() {
   local cur bad=0 unit state
   cur=$(current_version)
   echo "version: ${cur:-not deployed}"
-  for unit in rosgrader-web rosgrader-relay rosgrader-checker rosgrader-backup.timer; do
+  for unit in rosgrader-web rosgrader-relay rosgrader-checker rosgrader-backup.timer rosgrader-tailscaled; do
     state=$(sctl is-active "$unit" 2>/dev/null || true)
     printf '  %-26s %s\n' "$unit" "${state:-unknown}"
-    case $unit in *.timer) ;; *) [ "$state" = active ] || bad=1 ;; esac
+    case $unit in *.timer | rosgrader-tailscaled) ;; *) [ "$state" = active ] || bad=1 ;; esac
   done
   echo "health:"
   check_health verbose || bad=1
   backup_health
+  cleanup_status
   if [ -d "$LOCK" ]; then echo "WARNING: an update lock exists (phase $(lock_field phase)); see 'rosgrader recover'"; fi
   echo "disk:"
   for d in "$RELEASES" "$DATA" "$BACKUPS"; do
@@ -683,18 +719,27 @@ cmd_logs() {
 }
 
 cmd_backup() {
-  local cur dest kind=manual
+  local cur dest kind=manual pid
   [ "${1:-}" = "--daily" ] && kind=daily
   cur=$(current_version)
   [ -n "$cur" ] || die "nothing is deployed"
   [ -f "$DB" ] || die "no database yet at $DB"
   [ ! -d "$LOCK" ] || die "an update or rollback is in progress (or was interrupted; see 'rosgrader status'); not backing up a database in flux"
+  if pid=$(cleanup_pid); then die "the daily cleanup is running (pid $pid); try again in a minute"; fi
   mkdir -p "$BACKUPS"
   dest=$BACKUPS/$kind-$(file_stamp).sqlite
   dbtool "$RELEASES/$cur" backup "$DB" "$dest" || die "backup failed"
   rm -f -- "$BACKUP_FAILED"
-  if [ "$kind" = daily ]; then prune_daily; fi
+  if [ "$kind" = daily ]; then prune_backups; fi
   info "backup written: $(basename "$dest")"
+}
+
+exec_move() { # export / import / tailscale live in the sibling rosgrader-move (this file is near its size limit)
+  local self=$0
+  case $self in */*) ;; *) self=$(command -v -- "$self" || echo "$self") ;; esac
+  while [ -L "$self" ]; do case $(readlink "$self") in /*) self=$(readlink "$self") ;; *) self=$(dirname "$self")/$(readlink "$self") ;; esac; done
+  [ -x "${self%/*}/rosgrader-move" ] || die "rosgrader-move is not installed next to $self; run deploy/bin/rosgrader-move from a checkout"
+  exec "${self%/*}/rosgrader-move" "$@"
 }
 
 main() {
@@ -711,6 +756,7 @@ main() {
     backup) cmd_backup "$@" ;;
     recover) cmd_recover ;;
     unlock) cmd_unlock ;;
+    export | import | tailscale) exec_move "$cmd" "$@" ;;
     --help | -h | help) usage ;;
     *) usage >&2; exit 2 ;;
   esac
