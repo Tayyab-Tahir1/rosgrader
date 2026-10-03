@@ -1,4 +1,5 @@
 import { getDb } from "@/lib/db/db";
+import { runNotifyChecks } from "@/lib/notify/tick";
 import { notifyGovernance } from "./notify";
 import { processOutbox } from "./outbox";
 
@@ -21,6 +22,12 @@ export function runMailPass(): Promise<unknown> {
   s.running = (async () => {
     try {
       notifyGovernance(getDb());
+      try {
+        runNotifyChecks(getDb());
+      } catch (error) {
+        // the review / deadline checks never hold up delivery of what is already queued
+        console.error("[notify] checks failed:", error instanceof Error ? error.message : "unknown error");
+      }
       const r = await processOutbox(getDb());
       if (r.sent || r.failed) console.info(`[mail] pass: ${r.sent} sent, ${r.failed} failed, ${r.retrying} to retry`);
     } catch (error) {

@@ -14,6 +14,7 @@ import { getDb } from "@/lib/db/db";
 import { allocations } from "@/lib/db/schema";
 import { formatPoints } from "@/lib/grades/score";
 import { type CopyBadge, copyBadges } from "@/lib/grades/similarity";
+import { effectiveGradeBy } from "@/lib/notify/grade-by";
 import { cn } from "@/lib/utils";
 import { notFoundOn, taskIdParam } from "../../_lib/context";
 import { syncIfStale } from "../../_lib/sync";
@@ -79,6 +80,7 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
   } catch (error) {
     notFoundOn(error);
   }
+  const gradeBy = effectiveGradeBy({ dueAt: task.dueAt, gradeByAt: task.gradeByAt });
   const filter = FILTERS.find((f) => f.key === sp.show)?.key ?? "all";
   const hideBefore = sp.before === "hide";
   const shown = arrangeQueue(rows, { filter, hideGradedBefore: hideBefore });
@@ -106,7 +108,8 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
         description={
           <>
             {user.fullName}&apos;s students for {task.title}
-            {task.dueAt ? `, due ${shortDateTime(task.dueAt)}` : ""}. Checks run when you open a student.
+            {task.dueAt ? `, due ${shortDateTime(task.dueAt)}` : ""}
+            {gradeBy && <span data-testid="grade-by">; grade by {shortDate(gradeBy)}</span>}. Checks run when you open a student.
             {task.courseStatus === "archived" && " This course is archived (read-only)."}
           </>
         }

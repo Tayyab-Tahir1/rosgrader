@@ -186,6 +186,8 @@ export const tasks = sqliteTable(
     syncedAt: timestamp("synced_at"),
     /** Set when the assignment vanished from Moodle; such tasks drop out of staleness, queues and distribution. */
     removedAt: timestamp("removed_at"),
+    /** S20: grade-by date (end of that Tallinn day); null = the Tallinn day 7 days after the due date (lib/notify/grade-by). */
+    gradeByAt: timestamp("grade_by_at"),
     createdAt: timestamp("created_at").notNull(),
   },
   (t) => [
@@ -754,7 +756,9 @@ export type RubricRow = typeof rubrics.$inferSelect;
 export type RubricVersionRow = typeof rubricVersions.$inferSelect;
 
 // S14: admins' Moodle connections (schema-access.ts). S19: workbook graders without an account and grades given
-// outside the app (schema-history.ts). S21: graders' own AI keys and their usage (schema-ai.ts).
+// outside the app (schema-history.ts). S20: in-app notifications and email preferences (schema-notify.ts).
+// S21: graders' own AI keys and their usage (schema-ai.ts).
 export * from "./schema-access";
 export * from "./schema-ai";
 export * from "./schema-history";
+export * from "./schema-notify";

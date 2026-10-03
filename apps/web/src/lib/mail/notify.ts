@@ -8,6 +8,7 @@ import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { adminRemovalProposals, allocations, grades, tasks, users } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { emailEnabled, setEmailPref } from "@/lib/notify/prefs";
 import { enqueueMail } from "./outbox";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -111,7 +112,7 @@ export function remindGraders(db: Db, actor: Actor, taskId: number, now: Date = 
           result.nothingLeft += 1;
           continue;
         }
-        if (g.remindersOptOut) {
+        if (!emailEnabled(tx, g.id, "grade_due")) {
           result.optedOut += 1;
           continue;
         }
@@ -133,12 +134,7 @@ export function remindGraders(db: Db, actor: Actor, taskId: number, now: Date = 
   );
 }
 
-/** Profile → Notifications: switch grading reminders on or off for yourself. */
+/** Switch grading reminders on or off for yourself (the `grade_due` email preference since S20). */
 export function setRemindersOptOut(db: Db, userId: number, optOut: boolean, now: Date = new Date()): void {
-  db.transaction((tx) => {
-    const user = tx.select({ id: users.id, active: users.active }).from(users).where(eq(users.id, userId)).get();
-    if (!user?.active) throw new DomainError("not_found", "Account not found");
-    tx.update(users).set({ remindersOptOut: optOut }).where(eq(users.id, userId)).run();
-    audit(tx, { actorId: userId, action: "user.reminders", target: `user:${userId}`, meta: { optOut } }, now);
-  });
+  setEmailPref(db, userId, "grade_due", !optOut, now);
 }
