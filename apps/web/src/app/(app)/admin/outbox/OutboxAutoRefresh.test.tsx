@@ -38,6 +38,17 @@ describe("OutboxAutoRefresh", () => {
     expect(refresh).toHaveBeenCalledTimes(0);
   });
 
+  it("a queue that refills after the cap starts fresh, without the Refresh notice", () => {
+    const { rerender } = render(<OutboxAutoRefresh active />);
+    act(() => void vi.advanceTimersByTime((MAX_REFRESHES + 1) * OUTBOX_REFRESH_MS));
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
+    rerender(<OutboxAutoRefresh active={false} />);
+    rerender(<OutboxAutoRefresh active />);
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    act(() => void vi.advanceTimersByTime(OUTBOX_REFRESH_MS));
+    expect(refresh).toHaveBeenCalledTimes(MAX_REFRESHES + 1);
+  });
+
   it("gives up after the cap and offers a Refresh button that starts it again", () => {
     render(<OutboxAutoRefresh active />);
     act(() => void vi.advanceTimersByTime((MAX_REFRESHES + 5) * OUTBOX_REFRESH_MS));

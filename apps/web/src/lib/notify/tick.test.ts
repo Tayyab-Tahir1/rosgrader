@@ -133,12 +133,24 @@ describe("review_waiting", () => {
     const w = world(1);
     makeGrade(db, w.task.id, w.s[0].id, w.grader.id, 8);
     runNotifyChecks(db, BEFORE);
-    // the student submits a new version; the grader re-grades it
-    db.update(submissions).set({ versionHash: "v2" }).where(and(eq(submissions.taskId, w.task.id), eq(submissions.studentId, w.s[0].id))).run();
+    // the student submits a new version: until the grader re-grades it, the task is not complete
+    db.update(submissions).set({ versionHash: "v2", timemodified: new Date(BEFORE.getTime() + 30_000) }).where(and(eq(submissions.taskId, w.task.id), eq(submissions.studentId, w.s[0].id))).run();
+    runNotifyChecks(db, new Date(BEFORE.getTime() + 60_000));
+    expect(mails("review_waiting")).toHaveLength(1);
     resubmit(w.task.id, w.s[0].id, w.grader.id, new Date(BEFORE.getTime() + 120_000));
     runNotifyChecks(db, new Date(BEFORE.getTime() + 180_000));
     runNotifyChecks(db, new Date(BEFORE.getTime() + 240_000));
     expect(mails("review_waiting")).toHaveLength(2);
+  });
+
+  it("an extension starting or ending on a graded student never re-fires it", () => {
+    const w = world(2);
+    for (const st of w.s) makeGrade(db, w.task.id, st.id, w.grader.id, 8);
+    runNotifyChecks(db, BEFORE);
+    db.update(submissions).set({ extensionUntil: at("2026-10-11T09:00:00Z") }).where(and(eq(submissions.taskId, w.task.id), eq(submissions.studentId, w.s[1].id))).run();
+    runNotifyChecks(db, new Date(BEFORE.getTime() + 60_000));
+    runNotifyChecks(db, at("2026-10-12T09:00:00Z"));
+    expect(mails("review_waiting")).toHaveLength(1);
   });
 
   it("grade saves after completion never re-fire it (re-saving every grade: still one mail)", () => {

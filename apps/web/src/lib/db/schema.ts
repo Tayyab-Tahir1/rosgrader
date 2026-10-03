@@ -221,7 +221,7 @@ export const tasks = sqliteTable(
     syncedAt: timestamp("synced_at"),
     /** Set when the assignment vanished from Moodle; such tasks drop out of staleness, queues and distribution. */
     removedAt: timestamp("removed_at"),
-    /** S20: grade-by date (end of that Tallinn day); null = due date + 7 days (lib/notify/grade-by). */
+    /** S20: grade-by date (end of that Tallinn day); null = the Tallinn day 7 days after the due date (lib/notify/grade-by). */
     gradeByAt: timestamp("grade_by_at"),
     createdAt: timestamp("created_at").notNull(),
   },

@@ -1,3 +1,4 @@
+import { SqliteError } from "better-sqlite3";
 import { and, eq, TransactionRollbackError } from "drizzle-orm";
 import { ZodError } from "zod";
 import { baseUrl } from "@/lib/auth/invites";
@@ -187,8 +188,9 @@ export function notify(db: Writer, event: NotifyEvent, now: Date = new Date()): 
       enqueueMail(db, user.email, spec.template as TemplateName, spec.data as TemplateData<TemplateName>, { createdBy: actorId, dedupeKey: d.dedupeKey }, now);
     } catch (error) {
       // A mail that cannot be queued (refused address or payload, missing secret key, …) never undoes the action that
-      // caused the event: the in-app row stays and the mail is skipped. Only a rollback request propagates.
-      if (error instanceof TransactionRollbackError) throw error;
+      // caused the event: the in-app row stays and the mail is skipped. A rollback request and any SQLite engine error
+      // (disk full, I/O) propagate: the action must not commit with its mail silently lost (the row is the dedupe source).
+      if (error instanceof TransactionRollbackError || error instanceof SqliteError) throw error;
       const reason = error instanceof DomainError ? error.code : error instanceof ZodError ? "invalid payload" : error instanceof Error ? error.message : "unknown error";
       console.error(`[notify] ${event.kind} mail to user ${d.userId} not queued: ${reason}`);
     }

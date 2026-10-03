@@ -12,7 +12,7 @@ interface Props {
   readOnly: boolean;
   /** The stored date (YYYY-MM-DD, Tallinn) or "" when the default applies. */
   value: string;
-  /** What applies when the field is empty ("15 Oct" = due date + 7 days), or null without a due date. */
+  /** What applies when the field is empty ("15 Oct": the Tallinn day 7 days after the due date), or null without a due date. */
   defaultLabel: string | null;
   save: (p: SettingsState, fd: FormData) => Promise<SettingsState>;
 }
@@ -41,7 +41,7 @@ export function GradeByForm({ taskId, readOnly, value, defaultLabel, save }: Pro
             <CalendarClock aria-hidden /> Save date
           </Button>
         </div>
-        <p className="text-xs text-ink-3">{defaultLabel ? `Empty = the due date + 7 days (${defaultLabel}).` : "Empty = no grade-by date (the task has no due date)."}</p>
+        <p className="text-xs text-ink-3">{defaultLabel ? `Empty = the Tallinn day 7 days after the due date, end of day (${defaultLabel}).` : "Empty = no grade-by date (the task has no due date)."}</p>
         {state.error && (
           <p role="alert" className="text-[0.8125rem] text-danger">
             {state.error}

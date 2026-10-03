@@ -18,6 +18,12 @@ export function OutboxAutoRefresh({ active }: { active: boolean }) {
   const router = useRouter();
   const [round, setRound] = useState(0);
   const [gaveUp, setGaveUp] = useState(false);
+  const [wasActive, setWasActive] = useState(active);
+  if (active !== wasActive) {
+    // a queue that refilled after an earlier give-up starts fresh (state adjusted while rendering, not in an effect)
+    setWasActive(active);
+    if (active) setGaveUp(false);
+  }
   useEffect(() => {
     if (!active) return;
     let count = 0;

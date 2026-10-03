@@ -88,7 +88,7 @@ export async function saveSettingsAction(_prev: SettingsState, formData: FormDat
   }
 }
 
-/** "Grade by" date: YYYY-MM-DD from the date input, or empty for the default (due date + 7 days). */
+/** "Grade by" date: YYYY-MM-DD from the date input, or empty for the default (the Tallinn day 7 days after the due date, end of day). */
 export async function saveGradeByAction(_prev: SettingsState, formData: FormData): Promise<SettingsState> {
   const admin = await requireAdmin();
   try {

@@ -21,7 +21,10 @@ export interface TaskProgress {
   notGraded: Map<number, number>;
   /** A student whose extension is still running has no grade yet. */
   extensionOpen: boolean;
-  /** "studentId:versionHash" of every needs-grading submission: what re-arms the completion message. */
+  /**
+   * "studentId:versionHash" of every submitted or reopened, non-stale submission, whatever its extension: what re-arms
+   * the completion message (an extension starting or ending never does).
+   */
   versions: string[];
 }
 
@@ -31,11 +34,11 @@ export function taskProgress(db: Pick<Db, "select">, task: Pick<Task, "id" | "co
   const subs = new Map(db.select().from(submissions).where(eq(submissions.taskId, task.id)).all().map((s) => [s.studentId, s]));
   const current = new Map(
     db
-      .select({ studentId: grades.studentId, status: grades.reviewStatus })
+      .select({ studentId: grades.studentId, status: grades.reviewStatus, updatedAt: grades.updatedAt })
       .from(grades)
       .where(and(eq(grades.taskId, task.id), eq(grades.isCurrent, true)))
       .all()
-      .map((g) => [g.studentId, g.status]),
+      .map((g) => [g.studentId, g]),
   );
   const done = new Set(
     db.select({ s: gradingMarks.studentId, done: gradingMarks.done }).from(gradingMarks).where(eq(gradingMarks.taskId, task.id)).all().filter((m) => m.done).map((m) => m.s),
@@ -44,14 +47,17 @@ export function taskProgress(db: Pick<Db, "select">, task: Pick<Task, "id" | "co
   const progress: TaskProgress = { needs: 0, waiting: 0, notGraded: new Map(), extensionOpen: false, versions: [] };
   for (const { id } of roster) {
     const s = subs.get(id);
-    const status = current.get(id);
-    const graded = (status !== undefined && status !== "returned") || done.has(id);
+    const grade = current.get(id);
+    const status = grade?.status;
+    // a grade counts only for the version it was given on: a newer Moodle submission needs a re-grade first
+    const forThisVersion = !grade || !s?.timemodified || grade.updatedAt.getTime() >= s.timemodified.getTime();
+    const graded = (status !== undefined && status !== "returned" && forThisVersion) || done.has(id);
+    if (s && !s.stale && (s.status === "submitted" || s.status === "reopened")) progress.versions.push(`${id}:${s.versionHash ?? ""}`);
     if (!graded && s?.extensionUntil && s.extensionUntil.getTime() > now.getTime() && !s.stale) progress.extensionOpen = true;
     const eligibility = eligibleForDistribution(s ? { status: s.status, extensionUntil: s.extensionUntil, graded: false, stale: s.stale } : null, now);
     if (eligibility.state !== "eligible") continue;
     progress.needs += 1;
-    progress.versions.push(`${id}:${s?.versionHash ?? ""}`);
-    if (status === "submitted") progress.waiting += 1;
+    if (status === "submitted" && forThisVersion) progress.waiting += 1;
     if (!graded) {
       const g = holder.get(id) ?? 0;
       progress.notGraded.set(g, (progress.notGraded.get(g) ?? 0) + 1);
