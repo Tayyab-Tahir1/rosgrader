@@ -8,7 +8,7 @@ import { confirmRotation } from "@/lib/allocation/drops";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocations, analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
+import { allocations, analysisRuns, courses, students, submissions, tasks } from "@/lib/db/schema";
 import { findArchiveTools } from "@/lib/files/archive-extract";
 import { submissionDir } from "@/lib/files/paths";
 import { MoodleClient } from "@/lib/moodle/client";
@@ -281,6 +281,20 @@ describe("solution files on open (S18)", () => {
     }
     expect(checks).toEqual([]);
     expect(db.select().from(analysisRuns).all()).toEqual([]);
+  });
+
+  it("an archived course still serves a file cached before S23 under its old (RLM) name, without Moodle", async () => {
+    const w = await world({ files: (id) => ({ name: `report‏_${id}.py`, body: Buffer.from("print('synthetic')\n") }) });
+    const legacy = cachedFile(w, 0); // the name the file was cached under before S23 (it keeps the RLM)
+    mkdirSync(path.dirname(legacy), { recursive: true });
+    writeFileSync(legacy, "print('synthetic')\n");
+    db.update(courses).set({ status: "archived" }).run();
+    for (const d of [deps(), deps(null)]) {
+      const r = await ensureSubmissionFiles(d, w.g, w.t.id, w.s[0].id);
+      expect(r).toMatchObject({ state: "ready" });
+    }
+    expect(moodleCalls).toBe(0);
+    expect(readdirSync(path.dirname(legacy)).filter((n) => !n.startsWith("."))).toEqual([`report_${w.s[0].id}.py`]);
   });
 
   it("a grader who graded this student before must confirm before anything is downloaded", async () => {

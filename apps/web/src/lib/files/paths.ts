@@ -30,10 +30,10 @@ export function submissionDir(dataDir: string, taskId: number, studentMoodleId: 
 }
 
 /** Assign each name a unique safe file name inside one directory (duplicates get `-2`, `-3`, …). */
-export function uniqueSafeNames(names: string[]): string[] {
+export function uniqueSafeNames(names: string[], segment: (name: string) => string = safeSegment): string[] {
   const seen = new Set<string>();
   return names.map((n) => {
-    const base = safeSegment(n);
+    const base = segment(n);
     let candidate = base;
     for (let i = 2; seen.has(candidate.toLowerCase()); i++) {
       const ext = path.extname(base);

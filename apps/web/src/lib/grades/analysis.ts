@@ -12,6 +12,7 @@ import { type CheckerReport, parseReport } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
 import { analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
 import { archiveSettled, type ArchiveTools, archiveViewState, findArchiveTools, OTHER_ARCHIVE, prepareArchiveView, viewSource } from "@/lib/files/archive-extract";
+import { adoptLegacyNames } from "@/lib/files/legacy-names";
 import { submissionDir, uniqueSafeNames } from "@/lib/files/paths";
 import { serviceAccess } from "@/lib/moodle/access/service";
 import type { MoodleClient } from "@/lib/moodle/client";
@@ -101,7 +102,9 @@ async function cachedPeers(db: Reader, dataDir: string, taskId: number, exceptSt
     const files = sub.files ?? [];
     if (moodleUserId === null || files.length !== 1 || sub.status === "new" || sub.stale) continue;
     const version = sub.versionHash ?? versionHashOf(files, sub.timemodified);
-    const file = path.join(submissionDir(dataDir, taskId, moodleUserId, version), uniqueSafeNames([files[0].name])[0]);
+    const dir = submissionDir(dataDir, taskId, moodleUserId, version);
+    await adoptLegacyNames(dir, files);
+    const file = path.join(dir, uniqueSafeNames([files[0].name])[0]);
     if ((await stat(file).catch(() => null))?.size !== files[0].size) continue;
     // a peer's .rar / .7z is compared through its view zip, when it was opened before
     const view = OTHER_ARCHIVE.test(files[0].name) ? await archiveViewState({ path: file }) : null;
@@ -249,6 +252,7 @@ export async function cachedSubmission(
   if (!row || row.moodleUserId === null || files.length === 0) return null;
   const version = row.sub.versionHash ?? versionHashOf(files, row.sub.timemodified);
   const dir = submissionDir(dataDir, taskId, row.moodleUserId, version);
+  await adoptLegacyNames(dir, files);
   const names = uniqueSafeNames(files.map((f) => f.name));
   const out: { name: string; path: string }[] = [];
   for (const [i, f] of files.entries()) {

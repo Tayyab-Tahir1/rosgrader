@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { type Db, dataDir as defaultDataDir } from "@/lib/db/db";
 import { allocations, courses, students, submissions, tasks, users } from "@/lib/db/schema";
+import { adoptLegacyNames, markNamesCurrent } from "@/lib/files/legacy-names";
 import { isInside, submissionDir, uniqueSafeNames } from "@/lib/files/paths";
 import { DEFAULT_MAX_FILE_BYTES, type MoodleClient } from "./client";
 import { MoodleTransportError } from "./errors";
@@ -72,6 +73,7 @@ export async function fetchSubmissionFiles(
   const versionHash = row.sub.versionHash ?? versionHashOf(files, row.sub.timemodified);
   const root = deps.dataDir ?? defaultDataDir();
   const dir = submissionDir(root, row.sub.taskId, row.moodleUserId, versionHash);
+  await adoptLegacyNames(dir, files);
   const names = uniqueSafeNames(files.map((f) => f.name));
   const dest = (i: number) => path.join(dir, names[i]);
 
@@ -82,6 +84,7 @@ export async function fetchSubmissionFiles(
   }
 
   await mkdir(dir, { recursive: true });
+  await markNamesCurrent(dir, files);
   const out: FetchedFile[] = [];
   for (const [i, file] of files.entries()) {
     const target = dest(i);
