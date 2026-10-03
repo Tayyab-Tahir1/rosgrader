@@ -11,7 +11,7 @@ const user = { name: "Synthetic Admin", email: "admin@example.test", role: "admi
 describe("UserMenu on a narrow screen", () => {
   it("keeps the role badge out of the top bar below sm and shows it inside the menu there instead", async () => {
     render(<UserMenu user={user} profileHref="/profile" aboutHref="/about" signOut={<span>Sign out</span>} />);
-    const trigger = screen.getByRole("button", { name: "Account menu for Synthetic Admin" });
+    const trigger = screen.getByRole("button", { name: "Account menu for Synthetic Admin, Admin" });
     const inBar = trigger.querySelector("[data-role]")!;
     // display:none below sm, back from sm up (jsdom does no layout: the classes are the contract)
     expect(inBar.className).toMatch(/(^|\s)hidden(\s|$)/);
@@ -21,5 +21,10 @@ describe("UserMenu on a narrow screen", () => {
     const inMenu = screen.getByRole("menu").querySelector("[data-role='admin']")!;
     expect(inMenu).toHaveTextContent("Admin");
     expect(inMenu.className).toMatch(/(^|\s)sm:hidden(\s|$)/);
+  });
+
+  it("names the role in the button's accessible name, so screen readers hear it at every width", () => {
+    render(<UserMenu user={{ ...user, name: "Synthetic Grader", role: "grader" }} profileHref="/profile" aboutHref="/about" signOut={<span>Sign out</span>} />);
+    expect(screen.getByRole("button", { name: "Account menu for Synthetic Grader, Grader" })).toBeInTheDocument();
   });
 });

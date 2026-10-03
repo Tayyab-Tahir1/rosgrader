@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -75,4 +75,33 @@ test("unknown operations and missing arguments fail with usage", () => {
   const { rel } = fresh();
   assert.notEqual(tool(rel, "explode").code, 0);
   assert.notEqual(tool(rel, "level").code, 0);
+});
+
+test("migrate waits for another connection and still switches to WAL (busy_timeout is set before the WAL switch)", async () => {
+  const { rel, db } = fresh();
+  mkdirSync(path.dirname(db), { recursive: true });
+  // a database still in rollback-journal mode, as before the first migrate
+  const Database = requireFromWeb("better-sqlite3");
+  const setup = new Database(db);
+  setup.exec("create table t (x)");
+  setup.close();
+  // another process holds a read transaction for 1.5 s: switching to WAL needs the exclusive lock it blocks
+  const script = `const D = require(${JSON.stringify(requireFromWeb.resolve("better-sqlite3"))}); const d = new D(${JSON.stringify(db)}); d.exec("begin"); d.prepare("select count(*) from t").get(); console.log("held"); setTimeout(() => { d.exec("commit"); process.exit(0); }, 1500);`;
+  const holder = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  await new Promise((resolve, reject) => {
+    holder.stdout.once("data", resolve);
+    holder.once("error", reject);
+  });
+  const res = await new Promise((resolve) => {
+    const child = spawn("node", [TOOL, rel, "migrate", db], { stdio: ["ignore", "pipe", "pipe"] });
+    let err = "";
+    child.stderr.on("data", (c) => (err += c));
+    child.once("close", (code) => resolve({ code, err }));
+  });
+  assert.equal(res.code, 0, res.err);
+  assert.deepEqual(tool(rel, "level", db), { code: 0, out: String(JOURNAL_LEVEL), err: "" });
+  // without a wait SQLite need not fail: the WAL switch can silently keep the rollback journal
+  const check = new Database(db, { readonly: true });
+  assert.equal(check.pragma("journal_mode", { simple: true }), "wal");
+  check.close();
 });

@@ -3,6 +3,7 @@ import { stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
+import { isE2eSeamEnabled } from "@/lib/env/e2e-seam";
 import { analysisRuns } from "@/lib/db/schema";
 import { treeBytes } from "./disk";
 
@@ -22,11 +23,11 @@ export interface StorageUsage {
 }
 
 /**
- * e2e only (E2E_FAKE_DISK=1, never in production): `<DATA_DIR>/e2e-disk.json` = `{ "usedPercent": n }` stands in for
- * the real file system, so the 80 % banner can be shown without filling a disk.
+ * e2e only (E2E_FAKE_DISK=1 with isE2eSeamEnabled: never in production): `<DATA_DIR>/e2e-disk.json` =
+ * `{ "usedPercent": n }` stands in for the real file system, so the 80 % banner can be shown without filling a disk.
  */
 function fakeDisk(dataDir: string): DiskInfo | null {
-  if (process.env.E2E_FAKE_DISK !== "1" || process.env.NODE_ENV === "production") return null;
+  if (!isE2eSeamEnabled() || process.env.E2E_FAKE_DISK !== "1") return null;
   const file = path.join(dataDir, "e2e-disk.json");
   if (!existsSync(file)) return null;
   const usedPercent = Number((JSON.parse(readFileSync(file, "utf8")) as { usedPercent?: unknown }).usedPercent);

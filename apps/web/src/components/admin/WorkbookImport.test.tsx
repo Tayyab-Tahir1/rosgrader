@@ -86,4 +86,43 @@ describe("WorkbookImport", () => {
     expect(screen.getByRole("button", { name: /Apply/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Dry run/ })).toBeEnabled();
   });
+
+  it("always shows an Apply's outcome, even when the file or Replace changed while it ran (the server has written)", async () => {
+    let reply: (r: Response) => void = () => {};
+    const fetch = vi.fn(async (_url: string, init: { body: FormData }) =>
+      init.body.get("mode") === "apply" ? new Promise<Response>((r) => (reply = r)) : new Response(JSON.stringify(summary("dry-run")), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("FormData", BrowserLikeFormData);
+    const { container } = render(<WorkbookImport disabled={false} courseId={7} />);
+    await userEvent.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File(["synthetic"], "Grading.xlsx"));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Dry run/ })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Apply/ })));
+    // Replace toggled while the Apply is in flight
+    await act(async () => fireEvent.click(screen.getByRole("checkbox", { name: /Replace app allocations/ })));
+    const applied = { ...summary("apply"), applied: { codes: 1, allocations: 2, marks: 3, pending: 0, retired: 0 } };
+    await act(async () => reply(new Response(JSON.stringify(applied), { status: 200 })));
+    expect(screen.getByTestId("import-summary")).toHaveTextContent("Applied: 1 codes, 2 allocations, 3 done marks");
+    // and the dry run it used is spent: another Apply needs a new dry run
+    expect(screen.getByRole("button", { name: /Apply/ })).toBeDisabled();
+  });
+
+  it("always shows an Apply's error, even when the file changed while it ran", async () => {
+    let reply: (r: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: { body: FormData }) =>
+        init.body.get("mode") === "apply" ? new Promise<Response>((r) => (reply = r)) : new Response(JSON.stringify(summary("dry-run")), { status: 200 }),
+      ),
+    );
+    vi.stubGlobal("FormData", BrowserLikeFormData);
+    const { container } = render(<WorkbookImport disabled={false} courseId={7} />);
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await userEvent.upload(input, new File(["synthetic"], "Grading.xlsx"));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Dry run/ })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Apply/ })));
+    await userEvent.upload(input, new File(["other"], "Other.xlsx"));
+    await act(async () => reply(new Response(JSON.stringify({ error: "The workbook changed since the dry run" }), { status: 409 })));
+    expect(screen.getByRole("alert")).toHaveTextContent("The workbook changed since the dry run");
+  });
 });
