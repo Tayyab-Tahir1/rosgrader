@@ -18,13 +18,14 @@ async function signInAs(browser: Browser, email: string): Promise<Page> {
   return page;
 }
 
-/** The newest captured mail to `to`: its plain-text body (dev transport only). */
-async function capturedMail(to: string, nth = 0): Promise<{ subject: string; text: string }> {
+/** The `nth` captured mail to `to` (of one template, when given): its plain-text body (dev transport only). */
+async function capturedMail(to: string, nth = 0, template?: string): Promise<{ subject: string; text: string }> {
   let found: { subject: string; text: string } | undefined;
   await expect
     .poll(
       () => {
-        const rows = e2eDb().select().from(mailOutbox).where(eq(mailOutbox.toAddress, to)).orderBy(mailOutbox.id).all();
+        // graders also get notification mails (S20) from earlier specs: look at one template when asked
+        const rows = e2eDb().select().from(mailOutbox).where(eq(mailOutbox.toAddress, to)).orderBy(mailOutbox.id).all().filter((r) => !template || r.template === template);
         const row = rows[nth];
         if (row?.status === "sent" && row.devMessage) found = JSON.parse(row.devMessage);
         return Boolean(found);
@@ -147,7 +148,7 @@ test.describe("reminders and notifications", () => {
   test("Remind graders mails graders with students left; opting out in the profile skips them", async ({ browser }) => {
     const grader = await signInAs(browser, "grader.alpha@example.test");
     await grader.goto("/profile");
-    const box = grader.getByLabel(/Email me when an admin sends a grading reminder/);
+    const box = grader.getByLabel(/Grading-deadline reminders/);
     await expect(box).toBeChecked();
     await box.uncheck();
     await grader.getByRole("button", { name: "Save", exact: true }).click();
@@ -157,7 +158,7 @@ test.describe("reminders and notifications", () => {
     await admin.goto(`/admin/tasks/${demo.tasks.t2.id}/allocation`);
     await admin.getByRole("button", { name: "Remind graders" }).click();
     await expect(admin.getByTestId("remind-result")).toContainText("opted out");
-    const bravo = await capturedMail("grader.bravo@example.test");
+    const bravo = await capturedMail("grader.bravo@example.test", 0, "grading_reminder");
     expect(bravo.subject).toMatch(/left to grade for Task 2/);
     const rows = e2eDb().select().from(mailOutbox).where(eq(mailOutbox.toAddress, "grader.alpha@example.test")).all();
     expect(rows.filter((r) => r.template === "grading_reminder")).toHaveLength(0);
