@@ -314,3 +314,14 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   Fresh checkout merged with main: relay 154 · deploy 246 · release 22 · 1655 tests ×3 clocks · build · e2e 128 + 8.
 - **The v0.13 update on newpc must run with the system PATH once** (docs/runbooks/updates.md), because the old CLI
   does the update.
+
+## 2026-10-03 — S22 web follow-ups — ACCEPTED, merged (PR #28, `8a471c5`)
+- **Evidence (supervisor, fresh checkout merged with main)**: journal through 0022 · drizzle-kit "No schema changes" ·
+  deploy 246 · web lint/typecheck · 1676 tests ✓ (also under test:clock at 3 dates) · build ✓ · e2e 131 + 8 · CI green.
+- **Built**: the Excel dry-run fingerprint (file sha + canonical plan + Replace, re-checked in an IMMEDIATE
+  transaction, 409 `stale_dry_run`; late dry-run responses dropped); migration 0022 audit_log (target, action) index;
+  a shared `isE2eSeamEnabled`; the top bar fits at 320/375/390 px at S/M/L; the "database is locked" e2e flake fixed at
+  the root (busy_timeout first, settled DBs open without a write); rubric-sheet uses its keyboard paths; shared
+  POINTS_LIMIT.
+- **Review (Opus)**: MERGE-READY; LOW items → S22b. Also noticed: /admin/overview's matrix scrolls sideways at 320 px.
+- **Next**: S22b (review lows) in parallel with S25 (demo videos), then v0.13.0.
