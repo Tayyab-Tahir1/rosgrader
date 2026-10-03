@@ -220,3 +220,19 @@ Target: S1–S3 within ~3 days, S4–S5 ~2 days, S6–S7 ~1–2 days → MVP liv
    they can start in parallel right after S1 lands), fixture spec (rubrics of tasks 1/2/3.1 already extracted).
 3. Push, then hand you the exact cloud-session prompt for S1 and stop.
 4. Save a project memory (roles, hosting, decisions pointer).
+
+## v0.13 — finish (2026-10-03)
+User: finish everything without their intervention, then email them to test; demo videos for admin and grader;
+a short generic domain that works without Tailscale (GoDaddy → Cloudflare Tunnel). Safe mode stays on until the user
+says otherwise.
+
+| Session | Brief | Worker | Migration |
+|---|---|---|---|
+| Hotfix | sign-out always leaves the app → v0.12.1 | rosgrader-s13-portability | — |
+| S22 | docs/briefs/S22-followups-web.md | rosgrader-s19-history | 0022 |
+| S23 | docs/briefs/S23-followups-ops.md | rosgrader-s18-files | — |
+| S24 | docs/briefs/S24-custom-domain.md (after the hotfix) | rosgrader-s13-portability | — |
+| S25 | docs/briefs/S25-demo-videos.md (after S22–S24) | rosgrader-s21-comfort | — |
+
+Then: v0.13.0 → `rosgrader --update` on newpc → email the user. User-only steps: buy the domain, the Cloudflare
+account/login and the tunnel token, and turning safe mode off.
