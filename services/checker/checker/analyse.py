@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import stat
 import tempfile
 import time
 from pathlib import Path
@@ -18,6 +21,76 @@ from .submission import Submission
 from .unpack import Limits, Unpacked, UnpackError, sha256_of, unpack
 
 load_all()
+
+#: Prefix of every per-analysis temp dir; the stale sweep only ever touches dirs with it.
+WORK_PREFIX = "checker-"
+#: A temp dir older than this was left by a crash or a kill (an analysis is capped far below an hour).
+STALE_WORK_S = 3600
+
+
+def work_root() -> Path:
+    """The checker's own temp root (private, 0700): CHECKER_WORK_ROOT, else `<system tmp>/rosgrader-checker`.
+
+    Never inside CHECKER_DATA_ROOT: the web app owns `DATA_DIR/tmp` (it hands the checker input dirs there and removes
+    them itself), so nothing the checker sweeps can ever be one of those.
+    """
+    configured = Path(os.environ.get("CHECKER_WORK_ROOT") or Path(tempfile.gettempdir()) / "rosgrader-checker")
+    root = configured.parent.resolve() / configured.name
+    data = os.environ.get("CHECKER_DATA_ROOT")
+    if data:
+        data_root = Path(data).resolve()
+        if root == data_root or data_root in root.parents:
+            raise ValueError(f"the checker's work root must not be inside CHECKER_DATA_ROOT: {root}")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    # a shared /tmp: never follow a planted link, never use someone else's directory
+    st = root.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise ValueError(f"the checker's work root is not a directory owned by this user: {root}")
+    root.chmod(0o700)
+    return root
+
+
+def remove_tree(path: Path) -> None:
+    """rm -rf that first gives the owner rights back (unpacked modes may be 000); never follows symlinks."""
+    def grant(p: Path) -> None:
+        try:
+            st = p.lstat()
+        except OSError:
+            return
+        if stat.S_ISDIR(st.st_mode):
+            try:
+                p.chmod(0o700)
+                for child in p.iterdir():
+                    grant(child)
+            except OSError:
+                pass
+    grant(path)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def sweep_stale_work(max_age_s: float = STALE_WORK_S, now: float | None = None) -> int:
+    """Remove `checker-*` dirs older than `max_age_s` directly inside `work_root()` (lstat: links are never followed)."""
+    root = work_root()
+    now = time.time() if now is None else now
+    removed = 0
+    for entry in root.iterdir():
+        if not entry.name.startswith(WORK_PREFIX):
+            continue
+        try:
+            st = entry.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or now - st.st_mtime <= max_age_s:
+            continue
+        if entry.resolve().parent != root:
+            continue
+        remove_tree(entry)
+        removed += 1
+    return removed
 
 
 def _heading(spec: TaskSpec) -> str:
@@ -71,10 +144,10 @@ def _fingerprint_peers(peer_paths: list[Path], workdir: Path, limits: Limits) ->
 
 def analyse(task_id: str, submission: Path, peer_paths: list[Path] | None = None, build: bool = False,
             sandbox: SandboxConfig | None = None, runner: Runner | None = None,
-            limits: Limits | None = None) -> Report:
+            limits: Limits | None = None, tmp_root: Path | None = None) -> Report:
     spec = load_spec(task_id)
     limits = limits or Limits()
-    with tempfile.TemporaryDirectory(prefix="checker-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=WORK_PREFIX, dir=tmp_root or work_root(), ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
         t0 = time.monotonic()
         try:
