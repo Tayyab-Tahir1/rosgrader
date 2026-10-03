@@ -1,0 +1,85 @@
+WEBVTT
+
+1
+00:00:01.871 --> 00:00:10.363
+1. Open the invite link from the admin's email
+
+2
+00:00:10.363 --> 00:00:20.412
+1. Sign in with your TalTech account (here: the development sign-in, synthetic email)
+
+3
+00:00:20.412 --> 00:00:26.621
+You're in. A new grader has no students yet — we continue as Grader Alpha, who has some
+
+4
+00:00:26.621 --> 00:00:40.413
+2. My queue: your students for the task, what is left and what is done
+
+5
+00:00:40.413 --> 00:00:48.896
+3. Open a student: the files appear at once and the automatic checks run
+
+6
+00:00:48.896 --> 00:01:00.164
+3. The code from the package, with the check results next to it
+
+7
+00:01:00.164 --> 00:01:10.745
+3. Archives can be .zip or .rar — a .rar opens the same way
+
+8
+00:01:10.745 --> 00:01:25.372
+4. Possible copying: copied lines are highlighted — the checker only points, you decide
+
+9
+00:01:25.372 --> 00:01:37.067
+4. Compare side by side: the matching lines are highlighted per student
+
+10
+00:01:37.067 --> 00:01:46.396
+5. The grading sheet: the checks pre-fill what they can; “Needs you” lists the rest
+
+11
+00:01:46.396 --> 00:01:55.680
+6. Optional AI suggestions: get a free Google Gemini key in one click…
+
+12
+00:01:55.680 --> 00:02:02.974
+6. …paste it: it is tested and saved for you (this demo uses a fake key and a fake AI)
+
+13
+00:02:02.974 --> 00:02:19.924
+6. Ask for suggestions — names and codes are removed first; nothing is applied until you accept
+
+14
+00:02:19.924 --> 00:02:28.782
+6. Then answer what is left yourself, and write the comment to the student
+
+15
+00:02:28.782 --> 00:02:48.880
+7. Submit for review: check the summary, then confirm — the reviewing admin approves it
+
+16
+00:02:48.880 --> 00:02:59.580
+8. The admin returned it with a note: it is marked in your queue
+
+17
+00:02:59.580 --> 00:03:18.269
+8. Fix it and resubmit
+
+18
+00:03:18.269 --> 00:03:29.301
+9. Notifications: new students, returned grades and reminders, in one place
+
+19
+00:03:29.301 --> 00:03:41.034
+10. Profile: choose which emails you get…
+
+20
+00:03:41.034 --> 00:03:53.547
+10. …and the text size: Small, Medium or Large, saved to your account
+
+21
+00:03:53.547 --> 00:04:06.733
+That's it. Sign out from the account menu.

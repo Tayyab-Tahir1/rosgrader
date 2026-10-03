@@ -79,6 +79,12 @@ describe("proxy: installable app and static files (S13)", () => {
     expect(proxy(request("/manifest.webmanifest.evil")).headers.get("location")).toMatch(/\/login/);
   });
 
+  it("serves the demo videos for the public About page without a session — those exact files only", () => {
+    for (const name of ["admin", "grader"])
+      for (const ext of ["mp4", "vtt", "jpg"]) expect(proxy(request(`/demo/${name}.${ext}`)).headers.get("location"), `${name}.${ext}`).toBeNull();
+    for (const p of ["/demo", "/demo/", "/demo/other.mp4", "/demo/admin.mp4.evil", "/demo/../admin"]) expect(proxy(request(p)).headers.get("location"), p).toMatch(/\/login/);
+  });
+
   it("never sends Clear-Site-Data (in real Chrome it can hold the sign-out redirect back for a long time)", () => {
     for (const p of ["/login?signedout=1", "/login", "/logout", "/sw.js", "/manifest.webmanifest"]) expect(proxy(request(p)).headers.get("clear-site-data"), p).toBeNull();
     const rsc = new NextRequest(new URL("/login?signedout=1", "http://localhost:3000"), { headers: { RSC: "1" } });

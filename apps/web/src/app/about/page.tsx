@@ -14,6 +14,55 @@ const FACTS: [string, string][] = [
   ["Your data", "Stored on the course server. Secrets and tokens are encrypted; submissions are purged after the course ends."],
 ];
 
+const DEMOS = [
+  { name: "admin", title: "As an admin", summary: "Moodle, the grading sheet, the Excel import, students, invites, distribution, review, publishing (dry run), storage, text size." },
+  { name: "grader", title: "As a grader", summary: "Joining by invite, your queue, files and checks, copy evidence, the sheet with AI suggestions, submitting and resubmitting." },
+];
+
+/** "How to use ROSGrader": the two demo videos (synthetic course, safe mode), with their step chapters. */
+function HowTo() {
+  return (
+    <section aria-labelledby="howto-title" className="mt-12" data-testid="about-howto">
+      <h2 id="howto-title" className="text-lg font-semibold tracking-[-0.01em]">
+        How to use ROSGrader
+      </h2>
+      <p className="mt-1 max-w-[65ch] text-[0.8125rem] text-ink-2">
+        Two short walk-throughs on a made-up course — every name, code and email in them is invented, and the app is in safe mode, so nothing is sent anywhere.
+      </p>
+      <div className="mt-5 grid gap-6">
+        {DEMOS.map((d) => (
+          <figure key={d.name} className="grid gap-2" data-testid={`demo-${d.name}`}>
+            <video
+              controls
+              preload="none"
+              poster={`/demo/${d.name}.jpg`}
+              width={1440}
+              height={900}
+              aria-labelledby={`demo-${d.name}-title`}
+              aria-describedby={`demo-${d.name}-summary`}
+              className="aspect-[16/10] h-auto w-full rounded-[var(--panel-radius)] border border-rule bg-sunken">
+              <source src={`/demo/${d.name}.mp4`} type="video/mp4" />
+              <track kind="chapters" src={`/demo/${d.name}.vtt`} srcLang="en" label="Steps" default />
+              <a href={`/demo/${d.name}.mp4`}>Download the video (MP4)</a>
+            </video>
+            <figcaption className="text-[0.8125rem]">
+              <span id={`demo-${d.name}-title`} className="font-medium">
+                {d.title}
+              </span>{" "}
+              <span id={`demo-${d.name}-summary`} className="text-ink-2">
+                — {d.summary} The captions are in the picture; the steps are listed as chapters.
+              </span>{" "}
+              <a href={`/demo/${d.name}.mp4`} className="text-accent hover:underline" download>
+                Download
+              </a>
+            </figcaption>
+          </figure>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export default function AboutPage() {
   const facts: [string, string][] = [...FACTS, ["Version", formatVersion(appVersion(), { withSha: true })]];
   return (
@@ -37,6 +86,7 @@ export default function AboutPage() {
             </div>
           ))}
         </dl>
+        <HowTo />
         <MakerCredit className="mt-8 text-sm" />
       </main>
     </div>

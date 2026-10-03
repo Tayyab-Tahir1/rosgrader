@@ -3,8 +3,9 @@ import { SESSION_TTL_MS, secureCookies, sessionCookieName, sessionCookieOptions 
 import { buildCsp, newNonce } from "@/lib/security/csp";
 
 const PUBLIC_PREFIXES = ["/login", "/invite/", "/not-invited", "/about", "/mockup", "/logout", "/healthz"];
-/** The installable app (S13): exact paths only. */
-const PUBLIC_FILES = new Set(["/manifest.webmanifest", "/sw.js"]);
+/** The installable app (S13) and the demo videos the public About page shows (S25, synthetic data): exact paths only. */
+const DEMO_FILES = ["admin", "grader"].flatMap((name) => ["mp4", "vtt", "jpg"].map((ext) => `/demo/${name}.${ext}`));
+const PUBLIC_FILES = new Set(["/manifest.webmanifest", "/sw.js", ...DEMO_FILES]);
 
 function isPublic(pathname: string): boolean {
   if (PUBLIC_FILES.has(pathname)) return true;

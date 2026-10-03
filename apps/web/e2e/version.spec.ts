@@ -17,6 +17,22 @@ test("About shows the version with the git sha, without signing in", async ({ pa
   await expect(page.getByTestId("about-version")).toHaveText(/^v\d+\.\d+\.\d+/);
 });
 
+test("About shows the how-to videos, and their files load without signing in", async ({ page, request }) => {
+  await page.goto("/about");
+  const howTo = page.getByTestId("about-howto");
+  await expect(howTo.getByRole("heading", { name: "How to use ROSGrader" })).toBeVisible();
+  for (const name of ["admin", "grader"]) {
+    const video = howTo.getByTestId(`demo-${name}`).locator("video");
+    await expect(video).toHaveAttribute("poster", `/demo/${name}.jpg`);
+    await expect(video.locator("track[kind=chapters]")).toHaveAttribute("src", `/demo/${name}.vtt`);
+    for (const [ext, type] of [["mp4", "video/mp4"], ["vtt", "text/vtt"], ["jpg", "image/jpeg"]]) {
+      const res = await request.get(`/demo/${name}.${ext}`, { maxRedirects: 0 });
+      expect(res.status(), `/demo/${name}.${ext}`).toBe(200);
+      expect(res.headers()["content-type"]).toContain(type);
+    }
+  }
+});
+
 test("the footer of every signed-in page shows the version", async ({ browser }) => {
   seedCourse();
   const page = await (await newContext(browser)).newPage();
