@@ -75,6 +75,7 @@ test("builder demo: add an item, reorder it by keyboard, lint blocks publishing"
 
   // The live preview shows the new question.
   const preview = page.getByRole("complementary", { name: "Preview as grader" });
-  await preview.getByRole("tab", { name: /All/ }).click();
+  // Enter on the focused tab, not a click: on CI the click's "stable" wait stalled here too (see the Alt+↑ note above)
+  await preview.getByRole("tab", { name: /All/ }).press("Enter");
   await expect(preview.getByText("New question")).toBeVisible();
 });
