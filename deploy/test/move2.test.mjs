@@ -126,12 +126,39 @@ describe("env merge", () => {
     });
   }
 
-  test("look-alike keys that are not on the denylist are kept", async () => {
-    const env = "ROSGRADER_SECRET_KEY=x\nMY_PATH=/a\nHOMEPAGE=https://x\nRGB_THEME=dark\nPYTHONPATHS=y\n";
+  // Allowlist: only keys the apps, the relay, the checker and install.sh read are imported. Everything else is dropped
+  // and named in the report (never its value), e.g. PYTHONPYCACHEPREFIX + a planted .pyc ran code in the checker.
+  const UNKNOWN = ["PYTHONPYCACHEPREFIX", "PYTHONPLATLIBDIR", "PYTHONBREAKPOINT", "PYTHONSAFEPATH", "NODE_ICU_DATA",
+    "NODE_V8_COVERAGE", "NODE_PENDING_DEPRECATION", "TMPDIR", "TMP", "TEMP", "SSLKEYLOGFILE", "LANG", "LC_ALL", "TZ",
+    "UV_THREADPOOL_SIZE", "MALLOC_CONF", "FOO_BAR", "MY_PATH", "HOMEPAGE", "RGB_THEME", "PYTHONPATHS", "NEXT_PUBLIC_GIT_SHA"];
+  test("keys the apps do not read are dropped and listed as not imported, without their values", async () => {
+    const env = `ROSGRADER_SECRET_KEY=x\n${UNKNOWN.map((k) => `${k}=v-${k.toLowerCase()}-secret`).join("\n")}\n`;
     const res = await importArchive(craftArchive(path.join(sb.base, "craft"), goodMembers({ ...BASE_FILES, env })));
     assert.equal(res.code, 0, res.out);
     const merged = readFileSync(envPath(sb), "utf8");
-    for (const k of ["MY_PATH=/a", "HOMEPAGE=https://x", "RGB_THEME=dark", "PYTHONPATHS=y"]) assert.ok(merged.includes(`${k}\n`), k);
+    assert.match(merged, /^ROSGRADER_SECRET_KEY=x$/m);
+    for (const k of UNKNOWN) {
+      assert.doesNotMatch(merged, new RegExp(`^${k}=`, "m"), k);
+      assert.match(res.out, new RegExp(`not imported: ${k}$`, "m"), k);
+    }
+    assert.doesNotMatch(res.out, /-secret/, "values are never printed");
+  });
+
+  test("every key of the env examples and install.sh is imported (except the denied and instance keys)", async () => {
+    const root = path.join(path.dirname(new URL(import.meta.url).pathname), "../..");
+    const fromExample = (f) => readFileSync(path.join(root, f), "utf8").match(/^[A-Z][A-Z0-9_]*(?==)/gm) ?? [];
+    const fromInstall = [...readFileSync(path.join(root, "deploy/install.sh"), "utf8").matchAll(/ensure_key ([A-Z][A-Z0-9_]+) /g)].map((m) => m[1]).filter((k) => k !== "KEY");
+    const instance = ["DATA_DIR", "CHECKER_DATA_ROOT", "CHECKER_PORT", "CHECKER_URL", "ROSGRADER_RELAY_URL", "CHECKER_WORK_ROOT", "CHECKER_TASKS_DIR", "CHECKER_FORMS_DIR"];
+    const extra = ["GOOGLE_SA_JSON", "CHECKER_ANALYSE_TIMEOUT_S", "ROSGRADER_RETENTION_SCHEDULE"];
+    const keys = [...new Set([...fromExample("apps/web/.env.example"), ...fromExample("services/relay/.env.example"), ...fromInstall, ...extra])]
+      .filter((k) => k !== "ROSGRADER_DEV_LOGIN" && !instance.includes(k));
+    assert.ok(keys.length > 30, `found ${keys.length} keys`);
+    const env = `${keys.map((k) => `${k}=v`).join("\n")}\n`;
+    const res = await importArchive(craftArchive(path.join(sb.base, "craft"), goodMembers({ ...BASE_FILES, env })));
+    assert.equal(res.code, 0, res.out);
+    const merged = readFileSync(envPath(sb), "utf8");
+    for (const k of keys) assert.match(merged, new RegExp(`^${k}=v$`, "m"), k);
+    assert.doesNotMatch(res.out, /not imported/);
   });
 
   test("the checker's work, tasks and forms dirs are instance keys: taken from the target, dropped from the archive", async () => {

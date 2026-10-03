@@ -16,6 +16,7 @@
 set -euo pipefail
 set +x
 umask 077
+export LC_ALL=C
 
 ROOT=${ROSGRADER_ROOT:-$HOME/Projects/rosgrader}
 RELEASES=$ROOT/releases
@@ -38,8 +39,11 @@ TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 ITER=600000
 FORMAT='RGX1 openssl-aes-256-cbc-pbkdf2-sha256'
 INSTANCE_KEYS="DATA_DIR CHECKER_DATA_ROOT CHECKER_PORT CHECKER_URL ROSGRADER_RELAY_URL CHECKER_WORK_ROOT CHECKER_TASKS_DIR CHECKER_FORMS_DIR"
-# Keys an archive may never set: they would change what the services or this CLI execute or trust, or switch on
-# development / test behaviour.
+# Keys an archive may set: the ones the web app, the relay, the checker and install.sh read. Anything else (runtime knobs
+# such as PYTHONPYCACHEPREFIX, NODE_ICU_DATA or TMPDIR that change what gets loaded or where) is dropped on import.
+ALLOW_KEY_RE='^(ROSGRADER_[A-Z0-9_]+|RELAY_[A-Z0-9_]+|CHECKER_[A-Z0-9_]+|MOODLE_[A-Z0-9_]+|SMTP_[A-Z0-9_]+|MAIL_[A-Z0-9_]+|MS_(TENANT_ID|CLIENT_ID|CLIENT_SECRET|AUTHORITY)|GOOGLE_SA_JSON|DATA_DIR)$'
+# Second layer, checked first: keys an archive may never set (the whole archive is refused). They would change what
+# the services or this CLI execute or trust, or switch on development / test behaviour.
 DENY_KEY_RE='^(PATH|NODE_OPTIONS|NODE_PATH|NODE_ENV|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|LD_.*|DYLD_.*|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|PYTHONUSERBASE|PYTHONWARNINGS|BASH_ENV|ENV|HOME|SHELL|BROWSER|OPENSSL_CONF|OPENSSL_MODULES|GCONV_PATH|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|NODE_USE_ENV_PROXY|LOCPATH|HOSTALIASES|NODE_COMPILE_CACHE|NODE_REDIRECT_WARNINGS|PYTHONINSPECT|ROSGRADER_ROOT|ROSGRADER_DEV_LOGIN|ROSGRADER_E2E|ROSGRADER_AI_PRESET_BASE_URL_OVERRIDE|TEST_NOW|E2E_.*|RG_.*)$'
 MIN_TAILSCALE=1.60.0
 MAX_ITER=2000000   # an archive header may not make import run an unbounded key derivation
@@ -339,7 +343,9 @@ check_listing() {
   done < <(tar -tf "$tarf")
 }
 
-# Strict parse of the archived env: KEY=value lines (one per key), # comments, blank lines. Prints the kept lines.
+# Strict parse of the archived env: KEY=value lines (one per key), # comments, blank lines. Prints the kept lines;
+# the names of the keys not on the allowlist are collected in DROPPED.
+DROPPED=""
 parse_archived_env() {
   local line key seen=" " re='^[A-Z][A-Z0-9_]*=' no=0
   while IFS= read -r line || [ -n "$line" ]; do
@@ -354,6 +360,7 @@ parse_archived_env() {
     case $seen in *" $key "*) die "the archived env file sets $key twice; refusing the archive" ;; esac
     seen="$seen$key "
     case " $INSTANCE_KEYS " in *" $key "*) continue ;; esac
+    if ! [[ $key =~ $ALLOW_KEY_RE ]]; then DROPPED="$DROPPED $key"; continue; fi
     printf '%s\n' "$line"
   done <"$1"
 }
@@ -373,7 +380,7 @@ write_env() {
 }
 
 cmd_import() {
-  local file="" force=0 tailscale=1 x tag sha aside="" restore_ts=0 code=0
+  local file="" force=0 tailscale=1 x tag sha aside="" restore_ts=0 code=0 key
   while [ $# -gt 0 ]; do
     case $1 in
       --force) force=1; shift ;;
@@ -412,6 +419,7 @@ cmd_import() {
   [[ $tag =~ $TAG_RE ]] || die "the archive's VERSION does not name a release tag; refusing it"
   [[ $sha =~ ^([0-9a-f]{4,40}|unknown)$ ]] || sha=unknown
   parse_archived_env "$x/env" >"$STAGE/env.merged"
+  for key in $DROPPED; do info "not imported: $key"; done
 
   if [ -d "$x/tailscale" ]; then
     if [ "$tailscale" = 1 ]; then

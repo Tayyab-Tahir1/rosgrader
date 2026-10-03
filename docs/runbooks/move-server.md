@@ -22,8 +22,11 @@ locks), [`link-page/README.md`](../../link-page/README.md) (short link).
 
 On import, the env's **instance keys** (`DATA_DIR`, `CHECKER_DATA_ROOT`, `CHECKER_PORT`, `CHECKER_URL`,
 `ROSGRADER_RELAY_URL`, `CHECKER_WORK_ROOT`, `CHECKER_TASKS_DIR`, `CHECKER_FORMS_DIR`) come from the new machine's env,
-the one `install.sh` created; one the new env does not set is dropped, not copied from the archive. Everything else (secrets, mail,
-Moodle, `ROSGRADER_BASE_URL`, safe-mode settings) comes from the archive.
+the one `install.sh` created; one the new env does not set is dropped, not copied from the archive. The rest (secrets, mail,
+Moodle, `ROSGRADER_BASE_URL`, safe-mode settings) comes from the archive, but only keys the apps actually read:
+`ROSGRADER_*`, `RELAY_*`, `CHECKER_*`, `MOODLE_*`, `SMTP_*`, `MAIL_*`, `MS_TENANT_ID`, `MS_CLIENT_ID`,
+`MS_CLIENT_SECRET`, `MS_AUTHORITY` and `GOOGLE_SA_JSON`. Any other key is dropped, and the import prints
+`not imported: KEY` for it (never the value). Set such a key again by hand if you really need it.
 
 ## Stable address: the `rosgrader` Tailscale node
 
@@ -222,7 +225,8 @@ It does, in this order:
    `SHELL`, `ENV`, `BASH_ENV`, `BROWSER`, `NODE_OPTIONS`, `NODE_PATH`, `NODE_ENV`, `NODE_EXTRA_CA_CERTS`,
    `NODE_TLS_REJECT_UNAUTHORIZED`, `LD_*`, `DYLD_*`, `GCONV_PATH`, `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`,
    `PYTHONUSERBASE`, `PYTHONWARNINGS`, `OPENSSL_CONF`, `OPENSSL_MODULES`, `SSL_CERT_FILE`, `ROSGRADER_ROOT`,
-   `ROSGRADER_DEV_LOGIN`, `TEST_NOW`, any `E2E_*` or any `RG_*`.
+   `ROSGRADER_DEV_LOGIN`, `TEST_NOW`, any `E2E_*` or any `RG_*` (the full list is `DENY_KEY_RE` in
+   `deploy/bin/rosgrader-move`). Keys that are neither refused nor on the allowlist above are dropped, not refused.
 4. Asks you to type `MOVED` (step 4 above), unless you pass `--no-tailscale`. It refuses, before changing anything,
    while `rosgrader-tailscaled` is running on this machine, and (without `--force`) when `shared/tailscale` already
    holds a node state.
