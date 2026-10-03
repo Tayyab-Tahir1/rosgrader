@@ -86,7 +86,7 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
         <form action={runSave} className="grid gap-3 border-t border-rule p-3" data-testid="ai-add-key">
           <fieldset className="grid gap-1.5">
             <Label htmlFor="ai-provider">1. Provider</Label>
-            <NativeSelect id="ai-provider" name="provider" value={provider} onChange={(e) => setProvider(e.target.value)} className="w-64">
+            <NativeSelect id="ai-provider" name="provider" value={provider} onChange={(e) => setProvider(e.target.value)} className="w-full max-w-64">
               {presets.map((p) => (
                 <option key={p.id} value={p.id} disabled={p.disabled}>
                   {p.label}

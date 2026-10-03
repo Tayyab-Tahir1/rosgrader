@@ -38,7 +38,7 @@ export function QuickKeySetup({ compact = false, onSaved }: { compact?: boolean;
   return (
     <div className={cn("grid gap-3", compact ? "text-xs" : "text-[0.8125rem]")} data-testid="quick-key-setup">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <a href={GEMINI_KEY_URL} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ size: compact ? "sm" : "default" }), "gap-1.5")} data-testid="quick-key-get">
+        <a href={GEMINI_KEY_URL} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ size: compact ? "sm" : "default" }), "h-auto min-h-8 max-w-full shrink gap-1.5 py-1.5 text-left whitespace-normal")} data-testid="quick-key-get">
           <KeyRound aria-hidden className="size-4" /> Get your free key (Google Gemini)
           <ExternalLink aria-hidden className="size-3.5 opacity-80" />
           <span className="sr-only">(opens in a new tab)</span>

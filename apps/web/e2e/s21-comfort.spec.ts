@@ -139,9 +139,11 @@ test("Large text applies before the content paints and follows the account to a 
   // nothing overflows the page at Large
   await again.keyboard.press("Escape");
   await again.getByTestId("text-size-l").click();
+  // with the advanced key form open too: it is the widest part of the page
+  await again.getByTestId("ai-more-options").locator("summary").click();
   for (const width of [1440, 390]) {
     await again.setViewportSize({ width, height: 900 });
-    expect(await again.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(await pageOverflow(again), `sideways overflow at Large, ${width} px`).toEqual([]);
   }
   // the radio group is one tab stop; arrow keys move and choose
   await again.getByTestId("text-size-l").focus();
@@ -150,6 +152,18 @@ test("Large text applies before the content paints and follows the account to a 
   await expect(again.getByTestId("text-size-m")).toBeFocused();
   await expect(again.getByTestId("text-size-l")).toHaveAttribute("tabindex", "-1");
 });
+
+/** Elements sticking out past the page's right edge (empty when the page doesn't scroll sideways). */
+const pageOverflow = (page: Page) =>
+  page.evaluate(() => {
+    const html = document.documentElement;
+    if (html.scrollWidth <= html.clientWidth) return [];
+    const edge = html.clientWidth + 1;
+    return [...document.querySelectorAll("body *")]
+      .filter((el) => el.getBoundingClientRect().right > edge)
+      .slice(0, 8)
+      .map((el) => `${el.tagName.toLowerCase()}[${el.getAttribute("data-testid") ?? ""}] "${(el.textContent ?? "").trim().slice(0, 40)}" right=${Math.round(el.getBoundingClientRect().right)}`);
+  });
 
 /** The scroll box of a code viewer and the top of a line inside it, in viewport px. */
 const rowTop = (scope: Locator, line: number) => scope.locator(`[data-line="${line}"]`).evaluate((el) => el.getBoundingClientRect().top);
