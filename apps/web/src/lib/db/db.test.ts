@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,6 +33,53 @@ function seed(db: ReturnType<typeof openDb>) {
     .all();
   return { grader, task, student, now };
 }
+
+/** Another process takes the write lock on `file` and keeps it for `ms`; resolves once it holds it. */
+function holdWriteLock(file: string, ms: number): Promise<void> {
+  const script = `const D = require("better-sqlite3"); const d = new D(${JSON.stringify(file)}); d.exec("begin immediate; insert into app_settings (key, value, updated_at) values ('lock.probe', '1', 0)"); console.log("held"); setTimeout(() => { d.exec("rollback"); process.exit(0); }, ${ms});`;
+  const child = spawn(process.execPath, ["-e", script], { cwd: process.cwd(), stdio: ["ignore", "pipe", "inherit"] });
+  return new Promise((resolve, reject) => {
+    child.stdout.once("data", () => resolve());
+    child.once("error", reject);
+  });
+}
+
+describe("openDb and a writer in another process (the e2e tests write while the server writes)", () => {
+  const write = (db: ReturnType<typeof openDb>) => db.run(sql`insert into app_settings (key, value, updated_at) values ('lock.test', '1', 0)`);
+
+  it("waits busy_timeout for the lock: 5 s by default, longer when asked", () => {
+    const file = path.join(tempDir(), "rosgrader.sqlite");
+    expect(openDb(file).get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout).toBe(5000);
+    expect(openDb(file, { busyTimeoutMs: 30_000 }).get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout).toBe(30_000);
+  });
+
+  it("opening an already-migrated, already-settled database takes no write lock (a writer elsewhere does not block it)", async () => {
+    const file = path.join(tempDir(), "rosgrader.sqlite");
+    openDb(file);
+    await holdWriteLock(file, 1500);
+    const t = Date.now();
+    const db = openDb(file, { busyTimeoutMs: 200 });
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(db.get<{ n: number }>(sql`select count(*) n from app_settings`).n).toBeGreaterThan(0);
+  });
+
+  it("a write fails with “database is locked” when the lock outlasts busy_timeout, and succeeds when it does not", async () => {
+    const file = path.join(tempDir(), "rosgrader.sqlite");
+    openDb(file);
+    await holdWriteLock(file, 1500);
+    const short = openDb(file, { busyTimeoutMs: 300 });
+    let failure: unknown = null;
+    try {
+      write(short);
+    } catch (e) {
+      failure = e;
+    }
+    // drizzle wraps the driver's error; the cause is SQLite's
+    expect(String((failure as { cause?: unknown } | null)?.cause ?? failure)).toMatch(/database is locked/);
+    write(openDb(file, { busyTimeoutMs: 10_000 }));
+    expect(openDb(file).all(sql`select key from app_settings where key like 'lock.%'`)).toEqual([{ key: "lock.test" }]);
+  });
+});
 
 describe("openDb", () => {
   it("creates the SQLite file under DATA_DIR with WAL and runs migrations", () => {

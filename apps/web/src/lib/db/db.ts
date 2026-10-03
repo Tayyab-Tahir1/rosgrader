@@ -27,15 +27,19 @@ export function assertNoLegacyTasks(db: Db): void {
   }
 }
 
-/** Open (creating if needed) a SQLite database, enable WAL + foreign keys, and apply migrations. */
-export function openDb(file: string): Db {
+/**
+ * Open (creating if needed) a SQLite database, enable WAL + foreign keys, and apply migrations. A write waits up to
+ * `busyTimeoutMs` (default 5 s) for another connection's write lock before failing with "database is locked".
+ */
+export function openDb(file: string, opts: { busyTimeoutMs?: number } = {}): Db {
   if (file !== ":memory:") {
     mkdirSync(path.dirname(file), { recursive: true });
   }
   const sqlite = new Database(file);
+  // first, so every statement below (the WAL switch and the migrations included) waits rather than fails
+  sqlite.pragma(`busy_timeout = ${Math.max(0, Math.trunc(opts.busyTimeoutMs ?? 5000))}`);
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
-  sqlite.pragma("busy_timeout = 5000");
   const db = drizzle(sqlite, { schema });
   migrate(db, { migrationsFolder: MIGRATIONS_DIR });
   assertNoLegacyTasks(db);

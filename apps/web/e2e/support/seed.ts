@@ -17,11 +17,19 @@ import { updateTaskSettings } from "@/lib/grades/settings";
 
 let counter = 0;
 
-/** The e2e server's database, for assertions about what a request did (or did not) store. */
+let shared: ReturnType<typeof openDb> | null = null;
+
+/**
+ * The e2e server's database, for assertions about what a request did (or did not) store. One connection per worker,
+ * and a write waits up to 30 s for the server's write lock: on a loaded CI runner the server can hold it past the
+ * app's 5 s, and the test's write then failed with "database is locked".
+ */
 export function e2eDb() {
+  if (shared) return shared;
   const dir = process.env.E2E_DATA_DIR;
   if (!dir) throw new Error("E2E_DATA_DIR is not set (run through playwright.config.ts)");
-  return openDb(path.join(dir, "rosgrader.sqlite"));
+  shared = openDb(path.join(dir, "rosgrader.sqlite"), { busyTimeoutMs: 30_000 });
+  return shared;
 }
 
 /**
@@ -29,9 +37,7 @@ export function e2eDb() {
  * creates a new course with unique Moodle ids, so specs don't depend on each other's data.
  */
 export function seedCourse(opts: { name?: string; term?: string; base?: number } = {}): DemoCourse {
-  const dir = process.env.E2E_DATA_DIR;
-  if (!dir) throw new Error("E2E_DATA_DIR is not set (run through playwright.config.ts)");
-  const db = openDb(path.join(dir, "rosgrader.sqlite"));
+  const db = e2eDb();
   counter += 1;
   const stamp = (Date.now() % 1_000_000) * 10 + counter;
   return seedDemoCourse(db, { moodleCourseId: 50_000_000 + stamp, ...opts, base: opts.base ?? stamp * 100 });
@@ -43,7 +49,7 @@ export function seedCourse(opts: { name?: string; term?: string; base?: number }
  */
 export function seedScreensCourse(): DemoCourse {
   const demo = seedCourse({ base: 100 });
-  const db = openDb(path.join(process.env.E2E_DATA_DIR!, "rosgrader.sqlite"));
+  const db = e2eDb();
   const admin = { id: demo.admin.id, role: "admin" as const };
   const bravo = demo.graders[1];
   const theirs = db.select().from(allocations).where(and(eq(allocations.taskId, demo.tasks.t2.id), eq(allocations.graderId, bravo.id))).all();
@@ -66,7 +72,7 @@ const VARIANTS = ["good", "wrong-rate", "wrong-topic", "bonus", "param-topic", "
  */
 export function prepareReview(demo: DemoCourse, copies: number[] = [18]): { versionId: number } {
   const dir = process.env.E2E_DATA_DIR!;
-  const db = openDb(path.join(dir, "rosgrader.sqlite"));
+  const db = e2eDb();
   const admin = { id: demo.admin.id, role: "admin" as const };
   const t2 = demo.tasks.t2;
   // grades also go to the task's responses sheet (the in-memory fake sheet in the e2e server, E2E_FAKE_SHEETS=1)
@@ -96,7 +102,7 @@ export function prepareReview(demo: DemoCourse, copies: number[] = [18]): { vers
 
 /** Submit a complete grade (first option everywhere) for a student of a prepared Task 2, as that student's grader. */
 export function gradeForScreens(demo: DemoCourse, studentIndex: number): void {
-  const db = openDb(path.join(process.env.E2E_DATA_DIR!, "rosgrader.sqlite"));
+  const db = e2eDb();
   const t2 = demo.tasks.t2.id;
   const student = demo.students[studentIndex];
   const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, t2), eq(allocations.studentId, student.id))).get()!;
@@ -118,7 +124,7 @@ export function gradeForScreens(demo: DemoCourse, studentIndex: number): void {
  * at this moment) — for specs that exercise what comes after the review (Publish). The review flow itself has its own spec.
  */
 export function approveTaskGrades(taskId: number, reviewerId: number): number {
-  const db = openDb(path.join(process.env.E2E_DATA_DIR!, "rosgrader.sqlite"));
+  const db = e2eDb();
   const current = db.select().from(grades).where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true))).all();
   for (const g of current) markApproved(db, g.id, reviewerId);
   return current.length;
