@@ -91,7 +91,10 @@ export type ApproveVariant =
   | "outside"
   | "opacity"
   // The new UI's own number id (live 2026-10-03), with nothing else that could find it: no cue, no class, aria-live.
-  | "remotengc";
+  | "remotengc"
+  // The id holding more than the number (an sr-only duplicate), or shown but empty: the shape search decides (→ 47).
+  | "remotengcsr"
+  | "remotengcempty";
 
 export type LaunchMode = "redirect" | "html" | "bad_siteid" | "no_token";
 
@@ -238,6 +241,10 @@ function approveBlock(variant: ApproveVariant, n: string): string {
       return `${push}<div class="card-footer"><div>12</div></div>`;
     case "remotengc":
       return `<div id="idRemoteNGC_DisplaySign" aria-live="polite">${n}</div><div>12</div>${push}`;
+    case "remotengcsr":
+      return `<div id="idRemoteNGC_DisplaySign"><span>${n}</span><span class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">${n}</span></div><p>Open your Authenticator app, and enter the number shown to sign in.</p>`;
+    case "remotengcempty":
+      return `<div id="idRemoteNGC_DisplaySign" style="min-height:20px"> </div>${number}`;
     case "twonumbers":
       return `${number}<div>12</div>`;
     case "outside":
