@@ -13,7 +13,7 @@ import { findArchiveTools } from "@/lib/files/archive-extract";
 import { submissionDir } from "@/lib/files/paths";
 import { MoodleClient } from "@/lib/moodle/client";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { type Analyser, ARCHIVE_PENDING_MESSAGE, cachedSubmission, checkerInput, ensureAnalysis, ensureSubmissionFiles, MOODLE_AUTH_MESSAGE, NO_MOODLE_ACCESS_MESSAGE, viewableSubmission } from "./analysis";
+import { type Analyser, ARCHIVE_PENDING_MESSAGE, ARCHIVE_UNAVAILABLE_MESSAGE, cachedSubmission, checkerInput, ensureAnalysis, ensureSubmissionFiles, MOODLE_AUTH_MESSAGE, NO_MOODLE_ACCESS_MESSAGE, viewableSubmission } from "./analysis";
 
 const REPORT = { schema_version: "1", status: "ok", task_id: "task-2", checks: [], rubric: [], similarity: [], summary_markdown: "" };
 const BASE = "https://moodle.example.test";
@@ -260,7 +260,9 @@ describe("solution files on open (S18)", () => {
     const w = await world({ files: (id) => ({ name: `solution_${id}.rar`, body: rar }) });
     db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
     const r = await ensureAnalysis({ ...deps(), archiveTools: null }, w.g, w.t.id, w.s[0].id, "synthetic-token");
-    expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE });
+    // not "right now": nothing changes until an admin installs the tools
+    expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_UNAVAILABLE_MESSAGE });
+    expect(ARCHIVE_UNAVAILABLE_MESSAGE).toMatch(/^Archive viewing isn't available on this server/);
     expect(checks).toEqual([]);
     expect(db.select().from(analysisRuns).all()).toEqual([]);
   });

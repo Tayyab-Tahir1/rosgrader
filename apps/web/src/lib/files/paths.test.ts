@@ -40,6 +40,13 @@ describe("safeSegment: controls, bidi and idempotence", () => {
     expect(safeSegment("⁦.rosgrader")).toBe("rosgrader");
   });
 
+  it("bounding never starts inside a surrogate pair (the half emoji is dropped, not kept or replaced)", () => {
+    // 202 code units: the last 200 start with the low half of the first emoji
+    const name = `a${"😀".repeat(100)}b`;
+    expect(name.slice(-200).charCodeAt(0)).toBeGreaterThanOrEqual(0xdc00);
+    expect(safeSegment(name)).toBe(`${"😀".repeat(99)}b`);
+  });
+
   it("fuzz: f(f(x)) === f(x), never a leading dot, never a separator, control or bidi character", () => {
     // deterministic PRNG (mulberry32): the same 5000 names on every run
     let seed = 0x5eed2023;

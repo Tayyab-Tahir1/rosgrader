@@ -267,7 +267,8 @@ export class MoodleClient {
       await pipeline(Readable.fromWeb(res.body as WebReadableStream), limiter, createWriteStream(partPath, { flags: "wx" }));
       await rename(partPath, destPath);
     } catch (err) {
-      await rm(partPath, { force: true });
+      // EEXIST: the temp name was not ours (wx refused it), so it is not ours to remove either
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") await rm(partPath, { force: true });
       throw err;
     }
     return written;

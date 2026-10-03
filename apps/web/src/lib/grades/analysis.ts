@@ -51,6 +51,7 @@ export type AnalysisState =
   | { state: "no_submission" };
 
 export const ARCHIVE_PENDING_MESSAGE = "An archive in this submission could not be opened right now — the analysis runs again on the next open.";
+export const ARCHIVE_UNAVAILABLE_MESSAGE = "Archive viewing isn't available on this server, so the analysis does not run on this submission's archive — an admin can install the archive tools.";
 
 export const NO_SPEC_MESSAGE = "No automatic checks for this task yet — review the files and fill the sheet manually.";
 
@@ -173,7 +174,7 @@ export async function ensureAnalysis(
   const view = archivesSettled ? await viewSource(fetched.files, tools) : null;
   if (!view || view.pending.length > 0 || view.unavailable || view.transient) {
     deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
-    return { state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE };
+    return { state: "failed", runId: null, message: tools ? ARCHIVE_PENDING_MESSAGE : ARCHIVE_UNAVAILABLE_MESSAGE };
   }
   // a .rar / .7z goes to the checker as its repacked view zip; several files go as a clean dir of the student's own
   // files (the version dir also holds `.rosgrader/` and download leftovers)
