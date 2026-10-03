@@ -12,6 +12,7 @@ import {
   type Task,
   tasks,
 } from "@/lib/db/schema";
+import { notifySubmissionChanges, type SubmissionChange } from "@/lib/notify/submissions";
 import type { MoodleClient } from "./client";
 import { assertCourseWritable } from "./course-guard";
 import type { MoodleSubmission } from "./schemas";
@@ -238,6 +239,7 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
   }
 
   // --- submissions (latest attempt per student) ---
+  const changes: SubmissionChange[] = [];
   for (const [assignId, task] of taskByAssign) {
     const latest = new Map<number, MoodleSubmission>();
     for (const s of snap.submissions.get(assignId) ?? []) {
@@ -287,6 +289,7 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
       } else {
         tx.update(submissions).set(next).where(eq(submissions.id, existing.id)).run();
         result.submissions.updated += 1;
+        changes.push({ submissionId: existing.id, taskId: task.id, studentId, before: existing, after: next });
       }
     }
     tx.update(tasks).set({ syncedAt: now }).where(eq(tasks.id, task.id)).run();
@@ -298,6 +301,8 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
   }
 
   tx.update(courses).set({ lastSyncedAt: now }).where(eq(courses.id, course.id)).run();
+  // S20: the holding grader hears about resubmitted / reopened work (emit only).
+  notifySubmissionChanges(tx, changes, now);
   return result;
 }
 

@@ -65,6 +65,38 @@ export const TEMPLATES = {
     count: z.number().int().min(1),
     link: z.string().url(),
   }),
+  /** S20 notifications: students are identified by code only, never by name or email. */
+  students_assigned: z.object({
+    taskTitle: z.string(),
+    courseName: z.string(),
+    count: z.number().int().min(1),
+    gradeBy: iso.nullable(),
+    link: z.string().url(),
+  }),
+  submission_resubmitted: z.object({
+    studentCode: z.string(),
+    taskTitle: z.string(),
+    reopened: z.boolean(),
+    link: z.string().url(),
+  }),
+  review_waiting: z.object({
+    taskTitle: z.string(),
+    courseName: z.string(),
+    reason: z.enum(["complete", "grade_by"]),
+    waiting: z.number().int().min(0),
+    notGraded: z.number().int().min(0),
+    /** "Grader A: 3" lines for the grade-by message, at most 20. */
+    byGrader: z.array(z.string()).max(20),
+    link: z.string().url(),
+  }),
+  grade_due: z.object({
+    taskTitle: z.string(),
+    courseName: z.string(),
+    remaining: z.number().int().min(1),
+    gradeBy: iso,
+    stage: z.enum(["soon", "today"]),
+    link: z.string().url(),
+  }),
 } as const;
 
 export type TemplateName = keyof typeof TEMPLATES;
@@ -90,6 +122,11 @@ const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
 
 const fmtDate = (isoDate: string) =>
   new Date(isoDate).toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }) + " UTC";
+
+/** A course-local calendar date, "15 October 2026" (grade-by dates are whole Tallinn days). */
+const fmtDay = (isoDate: string) => new Date(isoDate).toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "Europe/Tallinn" });
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const PREFS_NOTE = "You can switch these emails off under Profile → Notifications.";
 
 interface Body {
   subject: string;
@@ -207,6 +244,53 @@ const RENDERERS: { [T in TemplateName]: (data: TemplateData<T>) => RenderedMail 
       subject: `${d.count} grade${d.count === 1 ? "" : "s"} waiting for your review`,
       paragraphs: [`${d.count} submitted grade${d.count === 1 ? "" : "s"} of ${d.courseName} wait${d.count === 1 ? "s" : ""} for your review.`],
       button: { label: "Open the review list", href: d.link },
+    }),
+  students_assigned: (d) =>
+    layout({
+      subject: `${plural(d.count, "new student")} to grade in ${d.taskTitle}`,
+      paragraphs: [
+        `You have ${plural(d.count, "new student")} to grade in ${d.taskTitle} (${d.courseName}).`,
+        ...(d.gradeBy ? [`Grade by ${fmtDay(d.gradeBy)}.`] : []),
+      ],
+      button: { label: "Open my queue", href: d.link },
+      afterButton: [PREFS_NOTE],
+    }),
+  submission_resubmitted: (d) =>
+    layout({
+      subject: d.reopened ? `Reopened: student ${d.studentCode}, ${d.taskTitle}` : `Resubmitted: student ${d.studentCode}, ${d.taskTitle}`,
+      paragraphs: [
+        d.reopened
+          ? `The submission of student ${d.studentCode} for ${d.taskTitle} was reopened in Moodle; a new version may follow.`
+          : `Student ${d.studentCode} submitted a new version of ${d.taskTitle}. Please check it again.`,
+      ],
+      button: { label: "Open my queue", href: d.link },
+      afterButton: [PREFS_NOTE],
+    }),
+  review_waiting: (d) =>
+    layout({
+      subject:
+        d.reason === "complete"
+          ? `${d.taskTitle} is fully graded: ${plural(d.waiting, "grade")} waiting for your review`
+          : `${d.taskTitle} is due today: ${plural(d.waiting, "grade")} waiting for your review`,
+      paragraphs:
+        d.reason === "complete"
+          ? [`Every submission of ${d.taskTitle} (${d.courseName}) is graded: ${plural(d.waiting, "grade")} waiting for your review.`]
+          : [
+              `${d.taskTitle} (${d.courseName}) is due today: ${plural(d.waiting, "grade")} waiting for your review, ${plural(d.notGraded, "student")} not graded yet.`,
+              ...(d.byGrader.length > 0 ? [`Not graded yet, by grader:\n${d.byGrader.map((l) => `• ${l}`).join("\n")}`] : []),
+            ],
+      button: { label: "Open the review list", href: d.link },
+      afterButton: [PREFS_NOTE],
+    }),
+  grade_due: (d) =>
+    layout({
+      subject:
+        d.stage === "today"
+          ? `Due today: ${plural(d.remaining, "student")} left in ${d.taskTitle}`
+          : `${plural(d.remaining, "student")} left in ${d.taskTitle}, due ${fmtDay(d.gradeBy)}`,
+      paragraphs: [`You have ${plural(d.remaining, "student")} left to grade in ${d.taskTitle} (${d.courseName}). Grade by ${fmtDay(d.gradeBy)}.`],
+      button: { label: "Open my queue", href: d.link },
+      afterButton: [PREFS_NOTE],
     }),
 };
 

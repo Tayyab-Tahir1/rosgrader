@@ -8,7 +8,8 @@ import { getDb } from "@/lib/db/db";
 import { AiProviderError, presetOf, resolveBaseUrl } from "@/lib/ai/providers";
 import { testAiKey } from "@/lib/ai/suggest";
 import { deleteAiKey, saveAiKey, setAiModel } from "@/lib/ai/vault";
-import { setRemindersOptOut } from "@/lib/mail/notify";
+import { EMAIL_KIND_INFO, EMAIL_KINDS } from "@/lib/notify/kinds";
+import { setEmailPrefs } from "@/lib/notify/prefs";
 
 export interface ProfileState {
   error?: string;
@@ -27,10 +28,14 @@ export async function saveGraderCode(_prev: ProfileState, formData: FormData): P
   return { saved: true };
 }
 
-export async function saveReminderPreference(_prev: ProfileState, formData: FormData): Promise<ProfileState> {
+/** Profile → Notifications: one checkbox per email kind; admin-only kinds are left alone for graders. */
+export async function saveNotificationPrefs(_prev: ProfileState, formData: FormData): Promise<ProfileState> {
   const user = await requireUser();
+  const prefs = Object.fromEntries(
+    EMAIL_KINDS.filter((k) => user.role === "admin" || !EMAIL_KIND_INFO[k].adminOnly).map((k) => [k, formData.get(`email.${k}`) === "on"]),
+  );
   try {
-    setRemindersOptOut(getDb(), user.id, formData.get("reminders") !== "on");
+    setEmailPrefs(getDb(), user.id, prefs);
   } catch (error) {
     if (error instanceof DomainError) return { error: error.message };
     throw error;
