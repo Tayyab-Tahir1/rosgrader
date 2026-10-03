@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { diskInfo, formatBytes, storageUsage } from "./usage";
 
@@ -25,6 +25,7 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(base, { recursive: true, force: true });
   delete process.env.E2E_FAKE_DISK;
+  vi.unstubAllEnvs();
 });
 
 describe("storage usage", () => {
@@ -41,7 +42,18 @@ describe("storage usage", () => {
     writeFileSync(path.join(dataDir, "e2e-disk.json"), JSON.stringify({ usedPercent: 85 }));
     expect((await diskInfo(dataDir))?.usedPercent).not.toBe(85);
     process.env.E2E_FAKE_DISK = "1";
+    vi.stubEnv("ROSGRADER_E2E", "1");
     expect((await diskInfo(dataDir))?.usedPercent).toBe(85);
+  });
+
+  it("never uses the e2e disk stand-in without ROSGRADER_E2E=1, nor with NODE_ENV=production", async () => {
+    writeFileSync(path.join(dataDir, "e2e-disk.json"), JSON.stringify({ usedPercent: 85 }));
+    process.env.E2E_FAKE_DISK = "1";
+    vi.stubEnv("ROSGRADER_E2E", "");
+    expect((await diskInfo(dataDir))?.usedPercent).not.toBe(85);
+    vi.stubEnv("ROSGRADER_E2E", "1");
+    vi.stubEnv("NODE_ENV", "production");
+    expect((await diskInfo(dataDir))?.usedPercent).not.toBe(85);
   });
 
   it("formats bytes for people", () => {
