@@ -3,8 +3,11 @@ import { SESSION_TTL_MS, secureCookies, sessionCookieName, sessionCookieOptions 
 import { buildCsp, newNonce } from "@/lib/security/csp";
 
 const PUBLIC_PREFIXES = ["/login", "/invite/", "/not-invited", "/about", "/mockup", "/logout", "/healthz"];
+/** The installable app (S13): exact paths only. */
+const PUBLIC_FILES = new Set(["/manifest.webmanifest", "/sw.js"]);
 
 function isPublic(pathname: string): boolean {
+  if (PUBLIC_FILES.has(pathname)) return true;
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(p.endsWith("/") ? p : `${p}/`));
 }
 
@@ -34,6 +37,10 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(url);
   }
   const response = nextWithCsp(request);
+  // a new worker version must be picked up at once
+  if (pathname === "/sw.js") response.headers.set("Cache-Control", "no-cache");
+  // signed out (logout redirects here): drop cached static assets too; cookies and stored preferences stay
+  if (pathname === "/login" && request.nextUrl.searchParams.get("signedout") === "1") response.headers.set("Clear-Site-Data", '"cache"');
   // Only on plain navigations: login/logout server actions (POST) set or clear the cookie themselves.
   if (token && request.method === "GET") {
     const expires = new Date(Date.now() + SESSION_TTL_MS);
@@ -42,6 +49,8 @@ export function proxy(request: NextRequest) {
   return response;
 }
 
+// Only real static locations skip the proxy (build assets, the icons, the favicon); any other path — even one ending in
+// .png — goes through the gate.
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|.*\\.(?:png|svg|jpg|ico|woff2?)$).*)"],
+  matcher: ["/((?!_next/static/|_next/image$|favicon\\.ico$|icon\\.svg$|icons/).*)"],
 };

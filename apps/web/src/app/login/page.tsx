@@ -11,6 +11,7 @@ import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { microsoftErrorMessage } from "@/lib/auth/microsoft/messages";
 import { signInOptions } from "@/lib/auth/signin-options";
 import { getDb } from "@/lib/db/db";
+import { InstallHint } from "@/components/pwa/InstallHint";
 import { DevLoginForm } from "./DevLoginForm";
 import { MicrosoftOnly } from "./MicrosoftOnly";
 import { RelayLogin } from "./RelayLogin";
@@ -62,6 +63,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         />
       )}
       {devMode && <DevLoginForm identities={DEV_IDENTITIES} invite={invite} next={next} />}
+      <InstallHint signedOut={params.signedout === "1"} />
     </AuthFrame>
   );
 }

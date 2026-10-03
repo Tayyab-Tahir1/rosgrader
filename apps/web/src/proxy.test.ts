@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { proxy } from "./proxy";
+import { config, proxy } from "./proxy";
 
 function request(path: string, method = "GET", cookie?: string, name = "rg_session") {
   const headers = new Headers(cookie ? { cookie: `${name}=${cookie}` } : {});
@@ -55,5 +55,32 @@ describe("proxy CSP", () => {
     expect(cspA).not.toBe(b.headers.get("content-security-policy"));
     const nonce = /'nonce-([^']+)'/.exec(cspA)?.[1];
     expect(a.headers.get("x-middleware-request-x-nonce")).toBe(nonce);
+  });
+});
+
+describe("proxy: installable app and static files (S13)", () => {
+  // Next compiles the matcher like a plain regex anchored at both ends (no named params are used).
+  const matched = (p: string) => new RegExp(`^${(config.matcher as string[])[0]}$`).test(p);
+
+  it("only real static locations skip the proxy; a made-up .png/.svg under /admin still goes through the gate", () => {
+    for (const p of ["/_next/static/chunks/a.js", "/_next/image", "/favicon.ico", "/icon.svg", "/icons/icon-192.png"]) expect(matched(p), p).toBe(false);
+    for (const p of ["/admin/x.png", "/review/1/2/file.svg", "/queue", "/x.jpg", "/icon.svg.png", "/sw.js", "/manifest.webmanifest"]) expect(matched(p), p).toBe(true);
+    const res = proxy(request("/admin/x.png"));
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toMatch(/\/login\?next=%2Fadmin%2Fx\.png/);
+  });
+
+  it("serves the manifest and the service worker without a session, the worker never from the HTTP cache", () => {
+    expect(proxy(request("/manifest.webmanifest")).headers.get("location")).toBeNull();
+    const sw = proxy(request("/sw.js"));
+    expect(sw.headers.get("location")).toBeNull();
+    expect(sw.headers.get("cache-control")).toBe("no-cache");
+    expect(proxy(request("/sw.js/x")).headers.get("location")).toMatch(/\/login/);
+    expect(proxy(request("/manifest.webmanifest.evil")).headers.get("location")).toMatch(/\/login/);
+  });
+
+  it("clears the browser cache (only the cache) on the signed-out login page", () => {
+    expect(proxy(request("/login?signedout=1")).headers.get("clear-site-data")).toBe('"cache"');
+    expect(proxy(request("/login")).headers.get("clear-site-data")).toBeNull();
   });
 });

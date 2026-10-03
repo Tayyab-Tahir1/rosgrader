@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/shell/AppShell";
+import { InstallHint } from "@/components/pwa/InstallHint";
 import { RoleBadge } from "@/components/shell/RoleBadge";
 import { requireUser } from "@/lib/auth/server";
 import { PRESETS } from "@/lib/ai/providers";
@@ -34,6 +35,7 @@ export default async function ProfilePage() {
             </div>
           ))}
         </dl>
+        <InstallHint />
         <GraderCodeForm current={user.graderCode} locked={user.role !== "admin" && !!user.graderCode} />
         <NotificationsForm remindersOn={!user.remindersOptOut} isAdmin={user.role === "admin"} />
         <AiAssistant presets={presets} saved={listAiKeys(db, user.id)} usage={usageSummary(db, user.id)} courseDefault={getAiDefaults(db)} />
