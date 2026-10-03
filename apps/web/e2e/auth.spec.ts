@@ -106,6 +106,20 @@ test("signing out from the user menu leaves the app with a full page load, and t
   await expect(page).toHaveURL(/\/login/);
 });
 
+test("a slow sign-out keeps the app covered, even after Escape closes the menu", async ({ page }) => {
+  await signInAsAdmin(page);
+  await page.route("**/*", async (route) => {
+    if (route.request().method() === "POST" && route.request().headers()["next-action"]) await new Promise((r) => setTimeout(r, 1_500));
+    await route.continue();
+  });
+  await page.getByRole("button", { name: /Account menu/ }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page.getByTestId("signing-out")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("signing-out")).toBeVisible();
+  await expect(page).toHaveURL(/\/login\?signedout=1$/, { timeout: 5_000 });
+});
+
 test("a sign-out request that fails still leaves the app: the sign-out page says so", async ({ page }) => {
   await signInAsAdmin(page);
   // server actions are POSTs with a Next-Action header; drop them as a dead network would
