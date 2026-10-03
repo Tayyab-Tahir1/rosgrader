@@ -17,6 +17,10 @@ import { ownAccess } from "@/lib/moodle/access/connections";
 import { MOODLE_CONNECTION_PATH, serviceAccess } from "@/lib/moodle/access/service";
 import { shortDateTime } from "../../_lib/view";
 import { addCourseAction, listMoodleCoursesAction, setArchivedAction, syncCourseAction } from "./actions";
+import { LoadAllButton, LoadSheetButton } from "./SheetLoaders";
+import { loadSavedSheetAction } from "./sheet-actions";
+import { statusLabel } from "@/lib/rubrics/sheet-status-label";
+import { type SheetStatus, taskSheetStatuses } from "@/lib/rubrics/task-sheet";
 
 export const metadata: Metadata = { title: "Tasks & courses" };
 
@@ -27,6 +31,17 @@ function Mapped({ value, label }: { value: string | null; label: string }) {
     </span>
   ) : (
     <span className="text-xs text-ink-3">not set</span>
+  );
+}
+
+const CHIP: Record<SheetStatus["kind"], string> = { sheet: "text-pass", points_missing: "text-warn", not_loaded: "text-ink-3", link_broken: "text-danger" };
+
+function SheetChip({ status }: { status: SheetStatus }) {
+  const label = statusLabel(status);
+  return (
+    <span className={`inline-block max-w-56 truncate align-middle text-xs ${CHIP[status.kind]}`} title={label}>
+      {label}
+    </span>
   );
 }
 
@@ -50,6 +65,9 @@ export default async function TasksPage() {
       subCounts.set(s.taskId, (subCounts.get(s.taskId) ?? 0) + 1);
   }
   const settings = new Map(ids.length ? db.select().from(taskSettings).where(inArray(taskSettings.taskId, ids)).all().map((s) => [s.taskId, s]) : []);
+  const sheets = taskSheetStatuses(db, ids);
+  const writable = course?.status === "active";
+  const unloaded = list.filter((t) => t.formUrl && sheets.get(t.id)?.kind === "not_loaded");
   const removed = course ? db.select().from(tasks).where(eq(tasks.courseId, course.id)).all().filter((t) => t.removedAt) : [];
 
   return (
@@ -122,6 +140,7 @@ export default async function TasksPage() {
                   <Th>Due</Th>
                   <Th className="text-right">Submitted</Th>
                   <Th>Grading form</Th>
+                  <Th>Sheet</Th>
                   <Th>Responses sheet</Th>
                   <Th>Check spec</Th>
                   <Th>Output</Th>
@@ -140,6 +159,14 @@ export default async function TasksPage() {
                     <Td>
                       <Mapped value={t.formUrl} label="Google Form" />
                     </Td>
+                    <Td data-testid="task-sheet-status">
+                      <SheetChip status={sheets.get(t.id) ?? { kind: "not_loaded" }} />
+                      {writable && t.formUrl && sheets.get(t.id)?.kind !== "sheet" && sheets.get(t.id)?.kind !== "points_missing" && (
+                        <span className="ml-1.5">
+                          <LoadSheetButton taskId={t.id} title={t.title} load={loadSavedSheetAction} />
+                        </span>
+                      )}
+                    </Td>
                     <Td>
                       <Mapped value={t.responsesSheetId} label={t.responsesSheetId ?? ""} />
                     </Td>
@@ -156,6 +183,7 @@ export default async function TasksPage() {
                 ))}
               </tbody>
             </Table>
+            {writable && <LoadAllButton tasks={unloaded.map((t) => ({ id: t.id, title: t.title }))} load={loadSavedSheetAction} />}
             {removed.length > 0 && (
               <p className="px-5 py-3 text-xs text-ink-3">Removed from Moodle (kept for history): {removed.map((t) => t.title).join(", ")}</p>
             )}

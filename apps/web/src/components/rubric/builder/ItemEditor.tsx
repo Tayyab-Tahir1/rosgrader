@@ -5,7 +5,7 @@ import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { addColumn, addRow, ITEM_LABELS, move, newId, removeColumn } from "@/lib/rubrics/builder-ops";
+import { addColumn, addRow, ITEM_LABELS, move, newId, quickFillGrid, removeColumn } from "@/lib/rubrics/builder-ops";
 import { type ChoiceItem, FIELD_ROLES, type FieldRole, type GridItem, isAnswerable, type Item, type Media, type TextItem } from "@/lib/rubrics/model";
 import { cn } from "@/lib/utils";
 import type { MediaUrl } from "../SheetMedia";
@@ -19,10 +19,30 @@ const ROLE_LABELS: Record<FieldRole, string> = {
   teacher_comment: "Comment to the teachers",
 };
 
+/** "Yes = +x / No = 0" for every row of a grid at once. */
+function QuickFill({ item, onChange, disabled }: { item: GridItem; onChange: (i: GridItem) => void; disabled?: boolean }) {
+  const id = useId();
+  const [x, setX] = useState(1);
+  const yes = item.columns.find((c) => /^\s*yes\s*$/i.test(c.label))?.label ?? item.columns[0]?.label ?? "first option";
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-testid="quick-fill">
+      <label htmlFor={id}>
+        Quick fill: “{yes}” =
+      </label>
+      <PointsInput label={`Quick fill points for ${yes}`} value={x} disabled={disabled} onChange={setX} id={id} />
+      <span>, every other option = 0, on all rows</span>
+      <Button variant="outline" size="xs" disabled={disabled || item.columns.length === 0} onClick={() => onChange(quickFillGrid(item, x))}>
+        Fill
+      </Button>
+    </div>
+  );
+}
+
 function GridEditor({ item, onChange, disabled }: { item: GridItem; onChange: (i: GridItem) => void; disabled?: boolean }) {
   const setRow = (i: number, patch: Partial<GridItem["rows"][number]>) => onChange({ ...item, rows: item.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
   return (
     <div className="grid gap-3">
+      <QuickFill item={item} onChange={onChange} disabled={disabled} />
       <div className="grid gap-1.5">
         <p className="text-xs text-ink-2">Options (columns)</p>
         <div className="flex flex-wrap items-center gap-1.5">

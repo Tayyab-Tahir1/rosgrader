@@ -12,6 +12,12 @@ import { availableSpecs } from "../../../../_lib/specs";
 import { TaskTabs } from "../TaskTabs";
 import { previewFormAction, saveGradeByAction, saveMappingAction, saveSettingsAction } from "./actions";
 import { GradeByForm } from "./GradeByForm";
+import { SheetPanel } from "./SheetPanel";
+import { loadSheetAction, updateFromLinkAction, putInUseAction } from "../../sheet-actions";
+import { eq } from "drizzle-orm";
+import { rubricVersions } from "@/lib/db/schema";
+import { getTaskRubricVersionId } from "@/lib/rubrics/repo";
+import { taskSheetStatuses } from "@/lib/rubrics/task-sheet";
 
 export const metadata: Metadata = { title: "Task settings" };
 
@@ -25,6 +31,10 @@ export default async function TaskSettingsPage({ params }: PageProps<"/admin/tas
     notFoundOn(error);
   }
   const settings = taskSettingsOf(getDb(), taskId);
+  const status = taskSheetStatuses(getDb(), [taskId]).get(taskId) ?? { kind: "not_loaded" as const };
+  const inUse = getTaskRubricVersionId(getDb(), taskId);
+  const rubricId = inUse ? getDb().select({ rubricId: rubricVersions.rubricId }).from(rubricVersions).where(eq(rubricVersions.id, inUse)).get()?.rubricId : undefined;
+  const readOnly = task.courseStatus === "archived";
   return (
     <>
       <PageHeader
@@ -41,6 +51,19 @@ export default async function TaskSettingsPage({ params }: PageProps<"/admin/tas
         saveMapping={saveMappingAction}
         saveSettings={saveSettingsAction}
         previewForm={previewFormAction}
+        loadSheet={loadSheetAction}
+        putInUse={putInUseAction}
+        sheetPanel={
+          <SheetPanel
+            taskId={taskId}
+            readOnly={readOnly}
+            status={status}
+            hasLink={!!task.formUrl}
+            editHref={rubricId ? `/admin/rubrics/${rubricId}/edit?v=${inUse}&task=${taskId}` : null}
+            update={updateFromLinkAction}
+            putInUse={putInUseAction}
+          />
+        }
       />
       <GradeByForm
         taskId={taskId}

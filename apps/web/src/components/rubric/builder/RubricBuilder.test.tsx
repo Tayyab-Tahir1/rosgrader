@@ -82,3 +82,60 @@ describe("RubricBuilder", () => {
     expect(labelled(container, "Sheet title")).toBeEnabled();
   });
 });
+
+describe("RubricBuilder points entry", () => {
+  const gridSheet = (): Rubric => ({
+    id: "1",
+    title: "Loaded from a form",
+    description: "",
+    version: 1,
+    status: "draft",
+    source: "google_form",
+    sections: [
+      {
+        id: "s-1",
+        title: "Criteria",
+        items: [
+          {
+            id: "i-1",
+            type: "grid",
+            title: "Criterion 1",
+            columns: [
+              { id: "c-0", label: "Yes" },
+              { id: "c-1", label: "No" },
+            ],
+            rows: ["Builds", "Runs", "Documented"].map((label, i) => ({ id: `r-${i}`, label, key: `Criterion 1 [${label}]`, keyNorm: `Criterion 1 [${label}]`, required: true, points: {} })),
+          },
+        ],
+      },
+    ],
+  });
+
+  it("starts with “No points yet”, and Yes = +x quick fill updates the maximum", () => {
+    render(<RubricBuilder initial={gridSheet()} editable onSave={ok} autosaveMs={60_000} />);
+    expect(screen.getByTestId("sheet-max")).toHaveTextContent("No points yet");
+    const fill = screen.getByTestId("quick-fill");
+    fireEvent.change(labelled(fill, "Quick fill: “Yes” ="), { target: { value: "2" } });
+    fireEvent.click(within(fill).getByRole("button", { name: "Fill" }));
+    expect(screen.getByTestId("sheet-max")).toHaveTextContent("Maximum 6 points");
+    expect(screen.getByRole("spinbutton", { name: "Row 2 points for Yes" })).toHaveValue(2);
+    expect(screen.getByRole("spinbutton", { name: "Row 2 points for No" })).toHaveValue(0);
+  });
+
+  it("clamps typed points to the allowed range (−1000…1000)", () => {
+    render(<RubricBuilder initial={gridSheet()} editable onSave={ok} autosaveMs={60_000} />);
+    const field = screen.getByRole("spinbutton", { name: "Row 1 points for Yes" });
+    fireEvent.change(field, { target: { value: "5000" } });
+    expect(field).toHaveValue(1000);
+    fireEvent.change(field, { target: { value: "-99999" } });
+    expect(field).toHaveValue(-1000);
+  });
+
+  it("Enter jumps from one points field to the next", () => {
+    render(<RubricBuilder initial={gridSheet()} editable onSave={ok} autosaveMs={60_000} />);
+    const first = screen.getByRole("spinbutton", { name: "Row 1 points for Yes" });
+    first.focus();
+    fireEvent.keyDown(first, { key: "Enter" });
+    expect(screen.getByRole("spinbutton", { name: "Row 1 points for No" })).toHaveFocus();
+  });
+});

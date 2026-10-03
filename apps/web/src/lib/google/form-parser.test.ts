@@ -198,4 +198,68 @@ describe("URLs and fetching", () => {
     ).rejects.toThrow(/HTTP 404/);
     expect(() => extractLoadData("<script>FB_PUBLIC_LOAD_DATA_ = [oops;</script>")).toThrow(/valid JSON/);
   });
+
+  describe("redirects are followed by hand, every hop checked before it is requested", () => {
+    const URL0 = `https://docs.google.com/forms/d/e/${ID}/viewform`;
+    const redirect = (location: string, status = 302) => new Response("moved", { status, headers: { location } });
+    const page = () => new Response(html(fixture("task-3.2").fbPublicLoadData));
+
+    it("never requests a redirect target outside Google Forms (http, loopback, ports, userinfo)", async () => {
+      for (const target of ["http://127.0.0.1/admin", "https://127.0.0.1/x", "https://docs.google.com:8443/forms/d/e/x/viewform", "https://user:pw@docs.google.com/forms", "https://internal.example.test/"]) {
+        const seen: string[] = [];
+        await expect(
+          fetchForm(URL0, async (url) => {
+            seen.push(url);
+            return redirect(target);
+          }),
+        ).rejects.toBeInstanceOf(FormParseError);
+        expect(seen).toEqual([URL0]);
+      }
+    });
+
+    it("a redirect to the Google sign-in page is “not public”", async () => {
+      await expect(fetchForm(URL0, async () => redirect("https://accounts.google.com/ServiceLogin?continue=x"))).rejects.toBeInstanceOf(FormNotPublicError);
+    });
+
+    it("follows forms.gle → docs.google.com (relative locations too) and refuses more than 5 hops", async () => {
+      const seen: string[] = [];
+      const form = await fetchForm("https://forms.gle/AbCdEf123", async (url) => {
+        seen.push(url);
+        if (url.startsWith("https://forms.gle/")) return redirect(URL0);
+        if (url === URL0) return redirect(`/forms/d/e/${ID}/viewform?usp=send_form`, 301);
+        return page();
+      });
+      expect(seen).toEqual(["https://forms.gle/AbCdEf123", URL0, `${URL0}?usp=send_form`]);
+      expect(form.formId).toBeTruthy();
+      let n = 0;
+      await expect(fetchForm(URL0, async () => redirect(`${URL0}?hop=${++n}`))).rejects.toThrow(/Too many redirects/);
+      expect(n).toBe(6);
+    });
+
+    it("checks the final host before the status, so an internal status never becomes a message", async () => {
+      const outside = Object.defineProperty(new Response("x", { status: 500 }), "url", { value: "https://intranet.example.test/" });
+      await expect(fetchForm(URL0, async () => outside)).rejects.toBeInstanceOf(FormNotPublicError);
+      await expect(fetchForm(URL0, async () => outside)).rejects.not.toThrow(/500/);
+    });
+
+    it("normalises forms.gle links: no port or userinfo, rebuilt as https://forms.gle/<path>", () => {
+      expect(normalizeFormUrl("https://forms.gle/AbCdEf123?x=1#y")).toBe("https://forms.gle/AbCdEf123");
+      expect(() => normalizeFormUrl("https://forms.gle:444/AbCdEf123")).toThrow(FormParseError);
+      expect(() => normalizeFormUrl("https://me@forms.gle/AbCdEf123")).toThrow(FormParseError);
+    });
+  });
+
+  it("gives up on a stalled or oversized response, and reports network errors as a form error", async () => {
+    const url = `https://docs.google.com/forms/d/e/${ID}/viewform`;
+    const stalled = (_: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+    await expect(fetchForm(url, stalled, { timeoutMs: 20 })).rejects.toThrow(/did not answer in time/);
+    await expect(fetchForm(url, async () => new Response("x".repeat(64), { headers: { "content-length": "64" } }), { maxBytes: 32 })).rejects.toThrow(/too large/);
+    await expect(fetchForm(url, async () => new Response("x".repeat(64)), { maxBytes: 32 })).rejects.toThrow(/too large/);
+    await expect(
+      fetchForm(url, async () => {
+        throw new TypeError("fetch failed");
+      }),
+    ).rejects.toThrow(FormParseError);
+  });
 });
