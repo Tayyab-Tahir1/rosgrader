@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { parseResponsesSheet } from "./parse";
 import { SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
 import { syntheticResponsesXlsx } from "./testing/xlsx";
-import { MAX_INFLATED_BYTES, readResponsesWorkbook } from "./xlsx";
+import { readResponsesWorkbook } from "./xlsx";
 
 describe("readResponsesWorkbook (File → Download → Microsoft Excel)", () => {
   it("reads both tabs; date cells and text timestamps parse to the same submissions as the Sheets API", async () => {
@@ -31,9 +31,10 @@ describe("readResponsesWorkbook (File → Download → Microsoft Excel)", () => 
 
   it("refuses a small file that inflates past the limit (zip bomb), before the workbook is parsed", async () => {
     const zip = await JSZip.loadAsync(await syntheticResponsesXlsx());
-    zip.file("xl/bomb.xml", new Uint8Array(MAX_INFLATED_BYTES + 1));
+    const cap = 1024 * 1024; // the same guard as the 64 MB default, at a test-sized limit
+    zip.file("xl/bomb.xml", new Uint8Array(cap + 1));
     const bomb = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 9 } });
-    expect(bomb.byteLength).toBeLessThan(1024 * 1024);
-    await expect(readResponsesWorkbook(bomb)).rejects.toThrow(/too large once unpacked/);
+    expect(bomb.byteLength).toBeLessThan(cap / 10);
+    await expect(readResponsesWorkbook(bomb, cap)).rejects.toThrow(/too large once unpacked/);
   });
 });

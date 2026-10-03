@@ -37,7 +37,7 @@ const TOO_LARGE = "The file is too large once unpacked — download only the res
  * A zip bomb guard, before ExcelJS inflates everything in memory: every entry is streamed and counted (declared sizes
  * can lie), and reading stops as soon as the total passes MAX_INFLATED_BYTES. Nothing inflated is kept.
  */
-async function assertInflatedSize(bytes: Uint8Array): Promise<void> {
+async function assertInflatedSize(bytes: Uint8Array, maxInflated: number): Promise<void> {
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(bytes);
@@ -53,7 +53,7 @@ async function assertInflatedSize(bytes: Uint8Array): Promise<void> {
       stream
         .on("data", (chunk: Buffer) => {
           total += chunk.byteLength;
-          if (total > MAX_INFLATED_BYTES) {
+          if (total > maxInflated) {
             stream.pause();
             stream.destroy?.();
             reject(new ResponsesSheetError(TOO_LARGE));
@@ -69,9 +69,9 @@ async function assertInflatedSize(bytes: Uint8Array): Promise<void> {
  * The responses sheet downloaded from Google Sheets (File → Download → Microsoft Excel): the "Numeric" tab by name,
  * the responses tab by name ("Form responses 1", localised names too) or else the first other tab.
  */
-export async function readResponsesWorkbook(bytes: Uint8Array): Promise<{ responses: unknown[][]; numeric: unknown[][] | null }> {
+export async function readResponsesWorkbook(bytes: Uint8Array, maxInflated = MAX_INFLATED_BYTES): Promise<{ responses: unknown[][]; numeric: unknown[][] | null }> {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_XLSX_BYTES) throw new ResponsesSheetError("The file is empty or larger than 10 MB.");
-  await assertInflatedSize(bytes);
+  await assertInflatedSize(bytes, maxInflated);
   const wb = new ExcelJS.Workbook();
   try {
     await wb.xlsx.load(Buffer.from(bytes) as unknown as ExcelJS.Buffer);
