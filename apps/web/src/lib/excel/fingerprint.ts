@@ -6,16 +6,27 @@ export function fileSha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** JSON with object keys sorted, so the same plan always serialises to the same string. */
-function canonical(value: unknown): string {
+/**
+ * JSON with object keys sorted, so the same plan always serialises to the same string. Only plain data is accepted: a
+ * Map, Set, Date, class instance, function, symbol, bigint or non-finite number would serialise lossily (or not at
+ * all), and two different plans could then share a fingerprint, so they throw instead.
+ */
+export function canonical(value: unknown): string {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new TypeError(`${value} cannot be fingerprinted`);
+    return JSON.stringify(value);
+  }
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value !== null && typeof value === "object") {
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) throw new TypeError(`A ${value.constructor?.name ?? "non-plain object"} cannot be fingerprinted`);
     const entries = Object.entries(value as Record<string, unknown>)
       .filter(([, v]) => v !== undefined)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
   }
-  return JSON.stringify(value) ?? "null";
+  throw new TypeError(`A ${typeof value} cannot be fingerprinted`);
 }
 
 /**
