@@ -8,6 +8,7 @@ import { makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser
 import type { Db } from "@/lib/db/db";
 import { analysisRuns, appSettings, auditLog, courses, grades, mailOutbox, publishLog, retentionRuns, submissions } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
+import { unpublishedSubmissions } from "./courses";
 import { maybeRunScheduled, runRetention } from "./run";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -319,5 +320,39 @@ describe("fix round 1: who may lose files", () => {
     const run = await runRetention({ ...deps(), pid: 1 }, "manual", admin);
     if (mine === null) expect(run.skipped).toMatch(/another cleanup/); // no /proc (macOS): pid check only
     else expect(run.skipped).toBeNull();
+  });
+});
+
+describe("fix round 3: one coverage rule for the purge and the Delete-files warning", () => {
+  it("a submission is counted as unpublished exactly when the cleanup would keep it for lack of a covering publish", async () => {
+    const setSub = (i: number, set: Partial<typeof submissions.$inferInsert>) => db.update(submissions).set(set).where(eq(submissions.studentId, studentIds[i])).run();
+    for (const i of [0, 1, 2, 3, 4, 5]) cache(i);
+    grade(0, { publishedAt: ago(40) }); // covered
+    grade(1, { updatedAt: ago(80), publishedAt: ago(40) }); // resubmitted after grading, before publishing
+    setSub(1, { timemodified: ago(60), versionHash: "v2" });
+    const sub2 = db.select().from(submissions).where(eq(submissions.studentId, studentIds[2])).get()!;
+    const run = db.insert(analysisRuns).values({ submissionId: sub2.id, versionHash: "old-version", status: "done", report: {}, startedAt: ago(90) }).returning().get();
+    grade(2, { publishedAt: ago(40), analysisRunId: run.id }); // graded another version
+    setSub(3, { timemodified: null });
+    grade(3, { updatedAt: ago(100) }); // saved, never published, no Moodle timestamp
+    setSub(4, { timemodified: null });
+    grade(4, { publishedAt: ago(40) }); // published, no Moodle timestamp: covered
+    // 5: no grade at all
+    const counted = unpublishedSubmissions(db, courseId);
+    await runRetention(deps(), "manual", admin);
+    const kept = [0, 1, 2, 3, 4, 5].filter((i) => existsSync(subDir(i)));
+    expect(kept).toEqual([1, 2, 3, 5]);
+    expect(counted).toBe(kept.length);
+  });
+
+  it("a lock that cannot be created is reported as an error, not as another cleanup, and is retried by the next tick", async () => {
+    cache(0);
+    grade(0, { publishedAt: ago(40) });
+    const notADir = path.join(base, "not-a-dir");
+    writeFileSync(notADir, "x");
+    const run = await runRetention({ ...deps(), sharedDir: path.join(notADir, "shared") }, "manual", admin);
+    expect(run.skipped).toMatch(/lock could not be created/);
+    expect(run.error).toMatch(/lock could not be created/);
+    expect(existsSync(subDir(0))).toBe(true);
   });
 });

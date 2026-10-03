@@ -104,7 +104,11 @@ export async function runRetention(deps: RetentionDeps, trigger: RetentionTrigge
       }
     }
   }, deps.lockClock ?? Date.now);
-  if (!outcome.ok) skipped = outcome.reason === "busy" ? "another cleanup is running" : "an update is in progress";
+  if (!outcome.ok) {
+    // nothing ran: a skip (the next hourly tick retries), reported as an error so it is not read as "another cleanup"
+    if (outcome.reason === "error") skipped = error = "the cleanup lock could not be created (is the disk full?)";
+    else skipped = outcome.reason === "busy" ? "another cleanup is running" : "an update is in progress";
+  }
   if (!error && errors.length > 0) error = `${errors.length} cache(s) skipped; first: ${errors[0]}`.slice(0, 300);
   const finishedAt = (deps.now ?? (() => new Date()))();
   const run = deps.db

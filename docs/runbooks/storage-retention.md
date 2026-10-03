@@ -69,6 +69,10 @@ Temp folders, superseded reports and old sent mail are cleaned the same way in b
   - **Keep for another period:** hides the course again for one period (audited as `retention.course_keep`).
   - **Delete files:** asks you to type the course name. It removes every downloaded file of that course, published or
     not, and is audited as `retention.course_purge`. Grades stay. For an archived course this is permanent.
+    - It warns how many submissions are not covered by a real publish of their version (the same rule the daily
+      cleanup uses), since those lose their files too.
+    - While safe mode is on, it is disabled (with the reason shown) for every course that is not an allowlisted
+      sandbox course (`ROSGRADER_SAFE_MOODLE_COURSES`).
   - The reminder is in-app only, with no email.
 
 ## Commands (on newpc)
@@ -80,4 +84,5 @@ ls ~/Projects/rosgrader/shared/*.lock 2>/dev/null   # update.lock / cleanup.lock
 ```
 
 A `cleanup.lock` whose process has died is ignored by the CLI and taken over by the next run. You never need to delete
-it by hand.
+it by hand. If the lock cannot be created at all (for example a full disk), the run is recorded with "the cleanup lock
+could not be created", not as "another cleanup is running", and the next hourly check tries again.

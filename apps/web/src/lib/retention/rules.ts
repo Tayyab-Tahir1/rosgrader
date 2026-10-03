@@ -1,8 +1,9 @@
-import { and, eq, inArray, isNotNull, lt, notInArray, sql } from "drizzle-orm";
+import { and, inArray, isNotNull, lt, notInArray, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
-import { analysisRuns, courses, grades, mailOutbox, students, submissions, tasks } from "@/lib/db/schema";
+import { analysisRuns, grades, mailOutbox, submissions } from "@/lib/db/schema";
 import { safeMoodleCourses } from "@/lib/safety/config";
 import { getSafetyMode } from "@/lib/safety/mode";
+import { coverageRows, isCovered } from "./coverage";
 import type { RetentionSettings } from "./settings";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -17,10 +18,7 @@ export interface PurgeCandidate {
 }
 
 /**
- * Submissions whose cached files may go. Only a student whose CURRENT grade for that task is real (not a test grade,
- * not discarded) and really published (`publishedAt`; a dry run never sets it) qualifies, and only while that grade
- * belongs to the version on disk: a submission changed in Moodle after the grade was saved or published, or a grade
- * whose analysis ran on another version, keeps its files. Then:
+ * Submissions whose cached files may go: only files covered by a publish (`isCovered` in ./coverage). Then:
  * - an active course: `purgeAfterPublishDays` after publishing;
  * - an archived course: `archivedCourseDays` after archiving, whenever it was published (archived files cannot be
  *   downloaded again, so the archive date alone decides);
@@ -30,44 +28,10 @@ export function purgeCandidates(db: Pick<Db, "select">, settings: RetentionSetti
   const publishedBefore = daysBefore(now, settings.purgeAfterPublishDays);
   const archivedBefore = daysBefore(now, settings.archivedCourseDays);
   const sandboxOnly = getSafetyMode(db, env).mode === "safe" ? safeMoodleCourses(env) : null;
-  const rows = db
-    .select({
-      submissionId: submissions.id,
-      taskId: submissions.taskId,
-      studentId: submissions.studentId,
-      moodleUserId: students.moodleUserId,
-      timemodified: submissions.timemodified,
-      versionHash: submissions.versionHash,
-      publishedAt: grades.publishedAt,
-      gradeUpdatedAt: grades.updatedAt,
-      gradedVersion: analysisRuns.versionHash,
-      moodleCourseId: courses.moodleCourseId,
-      courseStatus: courses.status,
-      archivedAt: courses.archivedAt,
-    })
-    .from(submissions)
-    .innerJoin(students, eq(students.id, submissions.studentId))
-    .innerJoin(tasks, eq(tasks.id, submissions.taskId))
-    .innerJoin(courses, eq(courses.id, tasks.courseId))
-    .innerJoin(
-      grades,
-      and(
-        eq(grades.taskId, submissions.taskId),
-        eq(grades.studentId, submissions.studentId),
-        eq(grades.isCurrent, true),
-        eq(grades.isTest, false),
-        sql`${grades.discardedAt} is null`,
-        isNotNull(grades.publishedAt),
-      ),
-    )
-    .leftJoin(analysisRuns, eq(analysisRuns.id, grades.analysisRunId))
-    .all();
   const out: PurgeCandidate[] = [];
-  for (const r of rows) {
-    if (r.moodleUserId === null || !r.publishedAt) continue;
+  for (const r of coverageRows(db)) {
+    if (r.moodleUserId === null || !isCovered(r)) continue;
     if (sandboxOnly && !sandboxOnly.has(r.moodleCourseId)) continue;
-    if (r.timemodified && (r.timemodified > r.publishedAt || r.timemodified > r.gradeUpdatedAt)) continue;
-    if (r.gradedVersion && r.versionHash && r.gradedVersion !== r.versionHash) continue;
     const base = { submissionId: r.submissionId, taskId: r.taskId, studentId: r.studentId, moodleUserId: r.moodleUserId };
     if (r.courseStatus === "archived") {
       if (r.archivedAt && r.archivedAt <= archivedBefore) out.push({ ...base, reason: "archived" });

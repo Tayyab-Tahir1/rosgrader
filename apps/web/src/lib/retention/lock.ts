@@ -38,14 +38,17 @@ export const updateRunning = (shared: string): boolean => existsSync(path.join(s
 /** Wall-clock milliseconds; injectable so tests with a faked `Date` compare lock ages on one clock. */
 export type LockClock = () => number;
 
+type Taken = { token: string } | "busy" | "error";
+
 /**
  * `shared/cleanup.lock` is a directory (like the CLI's `update.lock`), created atomically, with `state` = `pid=N`,
  * `start=` (the process start time, so a reused pid is not mistaken for the owner) and a random `token`. The CLI refuses
  * to start while it holds a live owner; we refuse while `update.lock` exists. Each side creates its own lock before
  * checking the other's, so they can never both proceed. A lock left by a dead process is taken over; one whose state is
- * not written yet counts as busy for a few seconds. Any unexpected file-system error counts as busy, never as a crash.
+ * not written yet counts as busy for a few seconds. Any other file-system failure (disk full, unwritable dir) is
+ * "error", never a crash and never mistaken for another cleanup; a lock dir whose state we could not write is removed.
  */
-async function acquire(shared: string, pid: number, clock: LockClock): Promise<string | null> {
+async function acquire(shared: string, pid: number, clock: LockClock): Promise<Taken> {
   const lock = path.join(shared, "cleanup.lock");
   try {
     await mkdir(shared, { recursive: true });
@@ -53,26 +56,32 @@ async function acquire(shared: string, pid: number, clock: LockClock): Promise<s
       try {
         await mkdir(lock);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") return null;
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         const state = await readFile(path.join(lock, "state"), "utf8").catch(() => "");
         const owner = Number(/^pid=(\d+)$/m.exec(state)?.[1] ?? 0);
-        if (owner && alive(owner, /^start=(\d+)$/m.exec(state)?.[1] ?? null)) return null;
+        if (owner && alive(owner, /^start=(\d+)$/m.exec(state)?.[1] ?? null)) return "busy";
         if (!owner) {
           const born = (await stat(lock).catch(() => null))?.mtimeMs ?? 0;
-          if (clock() - born < UNWRITTEN_STATE_MS) return null;
+          if (clock() - born < UNWRITTEN_STATE_MS) return "busy";
         }
         await rm(lock, { recursive: true, force: true });
         continue;
       }
       const token = randomBytes(16).toString("hex");
       const start = procStartTime(pid);
-      await writeFile(path.join(lock, "state"), `pid=${pid}\n${start === null ? "" : `start=${start}\n`}token=${token}\nkind=cleanup\n`);
-      return token;
+      try {
+        await writeFile(path.join(lock, "state"), `pid=${pid}\n${start === null ? "" : `start=${start}\n`}token=${token}\nkind=cleanup\n`);
+      } catch (error) {
+        await rm(lock, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+      return { token };
     }
+    return "busy"; // the stale lock was taken by someone else between our two attempts
   } catch (error) {
     console.error("[retention] cleanup lock:", error instanceof Error ? error.message : error);
+    return "error";
   }
-  return null;
 }
 
 /** Remove the lock only while it is still ours (another process may have taken over a lock it thought stale). */
@@ -82,17 +91,20 @@ async function release(shared: string, token: string): Promise<void> {
   if (new RegExp(`^token=${token}$`, "m").test(state)) await rm(lock, { recursive: true, force: true });
 }
 
-/** Takers in this process go one at a time, so two of them never race over the same stale lock. */
-let queue: Promise<unknown> = Promise.resolve();
+/** Takers in this process go one at a time, so two of them never race over the same stale lock (one queue per process,
+ * also across Next.js module instances, like the other singletons). */
+const globalForLock = globalThis as unknown as { rosgraderCleanupLockQueue?: Promise<unknown> };
 
-export type LockOutcome<T> = { ok: true; value: T } | { ok: false; reason: "busy" | "update" };
+/** busy: another cleanup holds the lock; update: the CLI is updating; error: the lock could not be created (disk full?). */
+export type LockOutcome<T> = { ok: true; value: T } | { ok: false; reason: "busy" | "update" | "error" };
 
 /** Run `fn` holding `cleanup.lock`, unless another cleanup holds it or an update is in progress. Always releases. */
 export async function withCleanupLock<T>(shared: string, pid: number, fn: () => Promise<T>, clock: LockClock = Date.now): Promise<LockOutcome<T>> {
-  const taking = queue.then(() => acquire(shared, pid, clock));
-  queue = taking.catch(() => null);
-  const token = await taking;
-  if (!token) return { ok: false, reason: "busy" };
+  const taking = (globalForLock.rosgraderCleanupLockQueue ?? Promise.resolve()).then(() => acquire(shared, pid, clock));
+  globalForLock.rosgraderCleanupLockQueue = taking.catch(() => null);
+  const taken = await taking;
+  if (typeof taken === "string") return { ok: false, reason: taken };
+  const { token } = taken;
   try {
     if (updateRunning(shared)) return { ok: false, reason: "update" };
     return { ok: true, value: await fn() };

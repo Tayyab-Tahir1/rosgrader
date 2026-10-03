@@ -1,12 +1,13 @@
 import path from "node:path";
-import { and, eq, inArray, isNotNull, isNull, like, lte, max, or, sql } from "drizzle-orm";
+import { and, eq, inArray, like, max } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { appSettings, courses, grades, submissions, tasks } from "@/lib/db/schema";
+import { appSettings, courses, submissions, tasks } from "@/lib/db/schema";
 import { safeMoodleCourses } from "@/lib/safety/config";
 import { getSafetyMode } from "@/lib/safety/mode";
+import { coverageRows, isCovered } from "./coverage";
 import { removeUnder } from "./disk";
 import { withCleanupLock } from "./lock";
 import { markPurged } from "./rules";
@@ -26,28 +27,9 @@ export interface CourseToReview {
   unpublished: number;
 }
 
-/** Submissions of the course not covered by a current, real, really published grade of their version. */
+/** Submissions of the course whose files are not covered by a publish (`isCovered`): "Delete files" removes those too. */
 export function unpublishedSubmissions(db: Pick<Db, "select">, courseId: number): number {
-  const row = db
-    .select({ n: sql<number>`count(*)` })
-    .from(submissions)
-    .innerJoin(tasks, eq(tasks.id, submissions.taskId))
-    .leftJoin(
-      grades,
-      and(
-        eq(grades.taskId, submissions.taskId),
-        eq(grades.studentId, submissions.studentId),
-        eq(grades.isCurrent, true),
-        eq(grades.isTest, false),
-        isNull(grades.discardedAt),
-        isNotNull(grades.publishedAt),
-        // a resubmission newer than the publish is not covered by it
-        or(isNull(submissions.timemodified), lte(submissions.timemodified, grades.publishedAt)),
-      ),
-    )
-    .where(and(eq(tasks.courseId, courseId), isNull(grades.id)))
-    .get();
-  return row?.n ?? 0;
+  return coverageRows(db, eq(tasks.courseId, courseId)).filter((r) => !isCovered(r)).length;
 }
 
 /**
@@ -143,6 +125,7 @@ export async function purgeCourseFiles(
     }
     return freed;
   });
+  if (!outcome.ok && outcome.reason === "error") throw new DomainError("cleanup_lock_failed", "The cleanup lock could not be created (is the disk full?). Nothing was deleted.");
   if (!outcome.ok) throw new DomainError("cleanup_busy", "A cleanup or a server update is running. Try again in a minute; nothing was deleted.");
   const bytes = outcome.value;
   const ids =
