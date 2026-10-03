@@ -139,6 +139,21 @@ describe("number by shape: only an unambiguous number (S16 follow-ups review)", 
     expect((await waitFor(h.manager, id, isState("mfa_number"))).status).toEqual({ state: "mfa_number", number: "47" });
   });
 
+  it("#idRemoteNGC_DisplaySign (live 2026-10-03) is read by its id, with no cue, no class and another digit beside it", async () => {
+    h = await harness();
+    const id = start(h.manager, "approve.remotengc@example.test");
+    expect((await waitFor(h.manager, id, isState("mfa_number"))).status).toEqual({ state: "mfa_number", number: "47" });
+  });
+
+  it.each([
+    ["approve.remotengcsr@example.test", "the id also holds a screen-reader-only duplicate (its text is not 1–3 digits)"],
+    ["approve.remotengcempty@example.test", "the id is shown but empty"],
+  ])("%s (%s): the id is not taken as is, the shape search finds the real number", async (email) => {
+    h = await harness();
+    const id = start(h.manager, email);
+    expect((await waitFor(h.manager, id, isState("mfa_number"))).status).toEqual({ state: "mfa_number", number: "47" });
+  });
+
   it("RELAY_TRACE_PROOFS: no number cue → no pick, and the trace says so (a boolean, never the text)", async () => {
     h = await harness({}, {}, "fake", {}, true);
     const id = start(h.manager, "approve.formfooter@example.test");

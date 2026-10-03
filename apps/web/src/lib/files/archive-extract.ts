@@ -358,6 +358,9 @@ function refusal(code: RefusalCode): ArchiveView {
   return { state: "refused", code, message: PERSISTENT.has(code) ? REFUSALS[code] : TRANSIENT_MESSAGE };
 }
 
+/** Final for this version: a view to read, or a refusal that depends only on the file. */
+export const archiveSettled = (view: ArchiveView): boolean => view.state === "ready" || (view.state === "refused" && PERSISTENT.has(view.code));
+
 function backingOff(file: string, now: number): { code: RefusalCode; until: number } | null {
   const b = backoff.get(file);
   if (b && b.until > now) return b;

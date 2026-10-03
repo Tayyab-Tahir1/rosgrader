@@ -107,15 +107,25 @@ make_manifest() {
 
 current_version() { if [ -L "$CURRENT" ]; then basename "$(readlink "$CURRENT")"; fi; }
 
+# node runs from the system PATH plus this script's directory, never from an nvm Node first on the caller's PATH:
+# the services run on the system Node and the release's native modules were built for it (same rule as rosgrader).
+sys() {
+  local self=$0
+  case $self in */*) ;; *) self=$(command -v -- "$self" || echo "$self") ;; esac
+  while [ -L "$self" ]; do case $(readlink "$self") in /*) self=$(readlink "$self") ;; *) self=$(dirname "$self")/$(readlink "$self") ;; esac; done
+  case $self in */*) self=$(cd -- "${self%/*}" && pwd -P) ;; *) self=$(pwd -P) ;; esac
+  PATH="${RG_SYS_PATH:-/usr/local/bin:/usr/bin:/bin}:$self" "$@"
+}
+
 dbtool() {
   local rel=$1
   shift
-  if [ -n "${RG_DBTOOL:-}" ]; then "$RG_DBTOOL" "$rel" "$@"; else node "$rel/deploy/dbtool.cjs" "$rel" "$@"; fi
+  if [ -n "${RG_DBTOOL:-}" ]; then sys "$RG_DBTOOL" "$rel" "$@"; else sys node "$rel/deploy/dbtool.cjs" "$rel" "$@"; fi
 }
 
 preflight() {
   local v
-  v=$(node -p 'process.versions.node' 2>/dev/null || true)
+  v=$(sys node -p 'process.versions.node' 2>/dev/null || true)
   ver_ge "${v:-0}" 20.9.0 || die "Node >= 20.9 is required (found ${v:-none}); install it system-wide first"
   v=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || true)
   ver_ge "${v:-0}" 3.10.0 || die "Python >= 3.10 is required (found ${v:-none})"
@@ -196,7 +206,7 @@ use_age() { [ -z "${RG_PASSPHRASE_FD:-}" ] && command -v "$AGE" >/dev/null 2>&1;
 # hmac FILE OFFSET SALT ITER [EXPECTED] — HMAC-SHA256 of FILE from OFFSET on; the passphrase arrives on fd 3.
 # With EXPECTED it compares in constant time and only sets the exit status.
 hmac() {
-  node -e '
+  sys node -e '
 const fs = require("fs"), c = require("crypto");
 const [file, off, salt, iter, expect] = process.argv.slice(1);
 const pass = fs.readFileSync(3, "utf8").replace(/\n$/, "");

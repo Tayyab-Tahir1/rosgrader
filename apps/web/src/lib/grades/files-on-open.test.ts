@@ -3,17 +3,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import JSZip from "jszip";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { confirmRotation } from "@/lib/allocation/drops";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocations, analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
+import { allocations, analysisRuns, courses, students, submissions, tasks } from "@/lib/db/schema";
 import { findArchiveTools } from "@/lib/files/archive-extract";
 import { submissionDir } from "@/lib/files/paths";
 import { MoodleClient } from "@/lib/moodle/client";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { type Analyser, ARCHIVE_PENDING_MESSAGE, cachedSubmission, checkerInput, ensureAnalysis, ensureSubmissionFiles, MOODLE_AUTH_MESSAGE, NO_MOODLE_ACCESS_MESSAGE, viewableSubmission } from "./analysis";
+import { type Analyser, ARCHIVE_PENDING_MESSAGE, ARCHIVE_UNAVAILABLE_MESSAGE, cachedSubmission, checkerInput, ensureAnalysis, ensureSubmissionFiles, MOODLE_AUTH_MESSAGE, NO_MOODLE_ACCESS_MESSAGE, viewableSubmission } from "./analysis";
 
 const REPORT = { schema_version: "1", status: "ok", task_id: "task-2", checks: [], rubric: [], similarity: [], summary_markdown: "" };
 const BASE = "https://moodle.example.test";
@@ -253,6 +253,50 @@ describe("solution files on open (S18)", () => {
     expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE });
     expect(checks).toEqual([]);
     expect(db.select().from(analysisRuns).all()).toEqual([]);
+  });
+
+  it("without archive tools (unavailable), an archive's raw bytes are never analysed and stored as done", async () => {
+    const rar = readFileSync(path.join(FIXTURES, "ok.rar"));
+    const w = await world({ files: (id) => ({ name: `solution_${id}.rar`, body: rar }) });
+    db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
+    const r = await ensureAnalysis({ ...deps(), archiveTools: null }, w.g, w.t.id, w.s[0].id, "synthetic-token");
+    // not "right now": nothing changes until an admin installs the tools
+    expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_UNAVAILABLE_MESSAGE });
+    expect(ARCHIVE_UNAVAILABLE_MESSAGE).toMatch(/^Archive viewing isn't available on this server/);
+    expect(checks).toEqual([]);
+    expect(db.select().from(analysisRuns).all()).toEqual([]);
+  });
+
+  it("readiness comes from the prepare step, not a second clock read after the back-off has run out", async () => {
+    const rar = readFileSync(path.join(FIXTURES, "ok.rar"));
+    const w = await world({ files: (id) => ({ name: `solution_${id}.rar`, body: rar }) });
+    db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
+    // every clock read is ten minutes after the previous one: a back-off set while preparing is over by the next read
+    let clock = Date.parse("2026-10-03T08:00:00Z");
+    const now = vi.spyOn(Date, "now").mockImplementation(() => (clock += 10 * 60_000));
+    try {
+      const broken = { bsdtar: "/usr/bin/false", bwrap: null, prlimit: null };
+      const r = await ensureAnalysis({ ...deps(), archiveTools: broken }, w.g, w.t.id, w.s[0].id, "synthetic-token");
+      expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE });
+    } finally {
+      now.mockRestore();
+    }
+    expect(checks).toEqual([]);
+    expect(db.select().from(analysisRuns).all()).toEqual([]);
+  });
+
+  it("an archived course still serves a file cached before S23 under its old (RLM) name, without Moodle", async () => {
+    const w = await world({ files: (id) => ({ name: `report‏_${id}.py`, body: Buffer.from("print('synthetic')\n") }) });
+    const legacy = cachedFile(w, 0); // the name the file was cached under before S23 (it keeps the RLM)
+    mkdirSync(path.dirname(legacy), { recursive: true });
+    writeFileSync(legacy, "print('synthetic')\n");
+    db.update(courses).set({ status: "archived" }).run();
+    for (const d of [deps(), deps(null)]) {
+      const r = await ensureSubmissionFiles(d, w.g, w.t.id, w.s[0].id);
+      expect(r).toMatchObject({ state: "ready" });
+    }
+    expect(moodleCalls).toBe(0);
+    expect(readdirSync(path.dirname(legacy)).filter((n) => !n.startsWith("."))).toEqual([`report_${w.s[0].id}.py`]);
   });
 
   it("a grader who graded this student before must confirm before anything is downloaded", async () => {

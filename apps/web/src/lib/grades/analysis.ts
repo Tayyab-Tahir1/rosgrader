@@ -11,7 +11,8 @@ import { preparePeers } from "@/lib/checker-client/peers";
 import { type CheckerReport, parseReport } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
 import { analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
-import { type ArchiveTools, archiveViewState, findArchiveTools, OTHER_ARCHIVE, prepareArchiveView, viewSource } from "@/lib/files/archive-extract";
+import { archiveSettled, type ArchiveTools, archiveViewState, findArchiveTools, OTHER_ARCHIVE, prepareArchiveView, viewSource } from "@/lib/files/archive-extract";
+import { adoptLegacyNames } from "@/lib/files/legacy-names";
 import { submissionDir, uniqueSafeNames } from "@/lib/files/paths";
 import { serviceAccess } from "@/lib/moodle/access/service";
 import type { MoodleClient } from "@/lib/moodle/client";
@@ -50,6 +51,7 @@ export type AnalysisState =
   | { state: "no_submission" };
 
 export const ARCHIVE_PENDING_MESSAGE = "An archive in this submission could not be opened right now — the analysis runs again on the next open.";
+export const ARCHIVE_UNAVAILABLE_MESSAGE = "Archive viewing isn't available on this server, so the analysis does not run on this submission's archive — an admin can install the archive tools.";
 
 export const NO_SPEC_MESSAGE = "No automatic checks for this task yet — review the files and fill the sheet manually.";
 
@@ -101,7 +103,9 @@ async function cachedPeers(db: Reader, dataDir: string, taskId: number, exceptSt
     const files = sub.files ?? [];
     if (moodleUserId === null || files.length !== 1 || sub.status === "new" || sub.stale) continue;
     const version = sub.versionHash ?? versionHashOf(files, sub.timemodified);
-    const file = path.join(submissionDir(dataDir, taskId, moodleUserId, version), uniqueSafeNames([files[0].name])[0]);
+    const dir = submissionDir(dataDir, taskId, moodleUserId, version);
+    await adoptLegacyNames(dir, files);
+    const file = path.join(dir, uniqueSafeNames([files[0].name])[0]);
     if ((await stat(file).catch(() => null))?.size !== files[0].size) continue;
     // a peer's .rar / .7z is compared through its view zip, when it was opened before
     const view = OTHER_ARCHIVE.test(files[0].name) ? await archiveViewState({ path: file }) : null;
@@ -159,17 +163,18 @@ export async function ensureAnalysis(
     if (error instanceof MoodleAuthError) return fail(MOODLE_AUTH_MESSAGE, "moodle_auth");
     return fail(`Could not fetch the submission from Moodle: ${error instanceof Error ? error.message : "unknown error"}`);
   }
-  await prepareArchives(deps.dataDir, tools, fetched.files);
+  const archivesSettled = await prepareArchives(deps.dataDir, tools, fetched.files);
   if (!task.specId) {
     // not a failed run: once a spec is linked, the next open analyses on its own
     deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
     return { state: "no_spec" };
   }
-  const view = await viewSource(fetched.files, tools);
-  if (view.transient) {
-    // an archive that could not be opened right now: no report on its unopened bytes — the next open runs it again
+  // an archive that is not opened yet (backing off, no tools, failed): no report on its unopened bytes — the next open
+  // runs it again. Decided by the prepare step; the view is checked too, in case it changed in between.
+  const view = archivesSettled ? await viewSource(fetched.files, tools) : null;
+  if (!view || view.pending.length > 0 || view.unavailable || view.transient) {
     deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
-    return { state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE };
+    return { state: "failed", runId: null, message: tools ? ARCHIVE_PENDING_MESSAGE : ARCHIVE_UNAVAILABLE_MESSAGE };
   }
   // a .rar / .7z goes to the checker as its repacked view zip; several files go as a clean dir of the student's own
   // files (the version dir also holds `.rosgrader/` and download leftovers)
@@ -248,6 +253,7 @@ export async function cachedSubmission(
   if (!row || row.moodleUserId === null || files.length === 0) return null;
   const version = row.sub.versionHash ?? versionHashOf(files, row.sub.timemodified);
   const dir = submissionDir(dataDir, taskId, row.moodleUserId, version);
+  await adoptLegacyNames(dir, files);
   const names = uniqueSafeNames(files.map((f) => f.name));
   const out: { name: string; path: string }[] = [];
   for (const [i, f] of files.entries()) {
@@ -262,7 +268,7 @@ const toolsOf = (deps: FilesDeps): ArchiveTools | null => (deps.archiveTools ===
 
 /**
  * One download per submission at a time: opening a student starts the file download and the analysis together,
- * and both would otherwise write the same `.part` file.
+ * and both would otherwise download the same files twice and race to rename them into place.
  */
 const inflight = new Map<string, Promise<FetchedSubmission>>();
 
@@ -275,15 +281,21 @@ function fetchOnce(deps: FilesDeps, actor: Actor, submissionId: number, token: s
   return p;
 }
 
-/** Repack every cached .rar / .7z into its view zip (once); a failure leaves the original downloadable. */
-async function prepareArchives(dataDir: string, tools: ArchiveTools | null, files: { name: string; path: string }[]): Promise<void> {
+/**
+ * Repack every cached .rar / .7z into its view zip (once); a failure leaves the original downloadable. True when every
+ * archive is settled (a view, or a refusal for good), from these results — not from a later look at the back-off clock.
+ */
+async function prepareArchives(dataDir: string, tools: ArchiveTools | null, files: { name: string; path: string }[]): Promise<boolean> {
+  let settled = true;
   for (const f of files.filter((x) => OTHER_ARCHIVE.test(x.name))) {
     try {
-      await prepareArchiveView(f, { dataDir, tools });
+      if (!archiveSettled(await prepareArchiveView(f, { dataDir, tools }))) settled = false;
     } catch (error) {
+      settled = false;
       console.error("archive view failed", error instanceof Error ? error.name : "unknown");
     }
   }
+  return settled;
 }
 
 /**

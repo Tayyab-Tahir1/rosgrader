@@ -113,6 +113,17 @@ const DETECT_SOURCE = `(arg, collect) => {
     }
     return null;
   };
+  // A known number element counts only when its whole visible text is the number (1–3 digits): an sr-only duplicate
+  // inside it, or an empty one, is not a number.
+  const knownNumber = () => {
+    const digits = new RegExp(arg.numberShape.digits);
+    for (const selector of arg.numberDisplay) {
+      for (const el of Array.from(document.querySelectorAll(selector))) {
+        if (visible(el) && digits.test((el.innerText || "").trim())) return el;
+      }
+    }
+    return null;
+  };
   const text = document.body ? document.body.innerText : "";
   const findNumber = ${FIND_NUMBER_SOURCE};
   const matchingHeading = (sources) => (${FIND_HEADING_SOURCE})(arg.headingSelectors.join(","), sources);
@@ -129,11 +140,11 @@ const DETECT_SOURCE = `(arg, collect) => {
     const result = { kind: rule.kind };
     if (rule.numberByShape) {
       result.approveUi = true;
-      const shown = anyVisible(arg.numberDisplay);
+      const shown = knownNumber();
       // A known number element counts as it is; a number found by its shape only when the card asks for a number.
       const found = shown ? null : findNumber(arg.numberShape, heading);
       const digits = shown
-        ? (shown.textContent || "").replace(/\\D/g, "").slice(0, 4)
+        ? shown.innerText.trim()
         : found.cue && found.candidates.length === 1
           ? (found.candidates[0].textContent || "").trim()
           : "";
@@ -143,9 +154,8 @@ const DETECT_SOURCE = `(arg, collect) => {
       }
     }
     if (rule.kind === "number_match") {
-      const el = anyVisible(arg.numberDisplay);
-      const digits = el ? (el.textContent || "").replace(/\\D/g, "") : "";
-      if (digits) result.number = digits.slice(0, 4);
+      const el = knownNumber();
+      if (el) result.number = el.innerText.trim();
     }
     if (rule.kind === "totp") {
       result.totpError = anyVisible(arg.totpError) !== null;

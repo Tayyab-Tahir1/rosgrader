@@ -200,11 +200,22 @@ cmd_unlock() {
 
 # ---- tools: database, units, health -----------------------------------------------------------------------------
 
+self_dir() { # this script's directory: symlinks resolved, always absolute (PATH never gets a relative entry)
+  local self=$0
+  case $self in */*) ;; *) self=$(command -v -- "$self" || echo "$self") ;; esac
+  while [ -L "$self" ]; do case $(readlink "$self") in /*) self=$(readlink "$self") ;; *) self=$(dirname "$self")/$(readlink "$self") ;; esac; done
+  case $self in */*) cd -- "${self%/*}" && pwd -P ;; *) pwd -P ;; esac
+}
+
+# node/npm/python3 come from the system (the services' Node, native modules built for it), never from an nvm PATH.
+sys_path() { echo "${RG_SYS_PATH:-/usr/local/bin:/usr/bin:/bin}:$(self_dir)"; }
+sys() { PATH=$(sys_path) "$@"; }
+
 # dbtool <release> level|backup|migrate ... — runs the release's own better-sqlite3 helper.
 dbtool() {
   local rel=$1
   shift
-  if [ -n "${RG_DBTOOL:-}" ]; then "$RG_DBTOOL" "$rel" "$@"; else node "$rel/deploy/dbtool.cjs" "$rel" "$@"; fi
+  if [ -n "${RG_DBTOOL:-}" ]; then sys "$RG_DBTOOL" "$rel" "$@"; else sys node "$rel/deploy/dbtool.cjs" "$rel" "$@"; fi
 }
 
 sctl() { "$SYSTEMCTL" --user "$@"; }
@@ -308,15 +319,16 @@ sync_cli() {
 
 # ---- build ------------------------------------------------------------------------------------------------------
 
-build_release() {
-  local rel=$1
-  if [ -n "${RG_BUILD:-}" ]; then "$RG_BUILD" "$rel"; return; fi
+build_release() ( # a subshell: the PATH below stays here
+  rel=$1
+  if [ -n "${RG_BUILD:-}" ]; then sys "$RG_BUILD" "$rel"; return; fi
+  PATH=$(sys_path)
   (cd "$rel/apps/web" && npm ci --no-audit --no-fund && NEXT_TELEMETRY_DISABLED=1 npm run build) &&
     (cd "$rel/services/relay" && npm ci --omit=dev --no-audit --no-fund) &&
     python3 -m venv "$rel/services/checker/.venv" &&
     "$rel/services/checker/.venv/bin/python" -m pip install --quiet --disable-pip-version-check \
       -r "$rel/services/checker/requirements.txt"
-}
+)
 
 # ---- update -----------------------------------------------------------------------------------------------------
 
@@ -451,6 +463,18 @@ cmd_recover() {
   [ "$RECOVERED" = 1 ]
 }
 
+# Build tools present; refuse a Node major other than the running release's (a missing/odd .rg-node is ignored).
+check_node() {
+  local was=""
+  NODE_NOW=$(sys node -p process.versions.node 2>/dev/null) || die "no Node.js in $(sys_path); install it system-wide first"
+  sys command -v npm >/dev/null || die "no npm in $(sys_path); install it with the system Node first"
+  sys python3 -c 'import venv, ensurepip' 2>/dev/null || die "no python3 with venv in $(sys_path); sudo apt install python3-venv"
+  [ -f "$CURRENT/.rg-node" ] && was=$(head -c 32 "$CURRENT/.rg-node" | tr -d '[:space:]')
+  if [[ $was =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "${was%%.*}" != "${NODE_NOW%%.*}" ] && [ "${RG_NODE_CHANGE:-}" != 1 ]; then
+    die "$PREV was built with Node $was but the system Node ($(sys command -v node)) is Node $NODE_NOW; refusing to build. Install Node ${was%%.*} system-wide, or rerun with RG_NODE_CHANGE=1 if the change is intended."
+  fi
+}
+
 cmd_update() {
   local target=${1:-} rel before after cur_level
   acquire_lock
@@ -490,11 +514,13 @@ cmd_update() {
   fi
   if [ "$built" = 0 ]; then
     set_phase building
+    check_node
     info "building $target while ${PREV:-nothing} keeps serving (output: $LOG)"
     if ! build_release "$rel" >>"$LOG" 2>&1; then
       tail -n 25 "$LOG" >&2
       die "build of $target failed; nothing was changed"
     fi
+    echo "$NODE_NOW" >"$rel/.rg-node"
     git -C "$rel" rev-parse HEAD >"$rel/.rg-complete"
     PARTIAL_DIR=""
   fi
@@ -743,11 +769,10 @@ cmd_backup() {
 }
 
 exec_move() { # export / import / tailscale live in the sibling rosgrader-move (this file is near its size limit)
-  local self=$0
-  case $self in */*) ;; *) self=$(command -v -- "$self" || echo "$self") ;; esac
-  while [ -L "$self" ]; do case $(readlink "$self") in /*) self=$(readlink "$self") ;; *) self=$(dirname "$self")/$(readlink "$self") ;; esac; done
-  [ -x "${self%/*}/rosgrader-move" ] || die "rosgrader-move is not installed next to $self; run deploy/bin/rosgrader-move from a checkout"
-  exec "${self%/*}/rosgrader-move" "$@"
+  local dir
+  dir=$(self_dir)
+  [ -x "$dir/rosgrader-move" ] || die "rosgrader-move is not installed in $dir; run deploy/bin/rosgrader-move from a checkout"
+  exec "$dir/rosgrader-move" "$@"
 }
 
 main() {
