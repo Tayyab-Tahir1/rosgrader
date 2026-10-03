@@ -6,7 +6,7 @@ import { codeMetrics, lineAt, scrollTopForLine, useCodeZoom } from "@/components
 import { CodeZoomControl, onCodeZoomKey } from "@/components/theme/CodeZoomControl";
 import { cn } from "@/lib/utils";
 
-const PAD_TOP = 8; // py-2 of the code box
+const PAD_TOP = 8; // px, set inline on the code box (not rem-based py-2, which grows with the text size)
 
 const TOKEN_CLASS: Record<TokenKind, string> = {
   plain: "",
@@ -44,7 +44,7 @@ export function CodeViewer({ path, source, highlightLine }: { path: string; sour
     <div className="relative h-full">
       <CodeZoomControl className="absolute right-4 bottom-3 z-10 opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100" />
       <div ref={scroller} onKeyDown={onCodeZoomKey} tabIndex={0} className="code-text relative h-full overflow-auto bg-surface font-mono" aria-label={`Source of ${path}`}>
-        <div className="min-w-max py-2">
+        <div className="min-w-max" style={{ paddingTop: PAD_TOP, paddingBottom: PAD_TOP }}>
           {lines.map((tokens, i) => {
             const n = i + 1;
             const hit = n === highlightLine;

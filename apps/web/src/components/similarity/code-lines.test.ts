@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CODE_ZOOMS } from "@/lib/db/appearance-values";
-import { BASE_FONT_PX, BASE_LINE_PX, codeMetrics, lineAt, scrollTopForLine } from "./code-lines";
+import { BASE_FONT_PX, BASE_LINE_PX, codeMetrics, lineAt, readingAnchor, scrollTopForLine } from "./code-lines";
 
 describe("code metrics", () => {
   it("is the old 0.78rem / 20 px at 100 %", () => {
@@ -37,5 +37,19 @@ describe("code metrics", () => {
     }
     expect(scrollTopForLine(1, linePx, 8, 300)).toBe(0); // centred near the top clamps at 0
     expect(scrollTopForLine(50, linePx, 8, 300)).toBe(8 + 49 * linePx - 150);
+  });
+});
+
+describe("readingAnchor", () => {
+  // a 300 px pane of 20 px rows, padded by 8 px
+  it("keeps a jump target that still sits mid-pane", () => {
+    const top = scrollTopForLine(50, 20, 8, 300);
+    expect(readingAnchor(top, 300, 20, 8, 50)).toEqual({ line: 50, centred: true });
+  });
+
+  it("falls back to the top line once the reader has scrolled away from it", () => {
+    const top = scrollTopForLine(200, 20, 8, 300);
+    expect(readingAnchor(top, 300, 20, 8, 50)).toEqual({ line: lineAt(top, 20, 8), centred: false });
+    expect(readingAnchor(top, 300, 20, 8, null)).toEqual({ line: lineAt(top, 20, 8), centred: false });
   });
 });

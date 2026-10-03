@@ -61,6 +61,7 @@ describe("preset base-URL override (e2e only)", () => {
   it("is ignored when NODE_ENV is unset or anything but development/test", () => {
     expect(presetBaseUrlOverride({ ...e2e, NODE_ENV: undefined })).toBeNull();
     expect(presetBaseUrlOverride({ ...e2e, NODE_ENV: "staging" })).toBeNull();
+    for (const almost of ["Production", " development", "Development", "development ", "TEST"]) expect(presetBaseUrlOverride({ ...e2e, NODE_ENV: almost }), almost).toBeNull();
     expect(presetBaseUrlOverride({ ...e2e, NODE_ENV: "test" })).toBe("http://127.0.0.1:3295/v1/");
   });
 

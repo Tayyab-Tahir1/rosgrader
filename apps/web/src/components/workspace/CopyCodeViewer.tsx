@@ -3,7 +3,7 @@
 import { Copy } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { codeMetrics, currentLinePx, lineAt, scrollTopForLine, TOKEN_CLASS, useCodeZoom, useHighlightedLines } from "@/components/similarity/code-lines";
+import { codeMetrics, currentLinePx, readingAnchor, scrollTopForLine, TOKEN_CLASS, useCodeZoom, useHighlightedLines } from "@/components/similarity/code-lines";
 import { percent } from "@/components/similarity/peer-colors";
 import { type CopyPeer, strongestPeers } from "@/components/similarity/types";
 import { CodeZoomControl, onCodeZoomKey } from "@/components/theme/CodeZoomControl";
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { adjacentSection, type CopySection } from "@/lib/checker-client/regions";
 import { cn } from "@/lib/utils";
 
-const PAD_TOP = 8; // py-2 of the code box
+const PAD_TOP = 8; // px, set inline on the code box (not rem-based py-2, which grows with the text size)
 const HOVER_OPEN_MS = 120;
 const HOVER_CLOSE_MS = 220;
 
@@ -92,9 +92,10 @@ export function CopyCodeViewer({
     lastZoom.current = zoom;
     const box = scroller.current;
     if (before === zoom || !box) return;
-    const line = cursor.current ?? highlightLine;
-    if (line) scrollToLine(line);
-    else box.scrollTop = scrollTopForLine(lineAt(box.scrollTop, codeMetrics(before).linePx, PAD_TOP), codeMetrics(zoom).linePx, PAD_TOP);
+    // measured with the row height the pane had before the change
+    const anchor = readingAnchor(box.scrollTop, box.clientHeight, codeMetrics(before).linePx, PAD_TOP, cursor.current ?? highlightLine ?? null);
+    if (anchor.centred) scrollToLine(anchor.line);
+    else box.scrollTop = scrollTopForLine(anchor.line, codeMetrics(zoom).linePx, PAD_TOP);
   }, [zoom, highlightLine, scrollToLine]);
   useEffect(() => {
     if (scrollTo) {
@@ -107,11 +108,8 @@ export function CopyCodeViewer({
     (dir: 1 | -1) => {
       const box = scroller.current;
       if (!box || sections.length === 0) return;
-      const linePx = currentLinePx();
-      const top = lineAt(box.scrollTop, linePx, PAD_TOP);
-      const centre = Math.round((box.scrollTop + box.clientHeight / 2 - PAD_TOP) / linePx) + 1;
       // after a jump the section sits mid-pane: keep stepping from it; once the reader has scrolled away, step from the top of the view
-      const from = cursor.current !== null && Math.abs(cursor.current - centre) <= Math.ceil(box.clientHeight / linePx / 2) + 1 ? cursor.current : top;
+      const from = readingAnchor(box.scrollTop, box.clientHeight, currentLinePx(), PAD_TOP, cursor.current).line;
       const next = adjacentSection(sections, from, dir);
       if (!next) return;
       cursor.current = next.start;
@@ -154,7 +152,7 @@ export function CopyCodeViewer({
       <div className="relative h-full">
         <CodeZoomControl className="absolute right-4 bottom-3 z-10 opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100" />
         <div ref={scroller} onKeyDown={onCodeZoomKey} tabIndex={0} className="code-text relative h-full overflow-auto bg-surface font-mono" aria-label={`Source of ${path}`}>
-          <div className="relative min-w-max py-2">
+          <div className="relative min-w-max" style={{ paddingTop: PAD_TOP, paddingBottom: PAD_TOP }}>
             {active && (
               <PopoverPrimitive.Anchor asChild>
                 <div aria-hidden className="pointer-events-none absolute left-0 w-6" style={{ top: `calc(${PAD_TOP}px + ${active.line - 1} * var(--code-line))`, height: "var(--code-line)" }} />

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { codeMetrics } from "@/lib/db/appearance-values";
 import { appearanceScript, TEXT_SCRIPT } from "./text-script";
 
 const html = () => document.documentElement;
@@ -49,6 +50,30 @@ describe("TEXT_SCRIPT (pre-paint, before the user is known)", () => {
     run(TEXT_SCRIPT);
     expect(html().dataset.text).toBe("m");
     expect(html().dataset.codeZoom).toBe("100");
+  });
+
+  it.each([
+    ["999", null],
+    ["10", null],
+    [null, "rg-appearance=x.999"],
+  ])("ignores an out-of-range zoom (storage %s, cookie %s)", (zoom, cookie) => {
+    if (zoom) {
+      localStorage.setItem("rg-text", "l");
+      localStorage.setItem("rg-code-zoom", zoom);
+    }
+    if (cookie) document.cookie = `${cookie}; path=/`;
+    run(TEXT_SCRIPT);
+    expect(html().dataset.codeZoom).toBe("100");
+    expect(html().style.getPropertyValue("--code-line")).toBe("20px");
+    if (cookie) expect(html().dataset.text).toBe("m");
+  });
+
+  it("an off-preset zoom gets the same row height and font as the viewers compute", () => {
+    localStorage.setItem("rg-text", "m");
+    localStorage.setItem("rg-code-zoom", "117");
+    run(TEXT_SCRIPT);
+    expect(html().style.getPropertyValue("--code-line")).toBe(`${codeMetrics(117).linePx}px`);
+    expect(html().style.getPropertyValue("--code-font")).toBe(`${codeMetrics(117).fontPx}px`);
   });
 
   it("sets nothing harmful when there is no saved choice", () => {

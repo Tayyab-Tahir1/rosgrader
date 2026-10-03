@@ -77,6 +77,21 @@ describe("quickSetupKey", () => {
     expect(fetch.mock.calls[0][0]).toBe("https://api.groq.com/openai/v1/models");
   });
 
+  it("refuses a recognised key that conflicts with the picked provider, without calling anyone", async () => {
+    const fetch = goodFetch();
+    const r = await quickSetupKey(db, userId, "sk-or-v1-fake0000000000000000000000", { provider: "openai" }, { fetch, env: ENV, now: T0 });
+    expect(r).toMatchObject({ ok: false, kind: "invalid" });
+    expect(!r.ok && r.error).toMatch(/OpenRouter.*OpenAI/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(keysOf()).toHaveLength(0);
+  });
+
+  it("a pick that matches the recognised provider is fine", async () => {
+    const fetch = goodFetch();
+    const r = await quickSetupKey(db, userId, GEMINI, { provider: "gemini" }, { fetch, env: ENV, now: T0 });
+    expect(r).toMatchObject({ ok: true, provider: "gemini" });
+  });
+
   it.each(["custom", "chatgpt-plan", "nope"])("refuses the picked provider %s (custom servers live under More options)", async (provider) => {
     const fetch = goodFetch();
     const r = await quickSetupKey(db, userId, "fake-key-1234567890-abcdef", { provider }, { fetch, env: ENV, now: T0 });

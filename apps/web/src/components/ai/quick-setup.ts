@@ -26,7 +26,11 @@ export async function quickSetupKey(
   if (apiKey.length < 8 || apiKey.length > 500 || /\s/.test(apiKey)) return { ok: false, kind: "invalid", error: "That doesn't look like an API key — paste the whole key, without spaces." };
   const picked = opts.provider || null;
   if (picked !== null && !isQuickProvider(picked)) return { ok: false, kind: "invalid", error: "Choose one of the listed providers (a custom server is under More options in Profile)." };
-  const provider = picked !== null && isQuickProvider(picked) ? picked : detectProvider(apiKey);
+  // a recognisable key decides; a pick only fills in for a key that can't be recognised
+  const detected = detectProvider(apiKey);
+  if (detected && picked !== null && picked !== detected)
+    return { ok: false, kind: "invalid", error: `This looks like a ${presetOf(detected)!.label} key, but ${presetOf(picked)!.label} is selected. Set the provider back to "Which provider?" (or ${presetOf(detected)!.label}) and paste it again.` };
+  const provider = detected ?? (picked !== null && isQuickProvider(picked) ? picked : null);
   if (!provider) return { ok: false, kind: "needs_provider", error: "We couldn't tell which provider this key is from. Pick it below, then paste the key again." };
   const env = deps.env ?? process.env;
   try {
