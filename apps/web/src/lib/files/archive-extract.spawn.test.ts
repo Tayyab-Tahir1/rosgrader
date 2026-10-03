@@ -4,9 +4,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What bsdtar is started with, without running it: execFile is replaced (the real runs are in archive-extract.test). */
+type SpawnResult = { error: Error | null; stdout: string; stderr: string };
 const spawned = vi.hoisted(() => ({
   calls: [] as { cmd: string; args: string[]; env: NodeJS.ProcessEnv | undefined }[],
-  answer: ((): { error: Error | null; stdout: string; stderr: string } => ({ error: null, stdout: "", stderr: "" })) as (args: string[]) => { error: Error | null; stdout: string; stderr: string },
+  answer: ((): SpawnResult => ({ error: null, stdout: "", stderr: "" })) as (args: string[]) => SpawnResult,
 }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
