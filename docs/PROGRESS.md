@@ -325,3 +325,11 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   POINTS_LIMIT.
 - **Review (Opus)**: MERGE-READY; LOW items → S22b. Also noticed: /admin/overview's matrix scrolls sideways at 320 px.
 - **Next**: S22b (review lows) in parallel with S25 (demo videos), then v0.13.0.
+
+## 2026-10-03 — S22b review lows — ACCEPTED, merged (PR #29, `fcd2268`)
+- **Evidence (supervisor, fresh checkout merged with main)**: deploy 247 · web lint/typecheck · 1688 tests ✓ (also at
+  3 clock dates) · build ✓ · e2e 131 + 8 · CI green (attempt 1 hit the auth.spec.ts:123 sign-out flake; sent to S13).
+- **Built**: Workbook Apply always shows its results; `canonical()` refuses non-plain values; the user menu's label
+  names the role; the publish/sheets/usage fakes also require the e2e seam; dbtool sets busy_timeout first; an
+  apply-lock test.
+- **Next**: S13 deflakes the failed-sign-out e2e; S25 demo videos; then v0.13.0.
