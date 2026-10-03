@@ -1,0 +1,81 @@
+WEBVTT
+
+1
+00:00:00.588 --> 00:00:04.823
+1. Sign in — invited people only; here the development sign-in with a synthetic admin
+
+2
+00:00:04.823 --> 00:00:20.140
+1. The Overview: every student × task at a glance (all names here are invented)
+
+3
+00:00:20.140 --> 00:00:33.793
+2. Connect Moodle: open the launch link, then paste the token link it gives you
+
+4
+00:00:33.793 --> 00:00:44.383
+2. Tasks & courses: the course's tasks, synced from Moodle
+
+5
+00:00:44.383 --> 00:00:52.456
+3. Load the grading sheet: paste the Google Form link of the task
+
+6
+00:00:52.456 --> 00:01:09.250
+3. Set the points: quick fill gives every row of a section the same points
+
+7
+00:01:09.250 --> 00:01:20.971
+4. Import the Excel workbook you kept so far: a dry run first — nothing is written
+
+8
+00:01:20.971 --> 00:01:31.761
+4. Apply: rows by “Grader Echo”, who has no account yet, are kept for them until they join
+
+9
+00:01:31.761 --> 00:01:49.456
+5. Students: codes from Moodle, the workbook or entered by hand; “Missing code” lists the gaps
+
+10
+00:01:49.456 --> 00:02:05.322
+6. Invite a grader — and say they are “Grader Echo” from the workbook
+
+11
+00:02:05.322 --> 00:02:21.287
+7. Distribute students fairly among the graders: preview first, then apply
+
+12
+00:02:21.287 --> 00:02:31.521
+7. The outbox: every email the app sends (in safe mode most are held back)
+
+13
+00:02:31.521 --> 00:02:40.191
+7. Notifications: the bell shows what happened while you were away
+
+14
+00:02:40.191 --> 00:03:00.017
+8. Review: grades wait for the reviewing admin — return one with a note…
+
+15
+00:03:00.017 --> 00:03:12.651
+8. …and approve one: only approved grades can be published
+
+16
+00:03:12.651 --> 00:03:30.262
+9. Publish to Moodle — in safe mode only as a dry run: nothing is sent to Moodle or students
+
+17
+00:03:30.262 --> 00:03:40.938
+10. Storage: what the submissions, media and backups take, and a cleanup button
+
+18
+00:03:40.938 --> 00:03:52.578
+11. Text size: Small, Medium or Large — saved to your account
+
+19
+00:03:52.578 --> 00:04:07.261
+11. Code zoom: separate from the text size — A− / A+ in any code viewer (or Ctrl/Cmd + and −)
+
+20
+00:04:07.261 --> 00:04:19.800
+That's the admin side. Sign out from the account menu.
