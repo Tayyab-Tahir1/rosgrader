@@ -33,20 +33,35 @@ export function AreaField({ label, className, ...props }: { label: string } & Co
 }
 
 /** Points for one option: positive earns, negative is a penalty. */
-export function PointsInput({ value, onChange, label, disabled }: { value: number; onChange: (v: number) => void; label: string; disabled?: boolean }) {
+/**
+ * A points field. Enter / Shift+Enter jump to the next / previous points field of the sheet (fast entry down a
+ * column of options without tabbing through the move and remove buttons).
+ */
+export function PointsInput({ value, onChange, label, disabled, id }: { value: number; onChange: (v: number) => void; label: string; disabled?: boolean; id?: string }) {
   return (
     <Input
+      id={id}
       type="number"
       inputMode="decimal"
       step="0.5"
       min={-1000}
       max={1000}
       value={Number.isFinite(value) ? value : 0}
-      aria-label={label}
+      aria-label={id ? undefined : label}
+      aria-keyshortcuts="Enter Shift+Enter"
+      data-points-input=""
       disabled={disabled}
       onChange={(e) => {
         const n = e.target.valueAsNumber;
         onChange(Number.isFinite(n) ? n : 0);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const all = [...document.querySelectorAll<HTMLInputElement>("input[data-points-input]:not(:disabled)")];
+        const next = all[all.indexOf(e.currentTarget) + (e.shiftKey ? -1 : 1)];
+        next?.focus();
+        next?.select();
       }}
       className={cn("h-8 w-20 px-2 text-right font-mono text-xs tabular-nums", value < 0 && "text-fail", value > 0 && "text-pass")}
     />

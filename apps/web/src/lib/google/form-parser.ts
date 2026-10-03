@@ -251,16 +251,54 @@ export function normalizeFormUrl(input: string): string {
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
-/** Download a public form and parse its structure. `fetchImpl` is injectable for tests. */
-export async function fetchForm(url: string, fetchImpl: FetchLike = (i, init) => fetch(i, init)): Promise<Rubric> {
-  const target = normalizeFormUrl(url);
-  const res = await fetchImpl(target, { headers: { "accept-language": "en" }, redirect: "follow" });
-  if (!res.ok) throw new FormParseError(`Form request failed with HTTP ${res.status}`);
-  if (res.url) {
-    const host = new URL(res.url).hostname;
-    if (host !== "docs.google.com") throw new FormNotPublicError();
+const FETCH_TIMEOUT_MS = 30_000;
+/** A viewform page is a few hundred KB; anything far larger is not a form. */
+const MAX_FORM_BYTES = 5 * 1024 * 1024;
+
+async function readBody(res: Response, maxBytes: number): Promise<string> {
+  const declared = Number(res.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) throw new FormParseError("The form page is too large");
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new FormParseError("The form page is too large");
+    }
+    chunks.push(value);
   }
-  const data = extractLoadData(await res.text());
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** Download a public form and parse its structure. `fetchImpl` is injectable for tests. */
+export async function fetchForm(
+  url: string,
+  fetchImpl: FetchLike = (i, init) => fetch(i, init),
+  opts: { timeoutMs?: number; maxBytes?: number } = {},
+): Promise<Rubric> {
+  const target = normalizeFormUrl(url);
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? FETCH_TIMEOUT_MS);
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetchImpl(target, { headers: { "accept-language": "en" }, redirect: "follow", signal });
+    if (!res.ok) throw new FormParseError(`Form request failed with HTTP ${res.status}`);
+    if (res.url) {
+      const host = new URL(res.url).hostname;
+      if (host !== "docs.google.com") throw new FormNotPublicError();
+    }
+    text = await readBody(res, opts.maxBytes ?? MAX_FORM_BYTES);
+  } catch (error) {
+    if (error instanceof FormParseError) throw error;
+    if (signal.aborted) throw new FormParseError("Google Forms did not answer in time");
+    throw new FormParseError("Google Forms could not be reached");
+  }
+  const data = extractLoadData(text);
   const hint = /\/d\/e\/([^/]+)\//.exec(res.url || target)?.[1];
   return parseForm(data, hint);
 }

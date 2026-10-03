@@ -5,10 +5,11 @@ import { redirect } from "next/navigation";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
-import { fetchForm, FormParseError } from "@/lib/google/form-parser";
+import { FormParseError } from "@/lib/google/form-parser";
 import { readWeights, sheetsClientFromEnv } from "@/lib/google/sheets";
 import { saveMedia } from "@/lib/media/store";
 import { editFormId, formsAuthFromEnv } from "@/lib/rubrics/forms-api";
+import { formFetcher } from "@/lib/rubrics/form-source";
 import { fetchImages, importGoogleForm } from "@/lib/rubrics/import-google";
 import { mediaOf, type Rubric } from "@/lib/rubrics/model";
 import {
@@ -176,12 +177,17 @@ export async function importGoogleAction(_prev: ImportState, formData: FormData)
     const result = await importGoogleForm(
       { formUrl, responsesSheetId, editFormId: editId },
       {
-        fetchForm: (url) => fetchForm(url),
+        fetchForm: formFetcher(),
         readWeights: process.env.GOOGLE_SA_JSON ? async (sheetId) => readWeights(await sheetsClientFromEnv(), sheetId) : undefined,
         ...(await imageDeps(actor)),
       },
     );
-    const saved = saveImportedRubric(getDb(), actor, result.rubric, { sourceRef: result.formId, taskId: optionalId(formData.get("taskId")) });
+    const saved = saveImportedRubric(getDb(), actor, result.rubric, {
+      sourceRef: result.formId,
+      taskId: optionalId(formData.get("taskId")),
+      // The public form has no points: keep the ones set in the app unless the Numeric tab supplied them.
+      keepPoints: !result.weightsApplied,
+    });
     refresh(saved.rubricId);
     return {
       result: {

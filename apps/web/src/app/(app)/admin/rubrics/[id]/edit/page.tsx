@@ -17,6 +17,9 @@ import {
   saveDraftAction,
 } from "../../actions";
 import { EditorClient } from "./EditorClient";
+import { updateFromLinkAction, putInUseAction } from "../../../tasks/sheet-actions";
+import { eq } from "drizzle-orm";
+import { tasks as tasksTable } from "@/lib/db/schema";
 
 export const metadata: Metadata = { title: "Edit grading sheet" };
 
@@ -39,6 +42,10 @@ export default async function EditRubricPage({ params, searchParams }: PageProps
   const content = getVersion(db, actor, version.id);
   const openDraft = detail.versions.find((v) => v.status === "draft");
   const graded = tasksGradedWith(db, actor, version.id);
+  // The task the admin came from (?task=), else the one the sheet was last assigned to.
+  const fromTask = Number(query.task);
+  const taskForSheet = Number.isSafeInteger(fromTask) && fromTask > 0 ? fromTask : content.taskId;
+  const sheetTask = taskForSheet ? db.select({ id: tasksTable.id, title: tasksTable.title, formUrl: tasksTable.formUrl }).from(tasksTable).where(eq(tasksTable.id, taskForSheet)).get() : undefined;
   return (
     <EditorClient
       rubricId={rubricId}
@@ -53,6 +60,7 @@ export default async function EditRubricPage({ params, searchParams }: PageProps
       assignedTasks={graded}
       missingImages={missingImagesOf(content).length}
       notice={typeof query.notice === "string" ? query.notice : null}
+      sheetTask={sheetTask ? { id: sheetTask.id, title: sheetTask.title, hasLink: !!sheetTask.formUrl } : null}
       actions={{
         save: saveDraftAction,
         publish: publishAction,
@@ -62,6 +70,8 @@ export default async function EditRubricPage({ params, searchParams }: PageProps
         deleteDraft: deleteDraftAction,
         retryImages: retryImagesAction,
         rescore: { preview: previewRescoreAction, apply: applyRescoreAction },
+        putInUse: putInUseAction,
+        updateFromLink: updateFromLinkAction,
       }}
     />
   );

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { addItem, addSection, duplicateItem, moveItem, moveSection, removeItem, removeSection, updateItem, updateSection } from "@/lib/rubrics/builder-ops";
 import { hasErrors, type LintIssue, lintRubric } from "@/lib/rubrics/lint";
 import { type Answers, type Item, type Rubric, withDerivedKeys } from "@/lib/rubrics/model";
+import { scoreRubric } from "@/lib/rubrics/scoring";
 import { cn } from "@/lib/utils";
 import { GradingSheet, type SheetLayout } from "../GradingSheet";
 import type { MediaUrl } from "../SheetMedia";
@@ -123,6 +124,12 @@ export function RubricBuilder(props: RubricBuilderProps) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [saveState]);
 
+  // Total/maximum preview: the best and worst score the sheet allows with its current points.
+  const range = useMemo(() => {
+    const { max, min } = scoreRubric(draft, {});
+    return { max, min };
+  }, [draft]);
+
   const publish = async () => {
     if (!props.onPublish) return;
     setPublishing(true);
@@ -160,6 +167,10 @@ export function RubricBuilder(props: RubricBuilderProps) {
           <AreaField label="Description for graders (optional)" value={draft.description} disabled={disabled} onChange={(e) => change((r) => ({ ...r, description: e.target.value }))} />
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-xs text-ink-2">{props.statusLabel}</span>
+            <span className={cn("text-xs", range.max > 0 ? "text-ink-2" : "font-medium text-warn")} data-testid="sheet-max" aria-live="polite">
+              {range.max > 0 ? `Maximum ${range.max} points` : "No points yet — set the points"}
+              {range.min < 0 && ` · lowest ${range.min}`}
+            </span>
             {editable && onSave && (
               <span className="inline-flex items-center gap-1 text-xs text-ink-3" aria-live="polite" data-testid="save-state">
                 {saveState === "saving" && (

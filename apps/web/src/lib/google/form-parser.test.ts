@@ -198,4 +198,18 @@ describe("URLs and fetching", () => {
     ).rejects.toThrow(/HTTP 404/);
     expect(() => extractLoadData("<script>FB_PUBLIC_LOAD_DATA_ = [oops;</script>")).toThrow(/valid JSON/);
   });
+
+  it("gives up on a stalled or oversized response, and reports network errors as a form error", async () => {
+    const url = `https://docs.google.com/forms/d/e/${ID}/viewform`;
+    const stalled = (_: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+    await expect(fetchForm(url, stalled, { timeoutMs: 20 })).rejects.toThrow(/did not answer in time/);
+    await expect(fetchForm(url, async () => new Response("x".repeat(64), { headers: { "content-length": "64" } }), { maxBytes: 32 })).rejects.toThrow(/too large/);
+    await expect(fetchForm(url, async () => new Response("x".repeat(64)), { maxBytes: 32 })).rejects.toThrow(/too large/);
+    await expect(
+      fetchForm(url, async () => {
+        throw new TypeError("fetch failed");
+      }),
+    ).rejects.toThrow(FormParseError);
+  });
 });

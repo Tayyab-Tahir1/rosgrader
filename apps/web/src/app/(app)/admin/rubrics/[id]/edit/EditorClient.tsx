@@ -3,7 +3,7 @@
 import { CopyPlus, Eye, ImageDown, Link2, LoaderCircle, PencilLine, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useActionState, useId } from "react";
+import { useActionState, useId, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { RubricBuilder, type SaveResult } from "@/components/rubric/builder/RubricBuilder";
 import { VersionStatus } from "@/components/rubric/VersionStatus";
@@ -15,6 +15,8 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { uploadMedia } from "@/lib/media/upload-client";
 import type { Rubric, RubricStatus } from "@/lib/rubrics/model";
 import type { RetryState } from "../../actions";
+import type { SheetActionState } from "../../../tasks/sheet-actions";
+import { UpdateFromLink } from "../../../tasks/[task]/settings/SheetPanel";
 import { type RescoreActions, RescoreDialog } from "./RescoreDialog";
 
 export interface EditorActions {
@@ -26,6 +28,9 @@ export interface EditorActions {
   deleteDraft: (fd: FormData) => Promise<void>;
   retryImages: (prev: RetryState, fd: FormData) => Promise<RetryState>;
   rescore: RescoreActions;
+  /** Publish (if needed) + assign to one task — "Use for <task> now". */
+  putInUse: (taskId: number, versionId: number) => Promise<{ error?: string; ok?: string }>;
+  updateFromLink: (p: SheetActionState, fd: FormData) => Promise<SheetActionState>;
 }
 
 export interface EditorClientProps {
@@ -43,7 +48,69 @@ export interface EditorClientProps {
   assignedTasks: { id: number; title: string }[];
   missingImages: number;
   notice: string | null;
+  /** The task this sheet belongs to (offered right after Publish; Update from link when it has a form link). */
+  sheetTask: { id: number; title: string; hasLink: boolean } | null;
   actions: EditorActions;
+}
+
+/** Shown right after Publish: put the new version in use for the sheet's task without a separate assign step. */
+function PublishedDialog({ open, onClose, version, versionId, task, putInUse }: {
+  open: boolean;
+  onClose: () => void;
+  version: number;
+  versionId: number;
+  task: EditorClientProps["sheetTask"];
+  putInUse: EditorActions["putInUse"];
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const use = async () => {
+    if (!task) return;
+    setBusy(true);
+    const out = await putInUse(task.id, versionId);
+    setBusy(false);
+    if (out.error) return setError(out.error);
+    onClose();
+    router.push(`?v=${versionId}&notice=assigned`);
+    router.refresh();
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        if (o) return;
+        setError(null);
+        onClose();
+      }}
+    >
+      <DialogContent data-testid="published-dialog">
+        <DialogHeader>
+          <DialogTitle>Published v{version}</DialogTitle>
+          <DialogDescription>
+            {task ? `Graders of ${task.title} still see the version in use until you switch. Grades already given keep their own version.` : "Use it for a task with “Use for a task”."}
+          </DialogDescription>
+        </DialogHeader>
+        {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+        <DialogFooter>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setError(null);
+              onClose();
+            }}
+          >
+            Not now
+          </Button>
+          {task && (
+            <Button onClick={use} disabled={busy} data-testid="use-now">
+              <Link2 aria-hidden /> Use for {task.title} now
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function Pending({ children, ...props }: React.ComponentProps<typeof Button>) {
@@ -82,6 +149,7 @@ export function EditorClient(props: EditorClientProps) {
   const [retry, retryAction] = useActionState(actions.retryImages, {});
   const versionSelect = useId();
   const current = props.versions.find((v) => v.id === versionId);
+  const [justPublished, setJustPublished] = useState(false);
 
   const toolbar = (
     <>
@@ -251,7 +319,11 @@ export function EditorClient(props: EditorClientProps) {
           editable
             ? async () => {
                 const err = await actions.publish(versionId);
-                if (!err) router.refresh();
+                if (!err) {
+                  // Offer "Use for <task> now" only when the sheet belongs to a task; otherwise "Use for a task" is in the toolbar.
+                  setJustPublished(props.sheetTask !== null);
+                  router.refresh();
+                }
                 return err;
               }
             : undefined
@@ -265,6 +337,19 @@ export function EditorClient(props: EditorClientProps) {
           </span>
         }
         toolbar={toolbar}
+      />
+      {props.sheetTask?.hasLink && content.source === "google_form" && (
+        <section aria-label="Update from the Google Form" className="border-t border-rule px-5 py-4">
+          <UpdateFromLink taskId={props.sheetTask.id} disabled={false} update={actions.updateFromLink} putInUse={actions.putInUse} />
+        </section>
+      )}
+      <PublishedDialog
+        open={justPublished}
+        onClose={() => setJustPublished(false)}
+        version={current?.version ?? 0}
+        versionId={versionId}
+        task={props.sheetTask}
+        putInUse={actions.putInUse}
       />
     </>
   );
