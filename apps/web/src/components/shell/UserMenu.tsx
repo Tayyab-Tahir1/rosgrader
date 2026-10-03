@@ -34,7 +34,7 @@ export function UserMenu({ user, profileHref, aboutHref, signOut }: { user: Shel
     <DropdownMenu>
       <DropdownMenuTrigger
         className="flex h-9 items-center gap-2 rounded-[var(--control-radius)] px-1.5 text-left outline-none hover:bg-sunken focus-visible:outline-2 focus-visible:outline-focus"
-        aria-label={`Account menu for ${user.name}`}
+        aria-label={`Account menu for ${user.name}, ${user.role === "admin" ? "Admin" : "Grader"}`}
       >
         <span aria-hidden className="flex size-7 items-center justify-center rounded-full bg-ink text-[0.6875rem] font-semibold text-bg">
           {initials(user.name)}
