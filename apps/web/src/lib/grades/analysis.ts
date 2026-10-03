@@ -186,7 +186,7 @@ export async function ensureAnalysis(
       .where(eq(analysisRuns.id, run.id))
       .run();
     audit(deps.db, { actorId: actor.id, action: "analysis.run", target: `task:${taskId}/student:${studentId}`, meta: { runId: run.id, force: !!opts.force, status: report.status } }, finishedAt);
-    savePackageCode(deps.db, studentId, [normalizeCode(report.submission?.detected_student_code)]);
+    savePackageCode(deps.db, studentId, [normalizeCode(report.submission?.detected_student_code)], finishedAt);
     return { state: "done", runId: run.id, report, cached: false };
   } catch (error) {
     if (error instanceof CheckerError) return fail(error.message);
@@ -286,10 +286,13 @@ async function prepareArchives(dataDir: string, tools: ArchiveTools | null, file
   }
 }
 
-/** The package's own code (lowest priority, S19's rules decide): the first candidate that holds one. */
-function savePackageCode(db: Db, studentId: number, candidates: (string | null | undefined)[]): void {
+/**
+ * The package's own code (the weakest source; S19's rules decide, including reclaims): the first candidate that holds
+ * one. Automatic, so no actor.
+ */
+function savePackageCode(db: Db, studentId: number, candidates: (string | null | undefined)[], now: Date = new Date()): void {
   const code = candidates.find((c): c is string => Boolean(c));
-  if (code) db.transaction((tx) => applyStudentCode(tx, studentId, { package: code }));
+  if (code) db.transaction((tx) => applyStudentCode(tx, studentId, { package: code }, { actorId: null, now }));
 }
 
 /** Codes named by each file's single root folder (`ias0220_900001/…`), then by the file names. */
