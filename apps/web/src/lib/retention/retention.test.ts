@@ -236,14 +236,25 @@ describe("review fixes", () => {
     writeFileSync(path.join(shared, "cleanup.lock", "state"), "pid=999999\n");
     let inside = 0;
     let most = 0;
-    const take = () =>
-      withCleanupLock(shared, process.pid, async () => {
+    // the winner holds the lock until the other 9 have answered (or 2 s pass): a late taker under load could otherwise
+    // legitimately win again after the release
+    let losers = 0;
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      open = r;
+      setTimeout(r, 2_000);
+    });
+    const take = async () => {
+      const o = await withCleanupLock(shared, process.pid, async () => {
         inside += 1;
         most = Math.max(most, inside);
-        await new Promise((r) => setTimeout(r, 20));
+        await gate;
         inside -= 1;
         return "done";
       });
+      if (!o.ok && ++losers === 9) open();
+      return o;
+    };
     const outcomes = await Promise.all(Array.from({ length: 10 }, take));
     expect(outcomes.filter((o) => o.ok)).toHaveLength(1);
     expect(outcomes.filter((o) => !o.ok && o.reason === "busy")).toHaveLength(9);
