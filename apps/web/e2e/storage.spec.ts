@@ -70,10 +70,12 @@ test("the manifest and the service worker load signed out; other files still nee
 
 test("signing out lands on the login page that clears the browser cache", async ({ browser }) => {
   const admin = await signIn(browser, "admin.bootstrap@example.test");
-  const cleared = admin.waitForResponse((r) => r.url().includes("/login?signedout=1") && r.request().resourceType() === "document");
   await admin.goto("/logout");
   await admin.getByRole("button", { name: /sign out/i }).click();
-  const res = await cleared;
+  await expect(admin).toHaveURL(/\/login\?signedout=1$/);
+  // Chromium consumes Clear-Site-Data itself (it never reaches page responses), so read it over plain HTTP
+  const res = await admin.request.get("/login?signedout=1", { maxRedirects: 0 });
   expect(res.headers()["clear-site-data"]).toBe('"cache"');
-  await expect(admin).toHaveURL(/\/login\?signedout=1/);
+  await admin.goto("/admin/storage");
+  await expect(admin).toHaveURL(/\/login\?next=/);
 });
