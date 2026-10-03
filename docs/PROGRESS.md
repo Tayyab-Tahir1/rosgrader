@@ -367,3 +367,10 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   no release needed.
 - **Possible follow-up**: the app's own deferred write transactions would hit the same error if a second process
   wrote to the DB concurrently. Today only the web process writes, so this does not apply.
+
+## 2026-10-04 — Live: Task 3.1 distribution reverted (operator change)
+- At the user's request, the 2026-10-03 09:35 UTC Distribute on Task 3.1 (all 51 students to the only admin; no
+  drafts or grades) was reverted on newpc. The user ran a checked script after `rosgrader backup`
+  (`manual-20261004-000937.sqlite`): 51 allocations and distribution run 1 removed, and audit `allocation.revert` written.
+  The Excel history was kept: 46 pending allocations and 59 grading marks.
+- An "Undo distribution" button was offered and declined by the user; not planned.
