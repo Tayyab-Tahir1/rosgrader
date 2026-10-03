@@ -3,7 +3,10 @@ import type { ReactNode } from "react";
 import { Logo } from "@/components/brand/Logo";
 import { MakerCredit } from "@/components/brand/MakerCredit";
 import { appVersion, formatVersion } from "@/lib/version";
+import { AppearanceScript } from "@/components/theme/AppearanceScript";
+import { AppearanceSync } from "@/components/theme/AppearanceSync";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
+import type { Appearance } from "@/lib/db/appearance-values";
 import type { NavItem } from "./nav";
 import { NotificationsBell } from "./NotificationsBell";
 import { SideNav } from "./SideNav";
@@ -11,6 +14,8 @@ import { type ShellUser, UserMenu } from "./UserMenu";
 
 export interface AppShellProps {
   user: ShellUser;
+  /** The user's saved text size and code zoom (applied before the content paints). */
+  appearance?: Appearance;
   nav: NavItem[];
   activeKey?: string;
   homeHref: string;
@@ -25,9 +30,15 @@ export interface AppShellProps {
 }
 
 export function AppShell(props: AppShellProps) {
-  const { user, nav, activeKey, homeHref, profileHref, aboutHref, context, signOut, footerNote, banner, children } = props;
+  const { user, appearance, nav, activeKey, homeHref, profileHref, aboutHref, context, signOut, footerNote, banner, children } = props;
   return (
     <div className="flex min-h-dvh flex-col">
+      {appearance && (
+        <>
+          <AppearanceScript appearance={appearance} />
+          <AppearanceSync textSize={appearance.textSize} codeZoom={appearance.codeZoom} />
+        </>
+      )}
       <a
         href="#main"
         className="sr-only z-50 rounded-[var(--control-radius)] bg-accent px-3 py-2 text-on-accent focus:not-sr-only focus:absolute focus:top-2 focus:left-2"

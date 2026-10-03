@@ -20,7 +20,7 @@ export interface AiPanelResult {
 }
 
 export interface AiHostConfig {
-  /** The grader saved a key (otherwise the panel points to Profile → AI assistant). */
+  /** The grader saved a key (otherwise the panel offers the one-step key setup). */
   hasKey: boolean;
   /** The model name is likely to take images; screenshots are offered. */
   vision: boolean;

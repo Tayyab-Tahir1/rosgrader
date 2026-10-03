@@ -276,8 +276,17 @@
   * {
     border-color: var(--rule);
   }
+  /* app text size presets (Profile → Appearance); set before first paint by the pre-paint script */
   html {
     font-size: 16px;
+    --code-font: 12.48px;
+    --code-line: 20px;
+  }
+  html[data-text="s"] {
+    font-size: 15px;
+  }
+  html[data-text="l"] {
+    font-size: 18px;
   }
   body {
     background: var(--bg);
@@ -321,4 +330,10 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* code/file viewers: px-based so the app text size never changes them; the code zoom sets both (text-script.ts) */
+@utility code-text {
+  font-size: var(--code-font);
+  line-height: var(--code-line);
 }

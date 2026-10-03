@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, ChevronUp, Copy } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -9,7 +9,8 @@ import type { WsSimilarity } from "@/components/workspace/types";
 import { adjacentSection, anchorsOf, type Anchors, type CopySection, invertAnchors, mapLine, type MatchedRegion, sectionsForFile } from "@/lib/checker-client/regions";
 import type { PeerCopies } from "@/lib/grades/similarity";
 import { cn } from "@/lib/utils";
-import { LINE_HEIGHT, TOKEN_CLASS, useHighlightedLines } from "./code-lines";
+import { CodeZoomControl, onCodeZoomKey } from "@/components/theme/CodeZoomControl";
+import { codeMetrics, currentLinePx, scrollTopForLine, TOKEN_CLASS, useCodeZoom, useHighlightedLines } from "./code-lines";
 import { type PeerColor, peerColor, percent } from "./peer-colors";
 import { MAX_COLUMNS_PEERS } from "./types";
 
@@ -70,7 +71,7 @@ function Column({
           </span>
         )}
       </header>
-      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-surface font-mono text-[0.78rem] leading-5" tabIndex={0} aria-label={`Source of ${path}`}>
+      <div ref={scrollRef} onScroll={onScroll} onKeyDown={onCodeZoomKey} className="code-text min-h-0 flex-1 overflow-auto bg-surface font-mono [overflow-anchor:none]" tabIndex={0} aria-label={`Source of ${path}`}>
         <div className="min-w-max" style={{ paddingTop: PAD_TOP, paddingBottom: PAD_TOP }}>
           {lines.map((tokens, i) => {
             const n = i + 1;
@@ -80,8 +81,7 @@ function Column({
                 key={n}
                 data-line={n}
                 data-match={who ? who.join(",") : undefined}
-                style={{ height: LINE_HEIGHT }}
-                className={cn("flex", who && (who.length === 1 ? peerColor(who[0]).tint : "bg-sunken"))}
+                className={cn("flex h-[var(--code-line)]", who && (who.length === 1 ? peerColor(who[0]).tint : "bg-sunken"))}
               >
                 <span aria-hidden className="flex w-3 shrink-0 gap-px">
                   {who?.map((peer) => <span key={peer} className={cn("w-[3px]", peerColor(peer).bar)} />)}
@@ -103,8 +103,9 @@ function Column({
   );
 }
 
-const topLine = (el: HTMLElement) => (el.scrollTop - PAD_TOP) / LINE_HEIGHT + 1;
-const scrollTopFor = (line: number) => Math.max(0, PAD_TOP + (line - 1) * LINE_HEIGHT);
+// row height is read at call time: it follows the code zoom (code-lines.ts)
+const topLine = (el: HTMLElement) => (el.scrollTop - PAD_TOP) / currentLinePx() + 1;
+const scrollTopFor = (line: number) => scrollTopForLine(line, currentLinePx(), PAD_TOP);
 
 /**
  * This student's copy of a file next to up to three flagged peers' copies (2–4 columns). Matching lines are tinted per
@@ -167,9 +168,12 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
   // ── synchronised scrolling: column 0 is this student; every other column is mapped through the matched ranges
   const boxes = useRef<(HTMLDivElement | null)[]>([]);
   const expected = useRef<(number | null)[]>([]);
+  // this student's line at the top of the view, kept in lines (not px) so it survives a zoom change
+  const pivotLine = useRef<number | null>(null);
   const place = useCallback(
     (pivot: number, except: number | null) => {
       if (!model) return;
+      pivotLine.current = pivot;
       boxes.current.forEach((box, c) => {
         if (!box || c === except) return;
         const line = c === 0 ? pivot : mapLine(model.anchors[c - 1] ?? [], pivot);
@@ -224,6 +228,18 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
     else if (line !== null) place(Math.max(1, line - 2), null);
     else if (model.sections.length > 0) goTo(0);
   }, [model, goTo, place]);
+
+  // a zoom change keeps this student's top line (the last pivot) in place and re-aligns every column to it
+  const zoom = useCodeZoom();
+  const lastZoom = useRef(zoom);
+  useLayoutEffect(() => {
+    const before = lastZoom.current;
+    if (before === zoom) return;
+    lastZoom.current = zoom;
+    const box = boxes.current[0];
+    const pivot = pivotLine.current ?? (box ? (box.scrollTop - PAD_TOP) / codeMetrics(before).linePx + 1 : null);
+    if (pivot !== null) place(Math.max(1, pivot), null);
+  }, [zoom, place]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -289,6 +305,7 @@ export function CompareView({ base, candidates, initial }: { base: string; candi
           })}
         </ul>
         <div className="ml-auto flex items-center gap-1.5">
+          <CodeZoomControl className="mr-1" />
           <span className="text-xs text-ink-3 tabular-nums" aria-live="polite" data-testid="compare-section-state">
             {sections.length === 0 ? "No copied section" : section === null ? `${sections.length} copied section${sections.length === 1 ? "" : "s"}` : `Section ${section + 1} of ${sections.length}`}
           </span>

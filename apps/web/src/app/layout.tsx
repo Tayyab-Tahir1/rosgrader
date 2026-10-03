@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
 import { headers } from "next/headers";
+import { TEXT_SCRIPT } from "@/components/theme/text-script";
 import { THEME_SCRIPT } from "@/components/theme/theme-script";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "./globals.css";
@@ -29,7 +30,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${plexSans.variable} ${plexMono.variable}`} suppressHydrationWarning>
       <head>
-        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT + TEXT_SCRIPT }} />
       </head>
       <body>
         <TooltipProvider delayDuration={300}>{children}</TooltipProvider>

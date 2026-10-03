@@ -11,6 +11,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { TextSizeMenuItems } from "@/components/theme/TextSizeControl";
 import { RoleBadge } from "./RoleBadge";
 
 export interface ShellUser {
@@ -59,6 +60,8 @@ export function UserMenu({ user, profileHref, aboutHref, signOut }: { user: Shel
             <Info /> About ROSGrader
           </Link>
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <TextSizeMenuItems />
         <DropdownMenuSeparator />
         {signOut}
       </DropdownMenuContent>
