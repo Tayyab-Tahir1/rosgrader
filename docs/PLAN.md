@@ -231,8 +231,7 @@ says otherwise.
 | Hotfix | sign-out always leaves the app → v0.12.1 | rosgrader-s13-portability | — |
 | S22 | docs/briefs/S22-followups-web.md | rosgrader-s19-history | 0022 |
 | S23 | docs/briefs/S23-followups-ops.md | rosgrader-s18-files | — |
-| S24 | docs/briefs/S24-custom-domain.md (after the hotfix) | rosgrader-s13-portability | — |
-| S25 | docs/briefs/S25-demo-videos.md (after S22–S24) | rosgrader-s21-comfort | — |
+| S24 | docs/briefs/S24-custom-domain.md — **on hold** (2026-10-03): the user's supervisor or TalTech IT will decide on a domain; until then the short link https://tinyurl.com/rosgrader → the :8443 Funnel address | — | — |
+| S25 | docs/briefs/S25-demo-videos.md (after S22, S23 and the hotfix) | rosgrader-s21-comfort | — |
 
-Then: v0.13.0 → `rosgrader --update` on newpc → email the user. User-only steps: buy the domain, the Cloudflare
-account/login and the tunnel token, and turning safe mode off.
+Then: v0.13.0 → `rosgrader --update` on newpc → email the user. User-only step: turning safe mode off.

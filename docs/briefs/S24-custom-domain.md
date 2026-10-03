@@ -1,5 +1,8 @@
 # S24 brief — worker `rosgrader-s13-portability` — custom domain via Cloudflare Tunnel (v0.13)
 
+**On hold (2026-10-03):** the user cancelled this for now. Their supervisor or TalTech IT will decide on a domain later. Until then only https://tinyurl.com/rosgrader is used.
+
+
 ## User decisions (2026-10-03)
 
 **Goal:** a short, generic address that every user can open from the lab and from home, without Tailscale.
