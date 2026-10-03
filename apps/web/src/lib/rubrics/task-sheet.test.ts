@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
@@ -287,8 +287,7 @@ describe("grading sheets in one step", () => {
 describe("the Link broken query", () => {
   it("is served by the audit_log (target, action) index, not a scan of the log", () => {
     const db = memoryDb();
-    const { sql, params } = lastLoadAttemptsQuery(db, ["task:1", "task:2"]).toSQL();
-    const plan = db.$client.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[];
+    const plan = db.all<{ detail: string }>(sql`EXPLAIN QUERY PLAN ${lastLoadAttemptsQuery(db, ["task:1", "task:2"]).getSQL()}`);
     const details = plan.map((p) => p.detail).join("\n");
     expect(details).toMatch(/USING (COVERING )?INDEX audit_log_target_action_idx/);
     expect(details).not.toMatch(/SCAN audit_log(?! USING)/);
