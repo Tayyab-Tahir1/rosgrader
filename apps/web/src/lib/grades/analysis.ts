@@ -11,7 +11,7 @@ import { preparePeers } from "@/lib/checker-client/peers";
 import { type CheckerReport, parseReport } from "@/lib/checker-client/report";
 import type { Db } from "@/lib/db/db";
 import { analysisRuns, students, submissions, tasks } from "@/lib/db/schema";
-import { type ArchiveTools, archiveViewState, findArchiveTools, OTHER_ARCHIVE, prepareArchiveView, viewSource } from "@/lib/files/archive-extract";
+import { archiveSettled, type ArchiveTools, archiveViewState, findArchiveTools, OTHER_ARCHIVE, prepareArchiveView, viewSource } from "@/lib/files/archive-extract";
 import { submissionDir, uniqueSafeNames } from "@/lib/files/paths";
 import { serviceAccess } from "@/lib/moodle/access/service";
 import type { MoodleClient } from "@/lib/moodle/client";
@@ -159,18 +159,19 @@ export async function ensureAnalysis(
     if (error instanceof MoodleAuthError) return fail(MOODLE_AUTH_MESSAGE, "moodle_auth");
     return fail(`Could not fetch the submission from Moodle: ${error instanceof Error ? error.message : "unknown error"}`);
   }
-  await prepareArchives(deps.dataDir, tools, fetched.files);
+  const archivesSettled = await prepareArchives(deps.dataDir, tools, fetched.files);
   if (!task.specId) {
     // not a failed run: once a spec is linked, the next open analyses on its own
     deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
     return { state: "no_spec" };
   }
-  const view = await viewSource(fetched.files, tools);
-  if (view.transient) {
-    // an archive that could not be opened right now: no report on its unopened bytes — the next open runs it again
+  if (!archivesSettled) {
+    // an archive that is not opened yet (backing off, no tools, failed): no report on its unopened bytes — the next
+    // open runs it again
     deps.db.delete(analysisRuns).where(eq(analysisRuns.id, run.id)).run();
     return { state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE };
   }
+  const view = await viewSource(fetched.files, tools);
   // a .rar / .7z goes to the checker as its repacked view zip; several files go as a clean dir of the student's own
   // files (the version dir also holds `.rosgrader/` and download leftovers)
   let input: string | null = null;
@@ -275,15 +276,21 @@ function fetchOnce(deps: FilesDeps, actor: Actor, submissionId: number, token: s
   return p;
 }
 
-/** Repack every cached .rar / .7z into its view zip (once); a failure leaves the original downloadable. */
-async function prepareArchives(dataDir: string, tools: ArchiveTools | null, files: { name: string; path: string }[]): Promise<void> {
+/**
+ * Repack every cached .rar / .7z into its view zip (once); a failure leaves the original downloadable. True when every
+ * archive is settled (a view, or a refusal for good), from these results — not from a later look at the back-off clock.
+ */
+async function prepareArchives(dataDir: string, tools: ArchiveTools | null, files: { name: string; path: string }[]): Promise<boolean> {
+  let settled = true;
   for (const f of files.filter((x) => OTHER_ARCHIVE.test(x.name))) {
     try {
-      await prepareArchiveView(f, { dataDir, tools });
+      if (!archiveSettled(await prepareArchiveView(f, { dataDir, tools }))) settled = false;
     } catch (error) {
+      settled = false;
       console.error("archive view failed", error instanceof Error ? error.name : "unknown");
     }
   }
+  return settled;
 }
 
 /**

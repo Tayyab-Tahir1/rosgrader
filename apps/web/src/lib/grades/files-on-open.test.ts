@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import JSZip from "jszip";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { confirmRotation } from "@/lib/allocation/drops";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
@@ -251,6 +251,34 @@ describe("solution files on open (S18)", () => {
     const broken = { bsdtar: "/usr/bin/false", bwrap: null, prlimit: null };
     const r = await ensureAnalysis({ ...deps(), archiveTools: broken }, w.g, w.t.id, w.s[0].id, "synthetic-token");
     expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE });
+    expect(checks).toEqual([]);
+    expect(db.select().from(analysisRuns).all()).toEqual([]);
+  });
+
+  it("without archive tools (unavailable), an archive's raw bytes are never analysed and stored as done", async () => {
+    const rar = readFileSync(path.join(FIXTURES, "ok.rar"));
+    const w = await world({ files: (id) => ({ name: `solution_${id}.rar`, body: rar }) });
+    db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
+    const r = await ensureAnalysis({ ...deps(), archiveTools: null }, w.g, w.t.id, w.s[0].id, "synthetic-token");
+    expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE });
+    expect(checks).toEqual([]);
+    expect(db.select().from(analysisRuns).all()).toEqual([]);
+  });
+
+  it("readiness comes from the prepare step, not a second clock read after the back-off has run out", async () => {
+    const rar = readFileSync(path.join(FIXTURES, "ok.rar"));
+    const w = await world({ files: (id) => ({ name: `solution_${id}.rar`, body: rar }) });
+    db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, w.t.id)).run();
+    // every clock read is ten minutes after the previous one: a back-off set while preparing is over by the next read
+    let clock = Date.parse("2026-10-03T08:00:00Z");
+    const now = vi.spyOn(Date, "now").mockImplementation(() => (clock += 10 * 60_000));
+    try {
+      const broken = { bsdtar: "/usr/bin/false", bwrap: null, prlimit: null };
+      const r = await ensureAnalysis({ ...deps(), archiveTools: broken }, w.g, w.t.id, w.s[0].id, "synthetic-token");
+      expect(r).toEqual({ state: "failed", runId: null, message: ARCHIVE_PENDING_MESSAGE });
+    } finally {
+      now.mockRestore();
+    }
     expect(checks).toEqual([]);
     expect(db.select().from(analysisRuns).all()).toEqual([]);
   });
