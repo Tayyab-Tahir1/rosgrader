@@ -1,3 +1,4 @@
+import { sheetGradings } from "@/lib/db/schema";
 import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { makeAllocation, makeCourse, makeStudents, makeTask, makeUser, TEST_EPOCH } from "@/lib/allocation/testing/synthetic";
@@ -83,6 +84,23 @@ describe("invites for a workbook grader: claiming their history", () => {
     expect(actions.find((a) => a.action === "history.clash")).toMatchObject({ target: `task:${t2.id}/student:${roster[2].id}`, meta: { heldBy: laura.id } });
     expect(claimedExcelNames(db).get(userId)).toEqual(["Dimitris"]);
     expect(availablePendingGraders(db, admin, course.id).map((p) => p.excelName)).toEqual(["Juhan"]);
+  });
+
+  it("redeeming also moves their imported sheet gradings (S26) to the new user", () => {
+    const sheetRow = (pendingGraderId: number, studentId: number) =>
+      db
+        .insert(sheetGradings)
+        .values({ taskId: t1.id, studentId, pendingGraderId, graderLabel: "Dimitris", gradedAt: TEST_EPOCH, answers: {}, source: "upload", sourceRef: "x", rowKey: `k${studentId}${pendingGraderId}`, importedAt: TEST_EPOCH, updatedAt: TEST_EPOCH })
+        .returning()
+        .get().id;
+    const mine = sheetRow(dimitris, roster[0].id);
+    const theirs = sheetRow(juhan, roster[1].id);
+    const { link } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+    const userId = (admitIdentity(db, identity({ email: "dimitris@example.test" }), tokenOf(link), TEST_EPOCH) as { userId: number }).userId;
+    const byId = (id: number) => db.select().from(sheetGradings).where(eq(sheetGradings.id, id)).get()!;
+    expect(byId(mine)).toMatchObject({ graderUserId: userId, pendingGraderId: null });
+    expect(byId(theirs)).toMatchObject({ graderUserId: null, pendingGraderId: juhan });
+    expect(db.select().from(auditLog).all().find((a) => a.action === "history.claimed")?.meta).toMatchObject({ sheetGradings: 1 });
   });
 
   it("works the same through the Microsoft gate (same transaction helper)", () => {

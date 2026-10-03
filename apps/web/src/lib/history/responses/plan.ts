@@ -1,0 +1,269 @@
+import { createHash } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { audit } from "@/lib/audit";
+import { assertAdmin } from "@/lib/auth/authorize";
+import { type Actor, DomainError } from "@/lib/auth/types";
+import type { Db } from "@/lib/db/db";
+import { courseStudents, pendingGraders, sheetGradings, students, tasks, users } from "@/lib/db/schema";
+import { canonical } from "@/lib/excel/fingerprint";
+import { foldName } from "@/lib/excel/plan";
+import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import type { ParsedResponses, SheetSubmission } from "./parse";
+
+/**
+ * Responses sheet → history plan (dry run) → apply, like the S19 workbook import: the plan is plain JSON, the dry
+ * run's fingerprint must match at apply time (S22), and apply runs in one IMMEDIATE transaction. Students match by the
+ * code the app stores (never by name; a code known only from a package name is not trusted). Graders match by email,
+ * then by grader code digits, then by a pending grader of the course; otherwise they stay a label.
+ */
+
+type Reader = Pick<Db, "select">;
+
+export type GraderRef =
+  | { kind: "user"; userId: number; name: string }
+  | { kind: "pending"; pendingGraderId: number; name: string }
+  | { kind: "label"; label: string };
+
+export interface PlannedGrading {
+  rowKey: string;
+  row: number;
+  studentId: number;
+  studentName: string;
+  grader: GraderRef;
+  /** Epoch ms. */
+  gradedAt: number;
+  grade: number | null;
+  answers: Record<string, string>;
+  commentStudent: string | null;
+  commentTeachers: string | null;
+  /** The latest grading of this student on this task in the sheet (earlier ones are "earlier grading"). */
+  latest: boolean;
+  action: "create" | "update" | "unchanged";
+}
+
+export interface ResponsesSource {
+  kind: "sheet" | "upload";
+  /** The linked sheet's id, or the uploaded file's sha256. */
+  ref: string;
+}
+
+export interface ResponsesPlan {
+  taskId: number;
+  source: ResponsesSource;
+  counts: {
+    rows: number;
+    matched: number;
+    unmatchedStudent: number;
+    unmatchedGrader: number;
+    duplicates: number;
+    noGrade: number;
+    skipped: number;
+    create: number;
+    update: number;
+    unchanged: number;
+  };
+  /** Up to 5 examples per category, as short text. */
+  samples: { unmatchedStudent: string[]; unmatchedGrader: string[]; duplicates: string[]; noGrade: string[]; skipped: string[] };
+  entries: PlannedGrading[];
+}
+
+const SAMPLES = 5;
+
+export const rowKeyOf = (s: SheetSubmission) => `${s.at}|${s.studentCodeRaw}|${s.graderEmail ?? s.graderCodeRaw}`;
+
+function graderMatcher(db: Reader, courseId: number) {
+  const all = db.select({ id: users.id, email: users.email, fullName: users.fullName, graderCode: users.graderCode }).from(users).all();
+  const byEmail = new Map(all.flatMap((u) => (u.email ? [[u.email.toLowerCase(), u] as const] : [])));
+  const byCode = new Map<string, (typeof all)[number][]>();
+  for (const u of all) {
+    const digits = u.graderCode?.replace(/\D/g, "");
+    if (digits) byCode.set(digits, [...(byCode.get(digits) ?? []), u]);
+  }
+  const pending = db.select().from(pendingGraders).where(eq(pendingGraders.courseId, courseId)).all();
+  const names = new Map(all.map((u) => [u.id, u.fullName]));
+  return (s: SheetSubmission): GraderRef => {
+    const email = s.graderEmail ? byEmail.get(s.graderEmail) : undefined;
+    if (email) return { kind: "user", userId: email.id, name: email.fullName };
+    const code = s.graderCode ? byCode.get(s.graderCode) : undefined;
+    if (code?.length === 1) return { kind: "user", userId: code[0].id, name: code[0].fullName };
+    // A pending grader has only the workbook's name: compare with the email's local part ("outside.helper@…").
+    const local = s.graderEmail ? foldName(s.graderEmail.split("@")[0]) : "";
+    const hits = local ? pending.filter((p) => p.nameKey === local) : [];
+    if (hits.length === 1) {
+      const p = hits[0];
+      return p.claimedBy ? { kind: "user", userId: p.claimedBy, name: names.get(p.claimedBy) ?? p.excelName } : { kind: "pending", pendingGraderId: p.id, name: p.excelName };
+    }
+    return { kind: "label", label: s.graderEmail ?? (s.graderCodeRaw || "unknown grader") };
+  };
+}
+
+const sample = (list: string[], text: string) => {
+  if (list.length < SAMPLES) list.push(text);
+};
+
+type Stored = typeof sheetGradings.$inferSelect;
+
+function sameAsStored(e: PlannedGrading, row: Stored): boolean {
+  const g = e.grader;
+  return (
+    row.studentId === e.studentId &&
+    row.graderUserId === (g.kind === "user" ? g.userId : null) &&
+    row.pendingGraderId === (g.kind === "pending" ? g.pendingGraderId : null) &&
+    row.graderLabel === labelOf(g) &&
+    row.gradedAt.getTime() === e.gradedAt &&
+    row.grade === e.grade &&
+    canonical(row.answers) === canonical(e.answers) &&
+    row.commentStudent === e.commentStudent &&
+    row.commentTeachers === e.commentTeachers
+  );
+}
+
+const labelOf = (g: GraderRef) => (g.kind === "label" ? g.label : g.name);
+
+/** The plan for a task, given the parsed sheet. Pure read; shared by the dry run and the apply. */
+export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedResponses, source: ResponsesSource): ResponsesPlan {
+  const task = db.select({ courseId: tasks.courseId }).from(tasks).where(eq(tasks.id, taskId)).get();
+  if (!task?.courseId) throw new DomainError("not_found", "Task not found");
+  const roster = db
+    .select({ id: students.id, code: students.code, codeSource: students.codeSource, fullName: students.fullName })
+    .from(courseStudents)
+    .innerJoin(students, eq(students.id, courseStudents.studentId))
+    .where(eq(courseStudents.courseId, task.courseId))
+    .all();
+  const byCode = new Map(roster.flatMap((s) => (s.code && s.codeSource !== "package" ? [[s.code, s] as const] : [])));
+  const matchGrader = graderMatcher(db, task.courseId);
+  const stored = new Map(db.select().from(sheetGradings).where(eq(sheetGradings.taskId, taskId)).all().map((r) => [r.rowKey, r]));
+
+  const counts: ResponsesPlan["counts"] = { rows: parsed.submissions.length, matched: 0, unmatchedStudent: 0, unmatchedGrader: 0, duplicates: 0, noGrade: 0, skipped: parsed.skipped.length, create: 0, update: 0, unchanged: 0 };
+  const samples: ResponsesPlan["samples"] = { unmatchedStudent: [], unmatchedGrader: [], duplicates: [], noGrade: [], skipped: parsed.skipped.slice(0, SAMPLES).map((s) => `row ${s.row}: ${s.reason}`) };
+  const entries: PlannedGrading[] = [];
+  const seenKeys = new Set<string>();
+  for (const s of parsed.submissions) {
+    const key = rowKeyOf(s);
+    if (seenKeys.has(key)) continue; // the very same row twice: one entry
+    seenKeys.add(key);
+    const grader = matchGrader(s);
+    if (grader.kind === "label") {
+      counts.unmatchedGrader += 1;
+      sample(samples.unmatchedGrader, `row ${s.row}: ${grader.label}`);
+    }
+    if (s.grade === null) {
+      counts.noGrade += 1;
+      sample(samples.noGrade, `row ${s.row}: student ${s.studentCodeRaw || "—"}`);
+    }
+    const student = s.studentCode ? byCode.get(s.studentCode) : undefined;
+    if (!student) {
+      counts.unmatchedStudent += 1;
+      sample(samples.unmatchedStudent, `row ${s.row}: student code “${s.studentCodeRaw || "—"}”`);
+      continue;
+    }
+    counts.matched += 1;
+    entries.push({
+      rowKey: key,
+      row: s.row,
+      studentId: student.id,
+      studentName: student.fullName,
+      grader,
+      gradedAt: s.at,
+      grade: s.grade,
+      answers: s.answers,
+      commentStudent: s.commentStudent,
+      commentTeachers: s.commentTeachers,
+      latest: false,
+      action: "create",
+    });
+  }
+  // The latest row per student is the result; earlier rows are "earlier grading" history.
+  const latest = new Map<number, PlannedGrading>();
+  for (const e of entries) {
+    const cur = latest.get(e.studentId);
+    if (!cur || e.gradedAt > cur.gradedAt || (e.gradedAt === cur.gradedAt && e.row > cur.row)) latest.set(e.studentId, e);
+  }
+  for (const e of entries) {
+    e.latest = latest.get(e.studentId) === e;
+    if (!e.latest) {
+      counts.duplicates += 1;
+      sample(samples.duplicates, `row ${e.row}: student ${e.studentName} (code ${byCodeOf(roster, e.studentId)}) graded more than once`);
+    }
+    const row = stored.get(e.rowKey);
+    e.action = !row ? "create" : sameAsStored(e, row) ? "unchanged" : "update";
+    counts[e.action] += 1;
+  }
+  return { taskId, source, counts, samples, entries };
+}
+
+const byCodeOf = (roster: { id: number; code: string | null }[], id: number) => roster.find((s) => s.id === id)?.code ?? "—";
+
+export function planResponses(db: Db, actor: Actor, taskId: number, parsed: ParsedResponses, source: ResponsesSource): ResponsesPlan {
+  assertAdmin(db, actor);
+  return computeResponsesPlan(db, taskId, parsed, source);
+}
+
+/** What the dry run promises: any change of the sheet, the source or the app's matches since then changes it. */
+export function responsesFingerprint(plan: ResponsesPlan): string {
+  return createHash("sha256").update(`rosgrader-responses-v1\n${canonical(plan)}`).digest("hex");
+}
+
+export interface ResponsesApplyResult {
+  plan: ResponsesPlan;
+  applied: { created: number; updated: number; unchanged: number };
+}
+
+/** Write a plan's entries (inside the caller's transaction): create new rows, update changed ones, skip the rest. */
+export function writePlan(tx: Pick<Db, "insert" | "update">, plan: ResponsesPlan, now: Date): ResponsesApplyResult["applied"] {
+  const applied = { created: 0, updated: 0, unchanged: 0 };
+  for (const e of plan.entries) {
+    if (e.action === "unchanged") {
+      applied.unchanged += 1;
+      continue;
+    }
+    const values = {
+      studentId: e.studentId,
+      graderUserId: e.grader.kind === "user" ? e.grader.userId : null,
+      pendingGraderId: e.grader.kind === "pending" ? e.grader.pendingGraderId : null,
+      graderLabel: labelOf(e.grader),
+      gradedAt: new Date(e.gradedAt),
+      grade: e.grade,
+      answers: e.answers,
+      commentStudent: e.commentStudent,
+      commentTeachers: e.commentTeachers,
+      source: plan.source.kind,
+      sourceRef: plan.source.ref,
+      updatedAt: now,
+    };
+    if (e.action === "create") {
+      tx.insert(sheetGradings).values({ ...values, taskId: plan.taskId, rowKey: e.rowKey, importedAt: now }).run();
+      applied.created += 1;
+    } else {
+      tx.update(sheetGradings).set(values).where(and(eq(sheetGradings.taskId, plan.taskId), eq(sheetGradings.rowKey, e.rowKey))).run();
+      applied.updated += 1;
+    }
+  }
+  return applied;
+}
+
+/** Write the plan: one IMMEDIATE transaction, refused when the dry run is stale, audited. */
+export function applyResponses(
+  db: Db,
+  actor: Actor,
+  taskId: number,
+  parsed: ParsedResponses,
+  source: ResponsesSource,
+  expected: { fingerprint: string },
+  now: Date = new Date(),
+): ResponsesApplyResult {
+  assertAdmin(db, actor);
+  return db.transaction(
+    (tx) => {
+      assertTaskWritable(tx, taskId);
+      const plan = computeResponsesPlan(tx, taskId, parsed, source);
+      if (responsesFingerprint(plan) !== expected.fingerprint) {
+        throw new DomainError("stale_dry_run", "The sheet or the app's data changed since the dry run — run the dry run again.");
+      }
+      const applied = writePlan(tx, plan, now);
+      audit(tx, { actorId: actor.id, action: "history.import_responses", target: `task:${taskId}`, meta: { source: source.kind, ...plan.counts, ...applied } }, now);
+      return { plan, applied };
+    },
+    { behavior: "immediate" },
+  );
+}
