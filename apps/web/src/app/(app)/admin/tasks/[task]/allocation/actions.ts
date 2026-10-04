@@ -48,6 +48,7 @@ export async function previewAction(_prev: PreviewState, formData: FormData): Pr
         fingerprint: preview.fingerprint,
         summary: loadSummary(preview.plan.loads),
         repeats: preview.plan.repeats,
+        repeatsByLevel: preview.plan.repeatsByLevel,
         extras: preview.plan.extras.map((g) => names.get(g) ?? "?"),
         graders: [...preview.plan.loads.entries()]
           .map(([g, after]) => ({
@@ -59,7 +60,7 @@ export async function previewAction(_prev: PreviewState, formData: FormData): Pr
           }))
           .sort((a, b) => b.after - a.after || a.name.localeCompare(b.name)),
         assignments: preview.plan.assignments
-          .map((a) => ({ student: studentNames.get(a.studentId) ?? `#${a.studentId}`, grader: names.get(a.graderId) ?? "?", repeat: a.repeat }))
+          .map((a) => ({ student: studentNames.get(a.studentId) ?? `#${a.studentId}`, grader: names.get(a.graderId) ?? "?", repeat: a.repeat, level: a.level }))
           .sort((a, b) => a.student.localeCompare(b.student, "en", { numeric: true })),
         unassigned: preview.plan.unassigned.map((s) => studentNames.get(s) ?? `#${s}`),
       },

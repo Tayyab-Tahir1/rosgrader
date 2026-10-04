@@ -41,6 +41,19 @@ export function foldName(s: string): string {
     .trim();
 }
 
+/** A name's folded tokens, apostrophes dropped (`O'Brien` → `obrien`), hyphens splitting (`Smith-Jones` → `smith jones`). */
+export function nameTokens(s: string): Set<string> {
+  return new Set(foldName(s.replace(/['’ʼ`]/g, "")).split(" ").filter(Boolean));
+}
+
+const TOLERANT_MIN_TOKENS = 2;
+
+/** All tokens of the shorter name are in the longer one, and the shorter has at least two (order and middle names ignored). */
+function tokensMatch(a: Set<string>, b: Set<string>): boolean {
+  const [short, long] = a.size <= b.size ? [a, b] : [b, a];
+  return short.size >= TOLERANT_MIN_TOKENS && [...short].every((t) => long.has(t));
+}
+
 export type GraderMatch =
   | { excelName: string; status: "matched"; userId: number; userName: string }
   | { excelName: string; status: "ambiguous"; candidates: { userId: number; userName: string }[] }
@@ -58,6 +71,8 @@ export interface ImportPlan {
   /** Students in the workbook that exist in the course roster. */
   matchedStudents: number;
   unmatchedStudents: { sheet: string; row: number; name: string; reason: "not_in_course" | "ambiguous" }[];
+  /** Rows whose name matched only by the tolerant fallback (order, middle names, accents), for the admin to check. */
+  tolerantMatches: { sheet: string; row: number; name: string; studentId: number; student: string }[];
   /** Task sheets with no task of that slug in this course. */
   unknownTaskSheets: string[];
   graderMatches: GraderMatch[];
@@ -110,6 +125,8 @@ interface Context {
   roster: Student[];
   byCode: Map<string, Student[]>;
   byName: Map<string, Student[]>;
+  /** Each student's name token sets (full name, and first + last), for the tolerant fallback. */
+  tokens: { student: Student; sets: Set<string>[] }[];
   graders: User[];
   pending: Map<string, PendingGrader>;
 }
@@ -134,7 +151,8 @@ function buildContext(db: Reader, courseId: number): Context {
     push(byName, foldName(`${first} ${last}`), s);
     push(byName, foldName(s.fullName), s);
   }
-  return { roster, byCode, byName, graders: db.select().from(users).where(eq(users.active, true)).all(), pending: pendingGradersOf(db, courseId) };
+  const tokens = roster.map((s) => ({ student: s, sets: [nameTokens(s.fullName), nameTokens(`${s.firstName ?? ""} ${s.lastName ?? ""}`)] }));
+  return { roster, byCode, byName, tokens, graders: db.select().from(users).where(eq(users.active, true)).all(), pending: pendingGradersOf(db, courseId) };
 }
 
 /** 6-digit student code from a "Package number" cell (`900001`, `ias0220_900001`, …). */
@@ -142,16 +160,27 @@ export function codeOfPackage(cell: string): string | null {
   return detectCodeFromPackageName(cell) ?? (/^\d{6}$/.test(cell.trim()) ? cell.trim() : null);
 }
 
-function findStudent(ctx: Context, row: GradingRow, code: string | null): Student | "ambiguous" | null {
+type Found = { student: Student; tolerant: boolean } | "ambiguous" | null;
+
+function findStudent(ctx: Context, row: GradingRow, code: string | null): Found {
   if (code) {
     // a code held only through a submission's package name is untrusted (anyone can name a zip): match by name instead
     const byCode = ctx.byCode.get(code);
-    if (byCode?.length === 1 && byCode[0].codeSource !== "package") return byCode[0];
+    if (byCode?.length === 1 && byCode[0].codeSource !== "package") return { student: byCode[0], tolerant: false };
   }
   const hits = ctx.byName.get(foldName(`${row.firstName} ${row.lastName}`));
-  if (!hits) return null;
+  if (!hits) return findTolerant(ctx, `${row.firstName} ${row.lastName}`);
   const unique = [...new Map(hits.map((h) => [h.id, h])).values()];
-  return unique.length === 1 ? unique[0] : "ambiguous";
+  return unique.length === 1 ? { student: unique[0], tolerant: false } : "ambiguous";
+}
+
+/** S27: only when the exact name finds nobody — same tokens in any order, middle names optional; unique or ambiguous. */
+function findTolerant(ctx: Context, name: string): Found {
+  const wanted = nameTokens(name);
+  if (wanted.size < TOLERANT_MIN_TOKENS) return null;
+  const hits = ctx.tokens.filter((t) => t.sets.some((set) => tokensMatch(wanted, set)));
+  if (hits.length === 0) return null;
+  return hits.length === 1 ? { student: hits[0].student, tolerant: true } : "ambiguous";
 }
 
 function matchGrader(ctx: Context, excelName: string): GraderMatch {
@@ -220,6 +249,7 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pi
     courseId,
     matchedStudents: 0,
     unmatchedStudents: [],
+    tolerantMatches: [],
     unknownTaskSheets: [],
     graderMatches: [],
     codeChanges: [],
@@ -251,17 +281,19 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pi
     }
     sheet.rows.forEach((row, i) => {
       const code = codeOfPackage(row.packageNumber);
-      const student = findStudent(ctx, row, code);
+      const found = findStudent(ctx, row, code);
       const fullName = `${row.firstName} ${row.lastName}`.trim();
-      if (student === null || student === "ambiguous") {
+      if (found === null || found === "ambiguous") {
         plan.unmatchedStudents.push({
           sheet: sheet.sheetName,
           row: i + 2,
           name: fullName,
-          reason: student === null ? "not_in_course" : "ambiguous",
+          reason: found === null ? "not_in_course" : "ambiguous",
         });
         return;
       }
+      const { student } = found;
+      if (found.tolerant) plan.tolerantMatches.push({ sheet: sheet.sheetName, row: i + 2, name: fullName, studentId: student.id, student: student.fullName });
       const ref: StudentRef = { studentId: student.id, name: student.fullName };
       matched.add(student.id);
       sheetDone.set(`${foldName(fullName)}|${sheet.slug}`, row.done);
@@ -278,9 +310,11 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pi
           const h = holders.get(c);
           return h && h.id !== student.id ? h : undefined;
         };
+        // a name matched only tolerantly never takes a code from anyone (not even a package-name holder): it may be
+        // the wrong person, and the code would then credit their responses-sheet rows to this student
         const blocked = (c: string) => {
           const h = other(c);
-          return h !== undefined && h.codeSource !== "package";
+          return h !== undefined && (found.tolerant || h.codeSource !== "package");
         };
         const next = previewStudentCode(cur, { excel: code }, blocked);
         if (next.changed) {

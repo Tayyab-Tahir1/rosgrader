@@ -7,6 +7,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { suggestGraders } from "@/lib/allocation/distribute";
 import { cn } from "@/lib/utils";
 import type { BoardGraderView, ReassignState, StudentRotation } from "./types";
+import { rotationPhrase } from "@/lib/allocation/rotation-level";
 
 export interface ReassignTarget {
   studentId: number;
@@ -78,7 +79,7 @@ export function ReassignDialog({
                     className={cn(
                       "flex items-center justify-between gap-2 rounded-[var(--p-radius-2)] border px-3 py-2 text-left text-[0.8125rem] transition-colors",
                       chosen === s.graderId ? "border-accent bg-accent-soft/60" : "border-rule hover:bg-sunken",
-                      s.repeats > 0 && "border-l-4 border-l-rotation-bar",
+                      s.level !== null && "border-l-4 border-l-rotation-bar",
                       s.forbidden && "opacity-50",
                     )}
                   >
@@ -94,17 +95,23 @@ export function ReassignDialog({
                     {label && (
                       <span className="inline-flex items-center gap-1 text-xs text-rotation">
                         <History className="size-3.5" aria-hidden /> graded in {label}
+                        {s.distance !== null && ` · ${rotationPhrase(s.distance)}`}
                       </span>
                     )}
                   </button>
                 );
               })}
             </div>
-            {pick && pick.repeats > 0 && (
+            {pick && pick.level === "light" && (
+              <p className="rounded-[var(--p-radius-2)] bg-sunken p-2.5 text-[0.8125rem] text-ink-2" data-testid="rotation-light-note">
+                {byId.get(pick.graderId)?.name} graded {target.name} 3 tasks ago — fine to assign, no confirmation needed.
+              </p>
+            )}
+            {pick && pick.confirm && (
               <label className="flex items-start gap-2 rounded-[var(--p-radius-2)] bg-rotation-row p-2.5 text-[0.8125rem]">
                 <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} className="mt-0.5 accent-[var(--accent)]" />
                 <span>
-                  {byId.get(pick.graderId)?.name} graded {target.name} in {target.rotation.labels[pick.graderId]}. Assign anyway.
+                  {byId.get(pick.graderId)?.name} graded {target.name} {rotationPhrase(pick.distance!)} ({target.rotation.labels[pick.graderId]}). Assign anyway.
                 </span>
               </label>
             )}
@@ -119,7 +126,7 @@ export function ReassignDialog({
                   Cancel
                 </Button>
               </DialogClose>
-              <Button type="submit" disabled={!pick || pending || (pick.repeats > 0 && !confirm)}>
+              <Button type="submit" disabled={!pick || pending || (pick.confirm && !confirm)}>
                 <UserCheck aria-hidden /> {pending ? "Assigning…" : `Assign to ${pick ? byId.get(pick.graderId)?.name : "…"}`}
               </Button>
             </DialogFooter>

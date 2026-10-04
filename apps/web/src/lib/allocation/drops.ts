@@ -6,7 +6,7 @@ import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/sche
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { notify } from "@/lib/notify/notify";
 import { activeUser, type StudentAccess } from "./access";
-import { gradedBy, priorGradings } from "./rotation";
+import { closestDistance, gradedBy, needsRotationConfirm, priorGradings } from "./rotation";
 
 export const DROP_REASON_MAX = 200;
 
@@ -114,7 +114,8 @@ export function rotationUnconfirmed(db: Pick<Db, "select">, userId: number, task
     .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
     .get();
   if (graded) return false;
-  return (priorGradings(db, taskId, [studentId]).get(studentId) ?? []).some((g) => gradedBy(g, userId));
+  // S27: a strong or medium repeat (the previous task, or two back) asks first; three back is only a note
+  return needsRotationConfirm(closestDistance((priorGradings(db, taskId, [studentId]).get(studentId) ?? []).filter((g) => gradedBy(g, userId))));
 }
 
 export function assertRotationConfirmed(db: Pick<Db, "select">, userId: number, taskId: number, studentId: number): void {

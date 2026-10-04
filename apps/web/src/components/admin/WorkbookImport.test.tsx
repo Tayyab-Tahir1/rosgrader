@@ -29,6 +29,7 @@ const summary = (mode: ImportSummary["mode"]): ImportSummary => ({
   ...(mode === "dry-run" ? { fingerprint: FP } : {}),
   matchedStudents: 1,
   unmatched: [],
+  tolerant: [],
   unknownTaskSheets: [],
   graders: [],
   codes: [],

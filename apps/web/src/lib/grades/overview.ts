@@ -17,6 +17,7 @@ import {
 } from "@/lib/db/schema";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { compareTasks } from "@/lib/allocation/rotation";
+import { importedDoneKeys, importedGradings, type ImportedGrading } from "@/lib/history/responses/imported-done";
 import { loadScores, scoreKey } from "./repo";
 
 type Reader = Pick<Db, "select">;
@@ -37,6 +38,8 @@ export interface MatrixCell {
   overridden: boolean;
   adjusted: boolean;
   dropped: { by: string; at: Date; reason: string | null } | null;
+  /** S27: the latest imported responses-sheet grading when there is no app grade (graded unless resubmitted). */
+  imported: Omit<ImportedGrading, "taskId" | "studentId"> | null;
 }
 
 export interface MatrixRow {
@@ -103,6 +106,7 @@ export function courseOverview(db: Reader, actor: Actor, courseId: number): Cour
     : db.select().from(allocationDrops).where(and(inArray(allocationDrops.taskId, ids), isNull(allocationDrops.resolvedAt))).all();
   const names = new Map(db.select({ id: users.id, name: users.fullName }).from(users).all().map((u) => [u.id, u.name]));
   const scores = loadScores(db, ids);
+  const imports = importedGradings(db, ids);
   const k = scoreKey;
   const subBy = new Map(subs.map((s) => [k(s.taskId, s.studentId), s]));
   const allocBy = new Map(allocs.map((a) => [k(a.taskId, a.studentId), a]));
@@ -122,8 +126,9 @@ export function courseOverview(db: Reader, actor: Actor, courseId: number): Cour
       // an open drop only matters while nobody holds the student (an import may re-allocate without closing it)
       const drop = allocBy.has(key) ? undefined : dropBy.get(key);
       const submitted = sub && (sub.status === "submitted" || sub.status === "reopened");
+      const imp = grade ? undefined : imports.get(key);
       const status: CellStatus =
-        grade || markBy.has(key) ? "graded" : submitted && alloc && (alloc.openedAt || draftBy.has(key)) ? "in-progress" : submitted ? "submitted" : "missing";
+        grade || markBy.has(key) || (imp && !imp.resubmitted) ? "graded" : submitted && alloc && (alloc.openedAt || draftBy.has(key)) ? "in-progress" : submitted ? "submitted" : "missing";
       return {
         status,
         detail: sub?.status === "draft" ? "draft" : !submitted && status === "missing" ? "no-submission" : null,
@@ -135,6 +140,7 @@ export function courseOverview(db: Reader, actor: Actor, courseId: number): Cour
         overridden: score?.overridden ?? false,
         adjusted: (score?.adjustments.length ?? 0) > 0,
         dropped: drop ? { by: names.get(drop.graderId) ?? "Unknown", at: drop.droppedAt, reason: drop.reason } : null,
+        imported: imp ? { grade: imp.grade, gradedAt: imp.gradedAt, graderName: imp.graderName, resubmitted: imp.resubmitted } : null,
       };
     }),
   }));
@@ -184,12 +190,14 @@ export function graderStats(db: Reader, actor: Actor, courseId: number): GraderS
   const current = ids.length ? db.select().from(grades).where(and(inArray(grades.taskId, ids), eq(grades.isCurrent, true))).all() : [];
   const drops = ids.length ? db.select().from(allocationDrops).where(inArray(allocationDrops.taskId, ids)).all() : [];
   const gradeBy = new Map(current.map((g) => [scoreKey(g.taskId, g.studentId), g]));
+  const importedDone = importedDoneKeys(db, ids);
   return people
     .filter((u) => u.active || allocs.some((a) => a.graderId === u.id))
     .map((u) => {
       const mine = allocs.filter((a) => a.graderId === u.id);
-      const graded = mine.filter((a) => gradeBy.has(scoreKey(a.taskId, a.studentId)));
+      const graded = mine.filter((a) => gradeBy.has(scoreKey(a.taskId, a.studentId)) || importedDone.has(scoreKey(a.taskId, a.studentId)));
       const durations = graded
+        .filter((a) => gradeBy.has(scoreKey(a.taskId, a.studentId)))
         .map((a) => {
           const g = gradeBy.get(scoreKey(a.taskId, a.studentId))!;
           return a.openedAt ? g.createdAt.getTime() - a.openedAt.getTime() : NaN;

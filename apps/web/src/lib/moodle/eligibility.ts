@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
 import { courseStudents, grades, gradingMarks, type Submission, submissions, tasks } from "@/lib/db/schema";
+import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
 
 export type Eligibility =
   | { state: "eligible" }
@@ -12,7 +13,7 @@ export type Eligibility =
   | { state: "task_removed" };
 
 export type EligibilityInput = Pick<Submission, "status" | "extensionUntil"> & {
-  /** A current grade exists (or the Excel import marked the student done). */
+  /** A current grade exists (or the Excel import marked the student done, or a responses sheet graded this version). */
   graded: boolean;
   /** The parent task was removed from Moodle. */
   stale?: boolean;
@@ -43,6 +44,9 @@ export function loadEligibility(db: Db, taskId: number, now: Date): { studentId:
   const graded = new Set<number>();
   for (const g of db.select().from(grades).where(eq(grades.taskId, taskId)).all()) if (g.isCurrent) graded.add(g.studentId);
   for (const m of db.select().from(gradingMarks).where(eq(gradingMarks.taskId, taskId)).all()) if (m.done) graded.add(m.studentId);
+  // S27: graded on the responses sheet (and not resubmitted since): never handed out as new
+  const imported = importedDoneKeys(db, [taskId]);
+  for (const { id } of roster) if (imported.has(importedKey(taskId, id))) graded.add(id);
   return roster.map(({ id }) => {
     const s = subs.get(id);
     const input = s ? { status: s.status, extensionUntil: s.extensionUntil, graded: graded.has(id), stale: s.stale } : null;

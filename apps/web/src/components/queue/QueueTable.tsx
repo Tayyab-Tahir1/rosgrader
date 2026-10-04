@@ -12,6 +12,8 @@ import { StatusChip } from "@/components/status/StatusChip";
 import { cn } from "@/lib/utils";
 import { type DropActionState, DropDialog } from "./DropDialog";
 import { RotationConfirmDialog } from "./RotationConfirmDialog";
+import { ImportedChip, type ImportedView, ResubmittedChip } from "@/components/status/ImportedChip";
+import type { RotationLevel } from "@/lib/allocation/rotation-level";
 
 export interface QueueRowView {
   studentId: number;
@@ -28,6 +30,8 @@ export interface QueueRowView {
   copyGroup: { size: number; members: string[]; strong: boolean } | null;
   rotationLabel: string | null;
   rotationShort: string | null;
+  /** S27: how recent the viewer's repeat is (null without one). */
+  rotationLevel?: RotationLevel | null;
   mine: RotationEntryView[];
   others: RotationEntryView[];
   /** Opening asks for confirmation first (graded before, not yet confirmed). */
@@ -37,6 +41,8 @@ export interface QueueRowView {
   testGrade?: boolean;
   /** Admin-review state of the grade (graded rows only). */
   review: { kind: "submitted" | "returned" | "approved" | "published"; note: string | null; editedBy: string | null; changed: boolean } | null;
+  /** S27: an imported responses-sheet grading (no app grade): graded unless resubmitted after it. */
+  imported?: ImportedView | null;
   href: string;
 }
 
@@ -203,6 +209,7 @@ export function QueueTable({
                       mine={row.mine}
                       others={row.others}
                       testId="rotation-chip"
+                      level={row.rotationLevel ?? "medium"}
                     />
                   ) : row.others.length > 0 ? (
                     <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-ink-3" title={row.others.map((o) => `${o.taskTitle} · ${o.graderName}`).join(", ")}>
@@ -216,9 +223,12 @@ export function QueueTable({
                       <span data-testid="review-chip" data-review={row.review.kind} title={row.review.kind === "submitted" ? "Waiting for the reviewing admin" : (row.review.note ?? undefined)}>
                         <StatusChip status={REVIEW_CHIP[row.review.kind].status} label={REVIEW_CHIP[row.review.kind].label} />
                       </span>
+                    ) : row.imported && !row.imported.resubmitted ? (
+                      <ImportedChip view={row.imported} />
                     ) : (
                       <StatusChip status={chip.status} label={chip.label} />
                     )}
+                    {row.imported?.resubmitted && <ResubmittedChip title={row.imported.title} />}
                     {row.review?.editedBy && (
                       <span data-testid="edited-chip" title={row.review.note ?? undefined} className="inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-rule-strong px-1.5 text-xs text-ink-2">
                         Edited by {row.review.editedBy}
