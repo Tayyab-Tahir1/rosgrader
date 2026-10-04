@@ -153,3 +153,27 @@ export const sheetSyncs = sqliteTable("sheet_syncs", {
 });
 
 export type SheetSync = typeof sheetSyncs.$inferSelect;
+
+/**
+ * S26b: "this sheet email is …" — an admin's link from an email a responses sheet uses (TalTech aliases often differ
+ * from the app email and the Uni-ID username) to an app user or to a pending grader (an Excel name). Exactly one of
+ * the two is set (enforced in lib/history/responses/links.ts). Used by uploads and syncs alike; a pending grader's
+ * links move to the user when the invite is claimed.
+ */
+export const graderEmailLinks = sqliteTable(
+  "grader_email_links",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    /** Trimmed, lower case. */
+    email: text("email").notNull(),
+    userId: integer("user_id").references(() => users.id),
+    pendingGraderId: integer("pending_grader_id").references(() => pendingGraders.id),
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("grader_email_links_email_unique").on(t.email), index("grader_email_links_user_idx").on(t.userId), index("grader_email_links_pending_idx").on(t.pendingGraderId)],
+);
+
+export type GraderEmailLink = typeof graderEmailLinks.$inferSelect;

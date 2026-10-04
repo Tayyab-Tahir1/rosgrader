@@ -36,8 +36,12 @@ const summary = (mode: ResponsesImportSummary["mode"]): ResponsesImportSummary =
   mode,
   counts,
   samples,
+  unmatchedEmails: mode === "dry-run" ? ["short.alias@example.test"] : [],
+  warnings: ["No grade column found in the Numeric tab"],
   ...(mode === "dry-run" ? { fingerprint: FP } : { applied: { created: 3, updated: 0, unchanged: 0, removed: 2 } }),
 });
+const TARGETS = { users: [{ id: 5, name: "Grader Bravo" }], pending: [{ id: 3, name: "Laura" }] };
+const noLink = vi.fn(async () => ({}));
 const TASKS = [
   { id: 11, title: "Task 1" },
   { id: 12, title: "Task 2" },
@@ -52,7 +56,7 @@ describe("ResponsesImport", () => {
     const fetch = vi.fn(async (_url: string, init: { body: FormData }) => new Response(JSON.stringify(summary(init.body.get("mode") === "apply" ? "apply" : "dry-run")), { status: 200 }));
     vi.stubGlobal("fetch", fetch);
     vi.stubGlobal("FormData", BrowserLikeFormData);
-    const { container } = render(<ResponsesImport disabled={false} tasks={TASKS} />);
+    const { container } = render(<ResponsesImport disabled={false} tasks={TASKS} targets={TARGETS} link={noLink} />);
     await userEvent.selectOptions(screen.getByRole("combobox", { name: /Task/ }), "12");
     await chooseFile(container);
     const apply = screen.getByRole("button", { name: /Apply/ });
@@ -83,7 +87,7 @@ describe("ResponsesImport", () => {
   it("changing the task or the file needs a new dry run", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(summary("dry-run")), { status: 200 })));
     vi.stubGlobal("FormData", BrowserLikeFormData);
-    const { container } = render(<ResponsesImport disabled={false} tasks={TASKS} />);
+    const { container } = render(<ResponsesImport disabled={false} tasks={TASKS} targets={TARGETS} link={noLink} />);
     await chooseFile(container);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /Dry run/ })));
     expect(screen.getByRole("button", { name: /Apply/ })).toBeEnabled();
@@ -95,9 +99,28 @@ describe("ResponsesImport", () => {
   it("shows the server's error", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "The sheet changed since the dry run" }), { status: 409 })));
     vi.stubGlobal("FormData", BrowserLikeFormData);
-    const { container } = render(<ResponsesImport disabled={false} tasks={TASKS} />);
+    const { container } = render(<ResponsesImport disabled={false} tasks={TASKS} targets={TARGETS} link={noLink} />);
     await chooseFile(container);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /Dry run/ })));
     expect(screen.getByRole("alert")).toHaveTextContent("The sheet changed since the dry run");
+  });
+
+  it("shows the sheet warning once, and offers each unmatched email “This is…”: linking re-runs the dry run", async () => {
+    const fetch = vi.fn<(url: string, init: { body: FormData }) => Promise<Response>>(async () => new Response(JSON.stringify(summary("dry-run")), { status: 200 }));
+    const link = vi.fn<(prev: object, fd: FormData) => Promise<{ ok: string }>>(async () => ({ ok: "Linked." }));
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("FormData", BrowserLikeFormData);
+    const { container } = render(<ResponsesImport disabled={false} tasks={TASKS} targets={TARGETS} link={link} />);
+    await chooseFile(container);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Dry run/ })));
+    expect(screen.getByTestId("responses-summary")).toHaveTextContent("No grade column found in the Numeric tab");
+    const who = screen.getByRole("combobox", { name: "This is… short.alias@example.test" });
+    expect([...who.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["Choose…", "Grader Bravo", "Laura"]);
+    await userEvent.selectOptions(who, "pending:3");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Link short.alias@example.test" })));
+    const sent = link.mock.calls[0][1];
+    expect([sent.get("email"), sent.get("target")]).toEqual(["short.alias@example.test", "pending:3"]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][1].body.get("mode")).toBe("dry-run");
   });
 });

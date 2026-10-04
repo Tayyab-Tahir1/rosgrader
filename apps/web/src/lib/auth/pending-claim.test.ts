@@ -1,4 +1,5 @@
-import { sheetGradings } from "@/lib/db/schema";
+import { graderEmailLinks, sheetGradings } from "@/lib/db/schema";
+import { addGraderLink } from "@/lib/history/responses/links";
 import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { makeAllocation, makeCourse, makeStudents, makeTask, makeUser, TEST_EPOCH } from "@/lib/allocation/testing/synthetic";
@@ -101,6 +102,34 @@ describe("invites for a workbook grader: claiming their history", () => {
     expect(byId(mine)).toMatchObject({ graderUserId: userId, pendingGraderId: null });
     expect(byId(theirs)).toMatchObject({ graderUserId: null, pendingGraderId: juhan });
     expect(db.select().from(auditLog).all().find((a) => a.action === "history.claimed")?.meta).toMatchObject({ sheetGradings: 1 });
+  });
+
+  it("redeeming moves the Excel name's sheet-email links to the new user (S26b)", () => {
+    addGraderLink(db, admin, { email: "d.alias@example.test", target: { kind: "pending", pendingGraderId: dimitris } }, TEST_EPOCH);
+    addGraderLink(db, admin, { email: "j.alias@example.test", target: { kind: "pending", pendingGraderId: juhan } }, TEST_EPOCH);
+    const { link } = createInvite(db, admin, { role: "grader", pendingGraderId: dimitris });
+    const userId = (admitIdentity(db, identity({ email: "dimitris@example.test" }), tokenOf(link), TEST_EPOCH) as { userId: number }).userId;
+    const links = db.select().from(graderEmailLinks).all();
+    expect(links.find((l) => l.email === "d.alias@example.test")).toMatchObject({ userId, pendingGraderId: null });
+    expect(links.find((l) => l.email === "j.alias@example.test")).toMatchObject({ userId: null, pendingGraderId: juhan });
+    expect(db.select().from(auditLog).all().find((a) => a.action === "history.claimed")?.meta).toMatchObject({ links: 1 });
+  });
+
+  it("a first sign-in attaches imported rows kept under exactly the account's email (audited); others stay", () => {
+    const labelRow = (label: string, studentId: number) =>
+      db
+        .insert(sheetGradings)
+        .values({ taskId: t1.id, studentId, graderLabel: label, gradedAt: TEST_EPOCH, answers: {}, source: "upload", sourceRef: "upload", rowKey: `l${studentId}${label}`, importedAt: TEST_EPOCH, updatedAt: TEST_EPOCH })
+        .returning()
+        .get().id;
+    const exact = labelRow("New.Grader@example.test", roster[0].id);
+    const other = labelRow("new.grader.alias@example.test", roster[1].id);
+    const { link } = createInvite(db, admin, { role: "grader" });
+    const userId = (admitIdentity(db, identity({ email: "new.grader@example.test" }), tokenOf(link), TEST_EPOCH) as { userId: number }).userId;
+    const byId = (id: number) => db.select().from(sheetGradings).where(eq(sheetGradings.id, id)).get()!;
+    expect(byId(exact)).toMatchObject({ graderUserId: userId });
+    expect(byId(other)).toMatchObject({ graderUserId: null });
+    expect(db.select().from(auditLog).all().find((a) => a.action === "history.sheet_rows_attached")).toMatchObject({ actorId: userId, meta: { rows: 1 } });
   });
 
   it("works the same through the Microsoft gate (same transaction helper)", () => {

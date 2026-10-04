@@ -2,6 +2,7 @@ import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { allocations, courses, type Invite, invites, pendingAllocations, pendingGraders, type Role, sheetGradings, tasks, type User, users } from "@/lib/db/schema";
+import { attachRowsByAccountEmail, moveLinksToUser } from "@/lib/history/responses/links";
 import { notify } from "@/lib/notify/notify";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
@@ -135,6 +136,9 @@ export function claimInvite(tx: Tx, invite: Invite, userId: number, now: Date): 
   }
   audit(tx, { actorId: userId, action: "invite.redeem", target: `invite:${invite.id}`, meta: { role: invite.role } }, now);
   if (invite.pendingGraderId !== null) claimPendingHistory(tx, invite, userId, now);
+  // S26b: a first sign-in — imported rows kept under exactly this account's email become theirs
+  const account = tx.select({ email: users.email }).from(users).where(eq(users.id, userId)).get();
+  if (account?.email) attachRowsByAccountEmail(tx, userId, account.email, now);
   // S20: admins see the new user in their notifications (in-app only; emit only).
   notify(tx, { kind: "invite_accepted", userId, inviteId: invite.id }, now);
 }
@@ -177,8 +181,10 @@ function claimPendingHistory(tx: Tx, invite: Invite, userId: number, now: Date):
   }
   // S26: their imported responses-sheet gradings become the user's (history only, every task)
   const sheetRows = tx.update(sheetGradings).set({ graderUserId: userId, pendingGraderId: null, updatedAt: now }).where(eq(sheetGradings.pendingGraderId, pg.id)).run().changes;
+  // S26b: and the sheet emails an admin linked to the name
+  const links = moveLinksToUser(tx, pg.id, userId);
   tx.update(pendingGraders).set({ claimedBy: userId, claimedAt: now }).where(eq(pendingGraders.id, pg.id)).run();
-  audit(tx, { actorId: userId, action: "history.claimed", target: `user:${userId}`, meta: { pendingGraderId: pg.id, excelName: pg.excelName, moved, clashes, sheetGradings: sheetRows, inviteId: invite.id } }, now);
+  audit(tx, { actorId: userId, action: "history.claimed", target: `user:${userId}`, meta: { pendingGraderId: pg.id, excelName: pg.excelName, moved, clashes, sheetGradings: sheetRows, links, inviteId: invite.id } }, now);
 }
 
 function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {

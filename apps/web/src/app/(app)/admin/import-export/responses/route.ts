@@ -54,10 +54,13 @@ export async function POST(request: Request): Promise<Response> {
     const actor = actorOf(auth.admin);
     if (mode === "apply") {
       const { plan, applied } = applyResponses(db, actor, task.id, parsed, source, { fingerprint: fingerprint as string });
-      return Response.json({ mode, counts: plan.counts, samples: plan.samples, applied } satisfies ResponsesImportSummary, { headers: noStore });
+      return Response.json({ mode, counts: plan.counts, samples: plan.samples, unmatchedEmails: plan.unmatchedEmails, warnings: plan.warnings, applied } satisfies ResponsesImportSummary, { headers: noStore });
     }
     const plan = planResponses(db, actor, task.id, parsed, source);
-    return Response.json({ mode, counts: plan.counts, samples: plan.samples, fingerprint: responsesFingerprint(plan) } satisfies ResponsesImportSummary, { headers: noStore });
+    return Response.json(
+      { mode, counts: plan.counts, samples: plan.samples, unmatchedEmails: plan.unmatchedEmails, warnings: plan.warnings, fingerprint: responsesFingerprint(plan) } satisfies ResponsesImportSummary,
+      { headers: noStore },
+    );
   } catch (error) {
     if (error instanceof DomainError && error.code === "stale_dry_run") return fail(error.message, 409);
     if (error instanceof ResponsesSheetError || error instanceof DomainError || error instanceof AccessDeniedError) return fail(error.message, 400);

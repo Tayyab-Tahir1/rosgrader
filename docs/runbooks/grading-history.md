@@ -87,6 +87,18 @@ Settings → Past grading, type the task's title) removes all of them, audited a
 earlier ones show as "earlier grading". Imported gradings by users and pending graders count as "graded this student
 before" for rotation.
 
+**Sheet emails that match nobody (aliases, graders who have not joined).** TalTech sheet emails are often aliases
+that differ from the app email and the Uni-ID username. In the dry run, each unmatched sheet email has a **This is…**
+picker: choose the app user, or the workbook name of someone who has not joined yet, and Link — the dry run runs
+again with it. Links apply to every upload and sync; they are listed under **Grader email links** (Admin →
+Import/Export) with Remove (audited: `history.grader_link_added` / `history.grader_link_removed`). A link to a
+workbook name moves to the person when they accept the invite, with their imported rows. When someone signs in for
+the first time, rows kept under exactly their account email become theirs (`history.sheet_rows_attached`).
+
+**Grade column.** The Numeric tab's grade is the column named Total, Grade, Points, Score, Note or Hinne (any case,
+spaces trimmed), else its last non-empty header. If that column has no numbers at all, the dry run says "No grade
+column found in the Numeric tab" once. Rows after the data with no timestamp, codes or email are ignored.
+
 **Who sees what.** Admins see everything, including "Comments to the teachers". A grader sees the past gradings of the
 students allocated to them now (any task) in the review workspace, and their own under My queue → History — grade,
 answers, the comment to the student and who graded; never the comment to the teachers.

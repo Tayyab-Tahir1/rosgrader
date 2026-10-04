@@ -2,24 +2,26 @@ import { ArrowDownUp, ClipboardList, Download, FileSpreadsheet, History } from "
 import { and, asc, eq, isNull } from "drizzle-orm";
 import Link from "next/link";
 import type { Metadata } from "next";
+import { GraderLinks } from "@/components/admin/GraderLinks";
 import { ResponsesImport } from "@/components/admin/ResponsesImport";
 import { WorkbookImport } from "@/components/admin/WorkbookImport";
 import { PageHeader } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { Button } from "@/components/ui/button";
-import { requireAdmin } from "@/lib/auth/server";
+import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { tasks } from "@/lib/db/schema";
+import { linkTargets, listGraderLinks } from "@/lib/history/responses/links";
 import { syncAttention } from "@/lib/history/responses/status";
 import { serviceAccess } from "@/lib/moodle/access/service";
 import { courseLabel, currentCourse } from "../../_lib/context";
-import { importMoodleHistoryAction } from "./actions";
+import { importMoodleHistoryAction, linkGraderEmailAction, removeGraderLinkAction } from "./actions";
 import { MoodleHistoryButton } from "./MoodleHistoryButton";
 
 export const metadata: Metadata = { title: "Import/Export" };
 
 export default async function ImportExportPage() {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const course = await currentCourse();
   if (!course) {
     return (
@@ -91,7 +93,18 @@ export default async function ImportExportPage() {
             ))}
           </ul>
         )}
-        <ResponsesImport disabled={course.status === "archived" || courseTasks.length === 0} tasks={courseTasks} />
+        <ResponsesImport
+          disabled={course.status === "archived" || courseTasks.length === 0}
+          tasks={courseTasks}
+          targets={linkTargets(db, course.id)}
+          link={linkGraderEmailAction}
+        />
+        <h3 className="mt-2 text-[0.8125rem] font-semibold">Grader email links</h3>
+        <p className="max-w-[72ch] text-xs text-ink-2">
+          A sheet email linked to a person counts as theirs in every upload and sync. A link to a name that has not joined moves to them when they
+          accept the invite.
+        </p>
+        <GraderLinks links={listGraderLinks(db, actorOf(admin))} remove={removeGraderLinkAction} disabled={false} />
       </section>
       <section className="grid gap-3 bg-surface px-5 py-5" aria-labelledby="export-title">
         <h2 id="export-title" className="flex items-center gap-2 text-sm font-semibold">
