@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.14.1 — 2026-10-04
+
+### Features
+
+- grader email links for responses sheets
+
+### Fixes
+
+- vouch only proven emails on upgrade; recoverable Microsoft refusal
+- attach sheet rows only to vouched account emails
+- keep the 'Link removed.' notice after the last link goes
+- read the three real responses-sheet layouts; tighten links
+- read the Numeric tab's “Total ” column; ignore empty formula rows
+
 ## v0.14.0 — 2026-10-04
 
 ### Features
