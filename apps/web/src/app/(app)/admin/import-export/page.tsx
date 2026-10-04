@@ -12,10 +12,11 @@ import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { tasks } from "@/lib/db/schema";
 import { linkTargets, listGraderLinks } from "@/lib/history/responses/links";
+import { listLinkSuggestions } from "@/lib/history/responses/suggestions";
 import { syncAttention } from "@/lib/history/responses/status";
 import { serviceAccess } from "@/lib/moodle/access/service";
 import { courseLabel, currentCourse } from "../../_lib/context";
-import { importMoodleHistoryAction, linkGraderEmailAction, removeGraderLinkAction } from "./actions";
+import { importMoodleHistoryAction, linkGraderEmailAction, removeGraderLinkAction, resolveLinkSuggestionAction } from "./actions";
 import { MoodleHistoryButton } from "./MoodleHistoryButton";
 
 export const metadata: Metadata = { title: "Import/Export" };
@@ -104,7 +105,13 @@ export default async function ImportExportPage() {
           A sheet email linked to a person counts as theirs in every upload and sync. A link to a name that has not joined moves to them when they
           accept the invite.
         </p>
-        <GraderLinks links={listGraderLinks(db, actorOf(admin))} remove={removeGraderLinkAction} disabled={false} />
+        <GraderLinks
+          links={listGraderLinks(db, actorOf(admin))}
+          suggestions={listLinkSuggestions(db, actorOf(admin))}
+          remove={removeGraderLinkAction}
+          resolve={resolveLinkSuggestionAction}
+          disabled={false}
+        />
       </section>
       <section className="grid gap-3 bg-surface px-5 py-5" aria-labelledby="export-title">
         <h2 id="export-title" className="flex items-center gap-2 text-sm font-semibold">

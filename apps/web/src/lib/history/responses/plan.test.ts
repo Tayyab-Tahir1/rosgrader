@@ -286,6 +286,14 @@ describe("grader email links in the plan (S26b)", () => {
     expect(plan([SYNTHETIC_SUBMISSIONS[0]]).entries[0].grader).toMatchObject({ userId: w.alpha.id });
   });
 
+  it("an account email nobody vouched for (a Moodle profile email) does not match by itself; an admin's link does", () => {
+    db.update(users).set({ email: ALIAS.email, emailVouched: false }).where(eq(users.id, w.charlie.id)).run();
+    expect(plan().entries[0].grader).toEqual({ kind: "label", label: "short.alias@example.test" });
+    expect(plan().unmatchedEmails).toEqual(["short.alias@example.test"]);
+    addGraderLink(db, w.admin, { email: ALIAS.email, target: { kind: "user", userId: w.bravo.id } }, w.now);
+    expect(plan().entries[0].grader).toEqual({ kind: "user", userId: w.bravo.id, name: "Grader Bravo" });
+  });
+
   it("a link to another course's workbook name does not apply here", () => {
     const other = db.insert(courses).values({ moodleCourseId: 4243, name: "Other (synthetic)", createdAt: w.now }).returning().get();
     const elsewhere = db.insert(pendingGraders).values({ courseId: other.id, excelName: "Laura", nameKey: "laura", createdAt: w.now }).returning().get();

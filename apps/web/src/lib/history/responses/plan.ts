@@ -101,8 +101,10 @@ export const rowKeyOf = (s: SheetSubmission) => `${s.at}|${s.studentCodeRaw}|${s
 const GRADER_CODE = /^\d{6}$/;
 
 function graderMatcher(db: Reader, courseId: number) {
-  const all = db.select({ id: users.id, email: users.email, fullName: users.fullName, graderCode: users.graderCode }).from(users).all();
-  const byEmail = new Map(all.flatMap((u) => (u.email ? [[u.email.toLowerCase(), u] as const] : [])));
+  const all = db.select({ id: users.id, email: users.email, vouched: users.emailVouched, fullName: users.fullName, graderCode: users.graderCode }).from(users).all();
+  // only a vouched email matches by itself: a Moodle profile email could be set to someone else's sheet alias (an
+  // admin links it instead — a confirmed suggestion or "This is…")
+  const byEmail = new Map(all.flatMap((u) => (u.email && u.vouched ? [[u.email.toLowerCase(), u] as const] : [])));
   const byCode = new Map<string, (typeof all)[number][]>();
   for (const u of all) {
     const digits = u.graderCode?.replace(/\D/g, "");

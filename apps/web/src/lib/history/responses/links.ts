@@ -1,9 +1,9 @@
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin, normalizeEmail } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { graderEmailLinks, pendingGraders, sheetGradings, users } from "@/lib/db/schema";
+import { graderEmailLinks, pendingGraders, users } from "@/lib/db/schema";
 
 /**
  * S26b: "this sheet email is …". TalTech sheet emails are often aliases that match neither the app email nor the
@@ -11,7 +11,7 @@ import { graderEmailLinks, pendingGraders, sheetGradings, users } from "@/lib/db
  * or to a pending grader; the plan then matches it like an account email (uploads and syncs alike).
  */
 
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Reader = Pick<Db, "select">;
 
 export type LinkTarget = { kind: "user"; userId: number } | { kind: "pending"; pendingGraderId: number };
@@ -35,8 +35,8 @@ export function addGraderLink(db: Db, actor: Actor, input: { email: string; targ
       assertAdmin(tx, actor);
       let userId: number | null = null;
       let pendingGraderId: number | null = null;
-      // an account's own email already matches it: a link would be dead (and could shadow it)
-      const owner = tx.select({ id: users.id }).from(users).where(sql`lower(trim(${users.email})) = ${email}`).get();
+      // an account's own vouched email already matches it: a link would be dead (and could shadow it)
+      const owner = tx.select({ id: users.id }).from(users).where(and(sql`lower(trim(${users.email})) = ${email}`, eq(users.emailVouched, true))).get();
       if (owner) throw new DomainError("email_taken", "That email already belongs to an account — it matches by itself.");
       if (input.target.kind === "user") {
         const u = tx.select({ id: users.id, active: users.active }).from(users).where(eq(users.id, input.target.userId)).get();
@@ -49,12 +49,17 @@ export function addGraderLink(db: Db, actor: Actor, input: { email: string; targ
         if (p.claimedBy !== null) userId = p.claimedBy;
         else pendingGraderId = p.id;
       }
-      const replaced = tx.delete(graderEmailLinks).where(eq(graderEmailLinks.email, email)).run().changes > 0;
-      tx.insert(graderEmailLinks).values({ email, userId, pendingGraderId, createdBy: actor.id, createdAt: now }).run();
-      audit(tx, { actorId: actor.id, action: "history.grader_link_added", target: `email:${email}`, meta: { userId, pendingGraderId, replaced } }, now);
+      writeLink(tx, actor, email, { userId, pendingGraderId }, now);
     },
     { behavior: "immediate" },
   );
+}
+
+/** Inside the caller's transaction: (re)link a normalised email, audited. */
+export function writeLink(tx: Tx, actor: Actor, email: string, target: { userId: number | null; pendingGraderId: number | null }, now: Date): void {
+  const replaced = tx.delete(graderEmailLinks).where(eq(graderEmailLinks.email, email)).run().changes > 0;
+  tx.insert(graderEmailLinks).values({ email, ...target, createdBy: actor.id, createdAt: now }).run();
+  audit(tx, { actorId: actor.id, action: "history.grader_link_added", target: `email:${email}`, meta: { ...target, replaced } }, now);
 }
 
 export function removeGraderLink(db: Db, actor: Actor, linkId: number, now: Date = new Date()): void {
@@ -104,24 +109,4 @@ export function linksByEmail(db: Reader): Map<string, { userId: number | null; p
 /** On claim (inside the redeeming transaction): the pending grader's links become the user's. */
 export function moveLinksToUser(tx: Tx, pendingGraderId: number, userId: number): number {
   return tx.update(graderEmailLinks).set({ userId, pendingGraderId: null }).where(eq(graderEmailLinks.pendingGraderId, pendingGraderId)).run().changes;
-}
-
-/**
- * First sign-in (inside the admitting transaction): imported rows kept under exactly the account's email, with no
- * user or pending grader, become the user's. Audited when any move. It trusts the sheet's grader email column (typed
- * by the grader in the form) and the account email (set from Moodle or Microsoft, never typed at sign-up).
- */
-export function attachRowsByAccountEmail(tx: Tx, userId: number, email: string, now: Date): number {
-  const key = normalizeEmail(email);
-  if (!key) return 0;
-  const ids = tx
-    .select({ id: sheetGradings.id })
-    .from(sheetGradings)
-    .where(and(isNull(sheetGradings.graderUserId), isNull(sheetGradings.pendingGraderId), sql`lower(trim(${sheetGradings.graderLabel})) = ${key}`))
-    .all()
-    .map((r) => r.id);
-  if (ids.length === 0) return 0;
-  tx.update(sheetGradings).set({ graderUserId: userId, updatedAt: now }).where(inArray(sheetGradings.id, ids)).run();
-  audit(tx, { actorId: userId, action: "history.sheet_rows_attached", target: `user:${userId}`, meta: { email: key, rows: ids.length } }, now);
-  return ids.length;
 }

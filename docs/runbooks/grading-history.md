@@ -93,9 +93,23 @@ picker: choose the app user, or the workbook name of someone who has not joined 
 again with it. Links apply to every upload and sync; they are listed under **Grader email links** (Admin →
 Import/Export) with Remove (audited: `history.grader_link_added` / `history.grader_link_removed`). A link to a
 workbook name moves to the person when they accept the invite, with their imported rows; it applies only to that
-course. An email that already belongs to an account cannot be linked (it matches by itself), nor can a deactivated
-user be a target. When someone signs in for
-the first time, rows kept under exactly their account email become theirs (`history.sheet_rows_attached`).
+course. A vouched account email (below) cannot be linked (it matches by itself), nor can a deactivated user be a
+target.
+
+**Account emails: vouched or not.** A sheet row matches an account by its email only when that email is *vouched
+for*: the account signed up with Microsoft (the tenant-pinned directory's email), or its email is the one the admin
+typed on the invite. A Moodle profile email (Uni-ID relay and Moodle sign-ins on an invite without an email) is
+editable by its owner, who could set it to another grader's sheet alias — so it never matches by itself. Every account
+that existed before this release counts as vouched. When someone signs in for the first time:
+- vouched: rows kept under exactly their email become theirs (`history.sheet_rows_attached`);
+- not vouched, and rows match: nothing moves; **Grader email links** shows "<name> signed in with an email matching
+  N imported rows — link?" with **Link** (links the email to them and attaches the rows:
+  `history.link_suggestion_confirmed`) and **Dismiss** (the rows stay under the sheet's email:
+  `history.link_suggestion_dismissed`). The suggestion itself is audited as `history.link_suggested`.
+The dry run's **This is…** picker also offers an unvouched account's email, so an admin can link it to whoever it
+really is. The suggestion shows the account's Moodle username next to the email to check. **Link** is refused when
+the email is already linked (an admin already said who it is): remove that link first, or Dismiss. A Microsoft
+sign-in links to an existing account by its stored email only when that email is vouched (else by username only).
 
 **Grade column.** The Numeric tab's grade is the column named Total, Grade, Points, Score, Note or Hinne (any case,
 spaces trimmed), else its last non-empty header — never "Bonus": a numeric Bonus is shown with the answers

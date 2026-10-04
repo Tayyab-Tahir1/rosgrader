@@ -52,12 +52,18 @@ function admitted(tx: Tx, ctx: Context, userId: number, via: "bootstrap" | "exis
 /**
  * The user whose bound object id this is, else one whose stored email or username is the UPN. Never the `email` claim:
  * it is not verified for linking (it only counts where an admin chose the address — invites and the bootstrap admin).
+ * The stored email links only when vouched: a Moodle profile email is chosen by its owner, who could set it to someone
+ * else's UPN and have that person's Microsoft sign-in land in their account (S26b).
  */
 function findUser(tx: Tx, ctx: Context): User | undefined {
   const bound = tx.select().from(users).where(eq(users.msOid, ctx.identity.oid)).get();
   if (bound) return bound;
   const upn = normalizeEmail(ctx.identity.upn);
-  return tx.select().from(users).where(or(sql`lower(${users.email}) = ${upn}`, sql`lower(${users.username}) = ${upn}`)).get();
+  return tx
+    .select()
+    .from(users)
+    .where(or(and(sql`lower(${users.email}) = ${upn}`, eq(users.emailVouched, true)), sql`lower(${users.username}) = ${upn}`))
+    .get();
 }
 
 /** Was the username this sign-in linked by set by an admin (Admin → Users), not by the user's own sign-ins? */
@@ -91,6 +97,8 @@ function insertUser(tx: Tx, ctx: Context, role: Role, invitedBy?: number): User 
       role,
       active: true,
       email: ctx.email,
+      // the tenant-pinned directory's email, not one the user can edit (S26b)
+      emailVouched: true,
       username: ctx.identity.upn,
       fullName: ctx.identity.name,
       msOid: ctx.identity.oid,

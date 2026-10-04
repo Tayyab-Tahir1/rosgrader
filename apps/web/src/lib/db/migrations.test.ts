@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -73,6 +73,19 @@ describe("migrations", () => {
       { role: "admin", admin_since: 1_700_000_000_000 },
       { role: "grader", admin_since: null },
     ]);
+  });
+
+  it("0025 on an existing 0024 database vouches for every account that already existed (they matched by email in v0.14)", () => {
+    const sqlite = new Database(":memory:");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(24) });
+    const insert = sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values (?, 1, ?, ?, ?, ?)");
+    insert.run("admin", "a", "a@example.test", "A", 1_700_000_000_000);
+    insert.run("grader", "g", "g@example.test", "G", 1_700_000_500_000);
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    expect(sqlite.prepare("select email_vouched from users order by id").all()).toEqual([{ email_vouched: 1 }, { email_vouched: 1 }]);
+    insert.run("grader", "n", "n@example.test", "N", 1_800_000_000_000);
+    expect(sqlite.prepare("select email_vouched from users where username = 'n'").get()).toEqual({ email_vouched: 0 });
+    expect(sqlite.prepare("select count(*) n from grader_link_suggestions").get()).toEqual({ n: 0 });
   });
 
   it("a fresh database gets the rubric and media tables from 0006", () => {

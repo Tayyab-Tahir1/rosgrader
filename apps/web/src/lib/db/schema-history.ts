@@ -177,3 +177,28 @@ export const graderEmailLinks = sqliteTable(
 );
 
 export type GraderEmailLink = typeof graderEmailLinks.$inferSelect;
+
+/**
+ * S26b: a first sign-in whose email nobody vouched for matched imported rows: the admin confirms (link + attach) or
+ * dismisses it on Admin → Import/Export. Open while `resolvedAt` is null.
+ */
+export const graderLinkSuggestions = sqliteTable(
+  "grader_link_suggestions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    /** Trimmed, lower case. */
+    email: text("email").notNull(),
+    /** Rows matching at sign-in (the list shows the current count). */
+    rows: integer("rows").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    resolvedAt: timestamp("resolved_at"),
+    resolution: text("resolution", { enum: ["linked", "dismissed"] }),
+    resolvedBy: integer("resolved_by").references(() => users.id),
+  },
+  (t) => [index("grader_link_suggestions_user_idx").on(t.userId)],
+);
+
+export type GraderLinkSuggestion = typeof graderLinkSuggestions.$inferSelect;

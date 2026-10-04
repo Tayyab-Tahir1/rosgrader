@@ -1,4 +1,4 @@
-import { graderEmailLinks, sheetGradings } from "@/lib/db/schema";
+import { graderEmailLinks, graderLinkSuggestions, sheetGradings } from "@/lib/db/schema";
 import { addGraderLink } from "@/lib/history/responses/links";
 import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -115,21 +115,60 @@ describe("invites for a workbook grader: claiming their history", () => {
     expect(db.select().from(auditLog).all().find((a) => a.action === "history.claimed")?.meta).toMatchObject({ links: 1 });
   });
 
-  it("a first sign-in attaches imported rows kept under exactly the account's email (audited); others stay", () => {
+  describe("first sign-in: imported rows kept under the account's email", () => {
     const labelRow = (label: string, studentId: number) =>
       db
         .insert(sheetGradings)
         .values({ taskId: t1.id, studentId, graderLabel: label, gradedAt: TEST_EPOCH, answers: {}, source: "upload", sourceRef: "upload", rowKey: `l${studentId}${label}`, importedAt: TEST_EPOCH, updatedAt: TEST_EPOCH })
         .returning()
         .get().id;
-    const exact = labelRow("New.Grader@example.test", roster[0].id);
-    const other = labelRow("new.grader.alias@example.test", roster[1].id);
-    const { link } = createInvite(db, admin, { role: "grader" });
-    const userId = (admitIdentity(db, identity({ email: "new.grader@example.test" }), tokenOf(link), TEST_EPOCH) as { userId: number }).userId;
     const byId = (id: number) => db.select().from(sheetGradings).where(eq(sheetGradings.id, id)).get()!;
-    expect(byId(exact)).toMatchObject({ graderUserId: userId });
-    expect(byId(other)).toMatchObject({ graderUserId: null });
-    expect(db.select().from(auditLog).all().find((a) => a.action === "history.sheet_rows_attached")).toMatchObject({ actorId: userId, meta: { rows: 1 } });
+    const actions = () => db.select().from(auditLog).all();
+
+    it("Moodle sign-in on an unbound invite (the profile email is editable): nothing attached, a suggestion for the admin", () => {
+      const exact = labelRow("New.Grader@example.test", roster[0].id);
+      const { link } = createInvite(db, admin, { role: "grader" });
+      const userId = (admitIdentity(db, identity({ email: "new.grader@example.test" }), tokenOf(link), TEST_EPOCH) as { userId: number }).userId;
+      expect(byId(exact)).toMatchObject({ graderUserId: null });
+      expect(db.select().from(graderLinkSuggestions).all()).toEqual([expect.objectContaining({ userId, email: "new.grader@example.test", rows: 1, resolvedAt: null })]);
+      expect(db.select({ v: users.emailVouched }).from(users).where(eq(users.id, userId)).get()).toEqual({ v: false });
+      expect(actions().find((a) => a.action === "history.link_suggested")).toMatchObject({ actorId: userId, meta: { email: "new.grader@example.test", rows: 1 } });
+      expect(actions().find((a) => a.action === "history.sheet_rows_attached")).toBeUndefined();
+    });
+
+    it("no matching rows: no suggestion either", () => {
+      const { link } = createInvite(db, admin, { role: "grader" });
+      admitIdentity(db, identity({ email: "nobody.rows@example.test" }), tokenOf(link), TEST_EPOCH);
+      expect(db.select().from(graderLinkSuggestions).all()).toEqual([]);
+    });
+
+    it("the invite's admin-typed email is the account email: attached (audited); other labels stay", () => {
+      const exact = labelRow("New.Grader@example.test", roster[0].id);
+      const other = labelRow("new.grader.alias@example.test", roster[1].id);
+      const { link } = createInvite(db, admin, { role: "grader", boundEmail: "New.Grader@example.test" });
+      const userId = (admitIdentity(db, identity({ email: "new.grader@example.test" }), tokenOf(link), TEST_EPOCH) as { userId: number }).userId;
+      expect(byId(exact)).toMatchObject({ graderUserId: userId });
+      expect(byId(other)).toMatchObject({ graderUserId: null });
+      expect(actions().find((a) => a.action === "history.sheet_rows_attached")).toMatchObject({ actorId: userId, meta: { rows: 1 } });
+      expect(db.select().from(graderLinkSuggestions).all()).toEqual([]);
+    });
+
+    it("the invite is bound to the Moodle username, not the email: not vouched, a suggestion", () => {
+      const exact = labelRow("someone.else@example.test", roster[0].id);
+      const { link } = createInvite(db, admin, { role: "grader", boundEmail: "tatahi@example.test" });
+      admitIdentity(db, identity({ username: "tatahi@example.test", email: "someone.else@example.test" }), tokenOf(link), TEST_EPOCH);
+      expect(byId(exact)).toMatchObject({ graderUserId: null });
+      expect(db.select().from(graderLinkSuggestions).all()).toHaveLength(1);
+    });
+
+    it("Microsoft sign-in (tenant-pinned directory email): attached", () => {
+      const exact = labelRow("ms.new@example.test", roster[0].id);
+      const { link } = createInvite(db, admin, { role: "grader" });
+      const tid = "11111111-2222-4333-8444-555555555555";
+      const result = admitMicrosoftIdentity(db, { oid: "00000098-aaaa-4bbb-8ccc-dddddddddddd", tid, upn: "ms.new@example.test", email: "ms.new@example.test", name: "Ms New" }, tokenOf(link));
+      expect(byId(exact)).toMatchObject({ graderUserId: (result as { userId: number }).userId });
+      expect(db.select().from(graderLinkSuggestions).all()).toEqual([]);
+    });
   });
 
   it("works the same through the Microsoft gate (same transaction helper)", () => {

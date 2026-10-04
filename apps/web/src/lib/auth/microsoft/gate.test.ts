@@ -62,6 +62,15 @@ describe("admitMicrosoftIdentity (the invite-only gate for Microsoft sign-in)", 
     expect(db.select().from(users).where(eq(users.id, user.id)).get()?.msOid).toBeNull();
   });
 
+  it("never links a sign-in to an account whose stored email = UPN is unvouched (a Moodle profile email its owner chose)", () => {
+    const squatter = insertUser(db, "grader", { email: "victim@example.test", username: "squatter", emailVouched: false });
+    expect(admitMicrosoftIdentity(db, ms({ upn: "victim@example.test", email: "victim@example.test" }), null)).toEqual({ ok: false, reason: "not_invited" });
+    expect(db.select().from(users).where(eq(users.id, squatter.id)).get()?.msOid).toBeNull();
+    // the same account still matches by its username (a Moodle account whose username is the UPN)
+    insertUser(db, "grader", { email: "profile@example.test", username: "own.upn@example.test", emailVouched: false });
+    expect(admitMicrosoftIdentity(db, ms({ upn: "own.upn@example.test" }), null)).toMatchObject({ ok: true, via: "existing" });
+  });
+
   it("matches an existing user by stored email = UPN, binds the object id (audited), then by the object id first", () => {
     const user = insertUser(db, "grader", { email: "first.last@example.test", username: "first.last" });
     const id = ms({ upn: "first.last@example.test", email: null });
