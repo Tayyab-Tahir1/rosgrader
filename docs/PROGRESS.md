@@ -374,3 +374,20 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   (`manual-20261004-000937.sqlite`): 51 allocations and distribution run 1 removed, and audit `allocation.revert` written.
   The Excel history was kept: 46 pending allocations and 59 grading marks.
 - An "Undo distribution" button was offered and declined by the user; not planned.
+
+## 2026-10-04 — S26 past grading from the responses sheets — ACCEPTED, merged (PR #33)
+- **Evidence (supervisor, fresh checkout merged with main, at 9bf1ac3)**: drizzle-kit "No schema changes" · deploy 247 ·
+  lint/typecheck · 1800 tests ✓ (also at 3 clock dates) · build ✓ · e2e 136 + 8 · CI green.
+- **Built**: the "Form responses 1" + "Numeric" tabs come in from the linked sheet (service account; nightly sync plus
+  Sync now) or an .xlsx upload (Admin → Import/Export). One plan and writer for both: dry run, then a fingerprinted
+  apply in an IMMEDIATE transaction, idempotent. The sheet (or the task's uploads) is authoritative for its rows: missing
+  rows are removed, and a sync and an upload take over each other's rows. Clear per task, behind a typed title. Mass-removal guard. New
+  `sheet_gradings` + `sheet_syncs` (migration 0023). Graders see their allocated students' past gradings and their own,
+  never the teachers' comment or peers' emails. Imported gradings count for rotation. Pending graders' rows move on claim.
+- **Review (Opus, 3 rounds)**: round 1 FIX-FIRST. Fixed: H1 typed grader code → wrong attribution (now email first;
+  a code needs 6 digits, a single owner and no email on the row, else "confirm"); H2 no reconciliation; M1 ExcelJS
+  mergeCell blowup (a shared tag-level scanner, also on the workbook import, plus a byte-capped body reader on both
+  routes); M2 bad timestamp; M3 seconds rounding and pairing; five test gaps; LOWs. Round 2: upload→sheet takeover
+  HIGH, fixed. Round 3: MERGE-READY.
+- **Follow-up**: `src/lib/retention/lock.test.ts` "stale lock raced by 3 takers" can time out (5 s) under heavy machine
+  load; clean when quiet and on CI.
