@@ -391,3 +391,12 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   HIGH, fixed. Round 3: MERGE-READY.
 - **Follow-up**: `src/lib/retention/lock.test.ts` "stale lock raced by 3 takers" can time out (5 s) under heavy machine
   load; clean when quiet and on CI.
+
+## 2026-10-04 — v0.14.0 released and live on newpc
+- Tag `v0.14.0` pushed. newpc updated from v0.13.0. The first build attempt failed while Turbopack was downloading a Google
+  font ("Can't resolve '@vercel/turbopack-next/internal/font/google/font'"); nothing changed, and v0.13 kept serving.
+  The retry succeeded: DB level 23 → 24, pre-update backup taken, v0.12.0 pruned.
+- Live: all units active and healthy, `/healthz` 200, About shows v0.14.0, the `sheet_gradings`/`sheet_syncs` tables exist
+  (empty), and an unauthenticated POST to the upload route redirects to login. Safe mode is still forced.
+- The user was emailed the upload steps for the Task 1/2/3.1 sheets.
+- **Follow-up**: a font fetch at build time can fail the update; consider self-hosting the fonts (`next/font/local`).
