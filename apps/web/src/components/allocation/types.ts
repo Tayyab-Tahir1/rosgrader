@@ -42,6 +42,8 @@ export interface BoardRowView {
   graderId: number;
   state: "to-do" | "in-progress" | "graded";
   late: boolean;
+  /** S27: done by an imported responses-sheet grading (no app grade); the admin can leave it with its grader. */
+  gradedOnSheet?: boolean;
   rotation: StudentRotation;
 }
 

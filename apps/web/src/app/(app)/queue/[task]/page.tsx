@@ -3,6 +3,7 @@ import { EyeOff, History, Hourglass, Inbox, RefreshCw, Undo2 } from "lucide-reac
 import type { Metadata } from "next";
 import Link from "next/link";
 import { type QueueRowView, QueueTable } from "@/components/queue/QueueTable";
+import { importedView } from "@/components/status/ImportedChip";
 import { PageHeader } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { Kbd } from "@/components/ui/kbd";
@@ -61,6 +62,7 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
     needsConfirm: row.mine.length > 0 && !confirmed.has(row.studentId) && row.state !== "graded",
     canDrop: row.canDrop,
     review: row.review ? { kind: row.review.kind, note: row.review.note, editedBy: row.review.editedBy, changed: row.review.changedAfterApproval } : null,
+    imported: row.imported ? importedView(row.imported, shortDateTime) : null,
     href: `/review/${taskId}/${row.studentId}`,
   };
 }

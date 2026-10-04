@@ -24,6 +24,7 @@ import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { loadTask } from "./access";
 import { fairTargets, type Plan, type PlanGrader, type PlanStudent, planDistribution } from "./distribute";
 import { compareTasks, gradedBy, type PriorGrading, pairCounts, priorGradings } from "./rotation";
+import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
 
 type Reader = Pick<Db, "select">;
 
@@ -46,6 +47,8 @@ export interface BoardRow {
   state: "to-do" | "in-progress" | "graded";
   late: boolean;
   overrideConfirmed: boolean;
+  /** S27: graded on the responses sheet (no app grade, not resubmitted since): done; the admin can leave it. */
+  gradedOnSheet: boolean;
   prior: PriorGrading[];
 }
 
@@ -149,9 +152,13 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
     db.select({ s: gradeDrafts.studentId, g: gradeDrafts.graderId }).from(gradeDrafts).where(eq(gradeDrafts.taskId, taskId)).all().map((d) => `${d.s}:${d.g}`),
   );
   const prior = priorGradings(db, taskId);
+  // S27: graded on the responses sheet (not resubmitted since), with no app grade — done, but left with its holder
+  const importedDone = importedDoneKeys(db, [taskId]);
+  const onSheet = (studentId: number) => !graded.has(studentId) && importedDone.has(importedKey(taskId, studentId));
+  const done = (studentId: number) => graded.has(studentId) || onSheet(studentId);
   const state = new Map(eligibility.map((e) => [e.studentId, e.result.state]));
   // Allocations still held by deactivated users go back to the pool (ungraded ones only).
-  const orphaned = allAllocs.filter((a) => !active.has(a.graderId) && !graded.has(a.studentId));
+  const orphaned = allAllocs.filter((a) => !active.has(a.graderId) && !done(a.studentId));
   const allocs = allAllocs.filter((a) => !orphaned.includes(a));
   const late = (id: number) => {
     const s = subs.get(id);
@@ -219,7 +226,7 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
       name: p.name,
       role: p.role,
       load: planGraders[i].load,
-      graded: allocs.filter((a) => a.graderId === p.id && graded.has(a.studentId)).length,
+      graded: allocs.filter((a) => a.graderId === p.id && done(a.studentId)).length,
       target: targets.get(p.id) ?? 0,
       courseTotal: planGraders[i].courseTotal,
     })),
@@ -229,13 +236,14 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
         name: name(a.studentId),
         code: studentRows.get(a.studentId)?.code ?? null,
         graderId: a.graderId,
-        state: graded.has(a.studentId)
+        state: done(a.studentId)
           ? ("graded" as const)
           : drafts.has(`${a.studentId}:${a.graderId}`) || a.openedAt
             ? ("in-progress" as const)
             : ("to-do" as const),
         late: late(a.studentId),
         overrideConfirmed: a.overrideConfirmed,
+        gradedOnSheet: onSheet(a.studentId),
         prior: prior.get(a.studentId) ?? [],
       }))
       .sort((x, y) => x.name.localeCompare(y.name, "en", { numeric: true })),

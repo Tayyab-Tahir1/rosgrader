@@ -8,6 +8,7 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { allocations, gradeDrafts, grades } from "@/lib/db/schema";
+import { importedDoneKeys } from "@/lib/history/responses/imported-done";
 import { myPastGradings } from "@/lib/history/responses/visible";
 import { courseLabel, courseTasks, currentCourse } from "../_lib/context";
 import { shortDateTime } from "../_lib/view";
@@ -28,16 +29,18 @@ export default async function QueuePage() {
         .where(and(eq(allocations.graderId, user.id), inArray(allocations.taskId, ids)))
         .all()
     : [];
-  const done = new Set(
-    ids.length
+  // an app grade, or (S27) an imported responses-sheet grading not followed by a resubmission
+  const done = new Set([
+    ...(ids.length
       ? db
           .select({ taskId: grades.taskId, studentId: grades.studentId })
           .from(grades)
           .where(and(eq(grades.isCurrent, true), inArray(grades.taskId, ids)))
           .all()
           .map((g) => `${g.taskId}:${g.studentId}`)
-      : [],
-  );
+      : []),
+    ...importedDoneKeys(db, ids),
+  ]);
   const drafts = new Set(
     ids.length
       ? db

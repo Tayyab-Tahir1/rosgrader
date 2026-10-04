@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray, isNull, like } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
 import { allocations, courses, courseStudents, grades, gradingMarks, notifications, submissions, type Task, tasks, users } from "@/lib/db/schema";
+import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
 import { eligibleForDistribution } from "@/lib/moodle/eligibility";
 import { effectiveReviewer } from "@/lib/review/reviewer";
 import { addDays, DAY_MS, effectiveGradeBy, tallinnDay, tallinnTime } from "./grade-by";
@@ -43,6 +44,8 @@ export function taskProgress(db: Pick<Db, "select">, task: Pick<Task, "id" | "co
   const done = new Set(
     db.select({ s: gradingMarks.studentId, done: gradingMarks.done }).from(gradingMarks).where(eq(gradingMarks.taskId, task.id)).all().filter((m) => m.done).map((m) => m.s),
   );
+  // S27: graded on the responses sheet for this version (a resubmission makes it wait again)
+  const imported = importedDoneKeys(db, [task.id]);
   const holder = new Map(db.select({ s: allocations.studentId, g: allocations.graderId }).from(allocations).where(eq(allocations.taskId, task.id)).all().map((a) => [a.s, a.g]));
   const progress: TaskProgress = { needs: 0, waiting: 0, notGraded: new Map(), extensionOpen: false, versions: [] };
   for (const { id } of roster) {
@@ -51,7 +54,7 @@ export function taskProgress(db: Pick<Db, "select">, task: Pick<Task, "id" | "co
     const status = grade?.status;
     // a grade counts only for the version it was given on: a newer Moodle submission needs a re-grade first
     const forThisVersion = !grade || !s?.timemodified || grade.updatedAt.getTime() >= s.timemodified.getTime();
-    const graded = (status !== undefined && status !== "returned" && forThisVersion) || done.has(id);
+    const graded = (status !== undefined && status !== "returned" && forThisVersion) || done.has(id) || (!grade && imported.has(importedKey(task.id, id)));
     if (s && !s.stale && (s.status === "submitted" || s.status === "reopened")) progress.versions.push(`${id}:${s.versionHash ?? ""}`);
     if (!graded && s?.extensionUntil && s.extensionUntil.getTime() > now.getTime() && !s.stale) progress.extensionOpen = true;
     const eligibility = eligibleForDistribution(s ? { status: s.status, extensionUntil: s.extensionUntil, graded: false, stale: s.stale } : null, now);

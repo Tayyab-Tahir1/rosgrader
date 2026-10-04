@@ -12,6 +12,7 @@ import { StatusChip } from "@/components/status/StatusChip";
 import { cn } from "@/lib/utils";
 import { type DropActionState, DropDialog } from "./DropDialog";
 import { RotationConfirmDialog } from "./RotationConfirmDialog";
+import { ImportedChip, type ImportedView, ResubmittedChip } from "@/components/status/ImportedChip";
 
 export interface QueueRowView {
   studentId: number;
@@ -37,6 +38,8 @@ export interface QueueRowView {
   testGrade?: boolean;
   /** Admin-review state of the grade (graded rows only). */
   review: { kind: "submitted" | "returned" | "approved" | "published"; note: string | null; editedBy: string | null; changed: boolean } | null;
+  /** S27: an imported responses-sheet grading (no app grade): graded unless resubmitted after it. */
+  imported?: ImportedView | null;
   href: string;
 }
 
@@ -216,9 +219,12 @@ export function QueueTable({
                       <span data-testid="review-chip" data-review={row.review.kind} title={row.review.kind === "submitted" ? "Waiting for the reviewing admin" : (row.review.note ?? undefined)}>
                         <StatusChip status={REVIEW_CHIP[row.review.kind].status} label={REVIEW_CHIP[row.review.kind].label} />
                       </span>
+                    ) : row.imported && !row.imported.resubmitted ? (
+                      <ImportedChip view={row.imported} />
                     ) : (
                       <StatusChip status={chip.status} label={chip.label} />
                     )}
+                    {row.imported?.resubmitted && <ResubmittedChip title={row.imported.title} />}
                     {row.review?.editedBy && (
                       <span data-testid="edited-chip" title={row.review.note ?? undefined} className="inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-rule-strong px-1.5 text-xs text-ink-2">
                         Edited by {row.review.editedBy}
