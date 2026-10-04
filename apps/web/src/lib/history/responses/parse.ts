@@ -90,7 +90,7 @@ export function sheetTimestamp(cell: unknown): number | null {
   if (raw === null) return null;
   const w = new Date(Math.round(raw / 1000) * 1000);
   const y = w.getUTCFullYear();
-  if (y < MIN_YEAR || y > MAX_YEAR) return null;
+  if (!Number.isFinite(y) || y < MIN_YEAR || y > MAX_YEAR) return null;
   const day = `${y}-${String(w.getUTCMonth() + 1).padStart(2, "0")}-${String(w.getUTCDate()).padStart(2, "0")}`;
   try {
     const at = tallinnTime(day, w.getUTCHours(), w.getUTCMinutes(), w.getUTCSeconds()).getTime();
@@ -143,9 +143,16 @@ function cell(row: unknown[], index: number, max: number): string {
   return index < 0 ? "" : clip(text(row[index]), max);
 }
 
+/** A code cell: unformatted reads turn "012345" into the number 12345 — give a whole number its 6 digits back. */
+function codeCell(row: unknown[], index: number): string {
+  const v = index < 0 ? undefined : row[index];
+  if (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1_000_000) return String(v).padStart(6, "0");
+  return cell(row, index, MAX_FIELD);
+}
+
 function base(row: unknown[], cols: Columns, at: number, rowNumber: number): SheetSubmission {
-  const graderCodeRaw = cell(row, cols.graderCode, MAX_FIELD);
-  const studentCodeRaw = cell(row, cols.studentCode, MAX_FIELD);
+  const graderCodeRaw = codeCell(row, cols.graderCode);
+  const studentCodeRaw = codeCell(row, cols.studentCode);
   const digits = graderCodeRaw.replace(/\D/g, "");
   return {
     row: rowNumber,
@@ -162,7 +169,9 @@ function base(row: unknown[], cols: Columns, at: number, rowNumber: number): She
   };
 }
 
-const key = (at: number, studentCodeRaw: string) => `${at}|${studentCodeRaw}`;
+/** Pairs a Numeric row with its response: the instant, the student and the grader (two graders can share a second). */
+const key = (at: number, studentCodeRaw: string, grader: string) => `${at}|${studentCodeRaw}|${grader}`;
+const graderOf = (s: Pick<SheetSubmission, "graderEmail" | "graderCodeRaw">) => s.graderEmail ?? s.graderCodeRaw;
 const MAX_GRADE = 1000;
 /** The two tabs may round the same instant a second apart (text vs serial): pair within ±1 s. */
 const PAIR_TOLERANCE_MS = [0, -1000, 1000];
@@ -176,6 +185,8 @@ export function parseResponsesSheet(tabs: { responses: unknown[][]; numeric: unk
   const skipped: ParsedResponses["skipped"] = [];
   const submissions: SheetSubmission[] = [];
   const byKey = new Map<string, SheetSubmission>();
+  /** Responses by instant and student only: for a Numeric tab without the grader columns, when there is exactly one. */
+  const byTime = new Map<string, SheetSubmission[]>();
 
   tabs.responses.slice(1).forEach((row, i) => {
     if (!Array.isArray(row) || row.every((c) => text(c) === "")) return;
@@ -189,7 +200,9 @@ export function parseResponsesSheet(tabs: { responses: unknown[][]; numeric: unk
     s.commentStudent = cell(row, cols.commentStudent, MAX_COMMENT) || null;
     s.commentTeachers = cell(row, cols.commentTeachers, MAX_COMMENT) || null;
     submissions.push(s);
-    byKey.set(key(at, s.studentCodeRaw), s);
+    byKey.set(key(at, s.studentCodeRaw, graderOf(s)), s);
+    const loose = `${at}|${s.studentCodeRaw}`;
+    byTime.set(loose, [...(byTime.get(loose) ?? []), s]);
   });
 
   const numeric = tabs.numeric;
@@ -206,18 +219,20 @@ export function parseResponsesSheet(tabs: { responses: unknown[][]; numeric: unk
         skipped.push({ row: i + 2, reason: "Numeric tab: grade out of range" });
         grade = null;
       }
-      const studentCodeRaw = cell(row, ncols.studentCode, MAX_FIELD);
-      const match = PAIR_TOLERANCE_MS.map((d) => byKey.get(key(at + d, studentCodeRaw))).find((m) => m !== undefined);
+      const probe = base(row, ncols, at, i + 2);
+      const exact = PAIR_TOLERANCE_MS.map((d) => byKey.get(key(at + d, probe.studentCodeRaw, graderOf(probe)))).find((m) => m !== undefined);
+      const loose = PAIR_TOLERANCE_MS.map((d) => byTime.get(`${at + d}|${probe.studentCodeRaw}`)).find((l) => l?.length === 1)?.[0];
+      const match = exact ?? (loose && loose.grade === null ? loose : undefined);
       if (match) {
         match.grade = grade;
         return;
       }
       // Graded in Numeric only (the response row was deleted): still a grading, without answers.
-      const s = base(row, ncols, at, i + 2);
+      const s = probe;
       s.grade = grade;
       s.commentStudent = cell(row, ncols.commentStudent, MAX_COMMENT) || null;
       submissions.push(s);
-      byKey.set(key(at, studentCodeRaw), s);
+      byKey.set(key(at, s.studentCodeRaw, graderOf(s)), s);
     });
   }
   return { submissions: submissions.sort((a, b) => a.at - b.at || a.row - b.row), skipped };

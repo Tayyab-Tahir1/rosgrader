@@ -1,8 +1,8 @@
-import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, count, eq, isNotNull, isNull } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { courses, type SheetSyncUnmatched, sheetSyncs, tasks } from "@/lib/db/schema";
+import { courses, sheetGradings, type SheetSyncUnmatched, sheetSyncs, tasks } from "@/lib/db/schema";
 import { SheetsApiError } from "@/lib/google/sheets";
 import { tallinnDay } from "@/lib/notify/grade-by";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
@@ -31,6 +31,24 @@ const NIGHT_END = 6;
 const MAX_UNMATCHED = 200;
 const DB_BUSY = "The database was busy — the next run retries.";
 const EMPTY_SHEET = "The sheet has no responses — nothing was changed.";
+/** Unattended removals of at least this many rows that are also most of the sheet's rows need an admin's say-so. */
+const MASS_REMOVAL_MIN = 3;
+
+/**
+ * Why this run must not remove rows unattended, or null: most of the sheet's stored rows would go (a filtered or
+ * truncated sheet), or most rows could not be read at all (a reformatted Timestamp column).
+ */
+function massRemoval(plan: ResponsesPlan, parsed: ParsedResponses, stored: number): string | null {
+  const n = plan.removals.length;
+  if (n === 0) return null;
+  if (parsed.skipped.length * 2 > parsed.submissions.length + parsed.skipped.length) {
+    return `Most rows of the sheet could not be read (${parsed.skipped.length} skipped), so nothing was removed or changed — check the sheet's Timestamp column.`;
+  }
+  if (n >= MASS_REMOVAL_MIN && n * 2 > stored) {
+    return `This sync would remove ${n} of ${stored} imported gradings — refused, nothing was changed. Check the sheet; if it is right, tick “Allow removing many” and Sync now.`;
+  }
+  return null;
+}
 const MAX_ERROR = 300;
 
 const NETWORK_ERRORS = new Set(["AbortError", "TimeoutError"]);
@@ -88,7 +106,7 @@ function recordFailure(db: Db, actor: Actor | null, taskId: number, error: strin
 export async function syncTaskFromSheet(
   db: Db,
   deps: SyncDeps,
-  by: { actor: Actor | null; trigger: "manual" | "nightly" },
+  by: { actor: Actor | null; trigger: "manual" | "nightly"; allowMassRemoval?: boolean },
   taskId: number,
   now: Date = new Date(),
 ): Promise<SyncResult> {
@@ -109,6 +127,13 @@ export async function syncTaskFromSheet(
       (tx) => {
         assertTaskWritable(tx, taskId);
         const plan = computeResponsesPlan(tx, taskId, parsed, source);
+        const stored = tx
+          .select({ n: count() })
+          .from(sheetGradings)
+          .where(and(eq(sheetGradings.taskId, taskId), eq(sheetGradings.source, source.kind), eq(sheetGradings.sourceRef, source.ref)))
+          .get()?.n ?? 0;
+        const refusal = by.allowMassRemoval ? null : massRemoval(plan, parsed, stored);
+        if (refusal) throw new DomainError("mass_removal", refusal);
         const applied = writePlan(tx, plan, now);
         const counts = { ...plan.counts, ...applied };
         const unmatched = unmatchedOf(plan, parsed);

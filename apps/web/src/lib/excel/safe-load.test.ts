@@ -35,6 +35,38 @@ describe("loadWorkbookSafely", () => {
     await expect(loadWorkbookSafely(wide, LIMITS)).rejects.toBeInstanceOf(UnsafeWorkbookError);
   });
 
+  it("cannot be bypassed by how the merge is written (quotes, $, case, digits, entities, spacing, padding)", async () => {
+    const variants = [
+      `<mergeCell ref='A1:A99999'/>`,
+      `<mergeCell ref="$A$1:$A$99999"/>`,
+      `<mergeCell ref="a1:a99999"/>`,
+      `<mergeCell ref="A1:A000000099999"/>`,
+      `<mergeCell ref="A1:A&#57;9999"/>`,
+      `<mergeCell ref = "A1:A99999"/>`,
+      `<mergeCell pad="${"x".repeat(70_000)}" ref="A1:A99999"/>`,
+      `<x:mergeCell ref="A1:A99999"></x:mergeCell>`,
+      `<mergeCell ref="A1:A99999"`,
+      `<mergeCell x=">" ref="A1:A99999"/>`,
+      `<mergeCell x='">' ref="A1:A99999"/>`,
+    ];
+    for (const tag of variants) {
+      const bomb = await withSheetXml((xml) => xml.replace(/<mergeCell ref="[^"]+"\/>/, tag));
+      await expect(loadWorkbookSafely(bomb, LIMITS), tag.slice(0, 40)).rejects.toBeInstanceOf(UnsafeWorkbookError);
+    }
+  });
+
+  it("checks merges in every XML part, not only xl/worksheets/*.xml", async () => {
+    const zip = await JSZip.loadAsync(await small());
+    zip.file("x/xl/worksheets/sheet2.xml", '<worksheet><mergeCells><mergeCell ref="A1:Z200000"/></mergeCells></worksheet>');
+    const bomb = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    await expect(loadWorkbookSafely(bomb, LIMITS)).rejects.toThrow(/merged range/);
+  });
+
+  it("long ordinary tags are fine (a long data-validation list)", async () => {
+    const long = await withSheetXml((xml) => xml.replace("</worksheet>", `<extLst><ext uri="${"y".repeat(50_000)}"/></extLst></worksheet>`));
+    await expect(loadWorkbookSafely(long, LIMITS)).resolves.toBeDefined();
+  });
+
   it("refuses many merges that together cover too many cells", async () => {
     const many = Array.from({ length: 30 }, (_, i) => `<mergeCell ref="A${i * 5000 + 1}:B${i * 5000 + 5000}"/>`).join("");
     const bomb = await withSheetXml((xml) => xml.replace(/<mergeCells count="1">.*<\/mergeCells>/, `<mergeCells count="30">${many}</mergeCells>`));

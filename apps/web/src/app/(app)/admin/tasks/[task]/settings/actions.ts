@@ -142,7 +142,7 @@ export async function syncNowAction(_prev: SettingsState, formData: FormData): P
   const admin = await requireAdmin();
   try {
     const taskId = id(formData.get("taskId"));
-    const out = await syncTaskFromSheet(getDb(), syncDepsFromEnv(), { actor: actorOf(admin), trigger: "manual" }, taskId);
+    const out = await syncTaskFromSheet(getDb(), syncDepsFromEnv(), { actor: actorOf(admin), trigger: "manual", allowMassRemoval: formData.get("allowRemoval") === "on" }, taskId);
     revalidatePath(`/admin/tasks/${taskId}/settings`);
     if (!out.ok) return { error: out.error };
     const a = out.applied;

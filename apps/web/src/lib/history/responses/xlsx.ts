@@ -6,7 +6,7 @@ import { MAX_SHEET_ROWS, pickResponseTabs, ResponsesSheetError } from "./parse";
 /** The upload limit (the route refuses larger bodies first). */
 export const MAX_XLSX_BYTES = 10 * 1024 * 1024;
 /** What the package may unpack to in all: a 5000-row responses sheet is a few MB of XML. */
-export const MAX_INFLATED_BYTES = 64 * 1024 * 1024;
+export const MAX_INFLATED_BYTES = 48 * 1024 * 1024;
 const MAX_ENTRIES = 500;
 const MAX_WORKSHEETS = 50;
 /** No merged range in a responses sheet is near this: anything larger is refused before ExcelJS expands it. */

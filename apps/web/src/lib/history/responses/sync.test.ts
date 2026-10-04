@@ -146,4 +146,26 @@ describe("syncing a task's linked responses sheet", () => {
     expect(await run(new RangeError("boom"))).toEqual({ ok: false, error: "The responses sheet could not be read (unexpected error) — see the server log." });
     expect(spy).toHaveBeenCalled();
   });
+
+  it("refuses to remove most of a sheet's rows unattended (a reformatted or filtered sheet); an admin can allow it", async () => {
+    const many = Array.from({ length: 6 }, (_, i) => ({ ...SYNTHETIC_SUBMISSIONS[0], at: `0${i + 1}/03/2026 10:00:00` }));
+    await syncTaskFromSheet(db, { readTabs: reader(many) }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    expect(db.select().from(sheetGradings).all()).toHaveLength(6);
+    const two = many.slice(0, 2);
+    const refused = await syncTaskFromSheet(db, { readTabs: reader(two) }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    expect(refused).toEqual({ ok: false, error: expect.stringContaining("would remove 4 of 6 imported gradings") });
+    expect(db.select().from(sheetGradings).all()).toHaveLength(6);
+    const allowed = await syncTaskFromSheet(db, { readTabs: reader(two) }, { actor: w.admin, trigger: "manual", allowMassRemoval: true }, w.t1.id, night);
+    expect(allowed).toMatchObject({ ok: true, applied: { removed: 4 } });
+  });
+
+  it("refuses any removal when most rows were unreadable (a reformatted Timestamp column)", async () => {
+    await syncTaskFromSheet(db, { readTabs: reader() }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    const tabs = syntheticResponsesSheet();
+    const broken = tabs.responses.map((r, i) => (i > 1 ? ["not a date", ...r.slice(1)] : r));
+    const numeric = tabs.numeric.map((r, i) => (i > 2 ? ["not a date", ...r.slice(1)] : r));
+    const out = await syncTaskFromSheet(db, { readTabs: vi.fn(async () => ({ responses: broken, numeric })) }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    expect(out).toEqual({ ok: false, error: expect.stringContaining("Most rows of the sheet could not be read") });
+    expect(db.select().from(sheetGradings).all()).toHaveLength(4);
+  });
 });

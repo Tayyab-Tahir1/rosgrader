@@ -75,9 +75,12 @@ an unmatched grader. Graders see such a grader as "Another grader (not in the ap
 changes nothing; a row edited in the sheet updates its entry.
 
 **The sheet is authoritative for its own rows.** A sync removes the rows it imported earlier that the sheet no longer
-has (deleted, or corrected so they became a different submission) — only rows from that same sheet id. An upload
-does the same for the task's earlier uploads; the dry run lists them under "to remove". A sheet that comes back with
-no responses at all changes nothing (it is reported as a failure). **Clear imported gradings for this task** (Task →
+has (deleted, or corrected so they became a different submission) — only rows from that same sheet id; a row still in
+the sheet stays even if its student no longer matches. An upload does the same for the task's earlier uploads; the
+dry run lists them under "to remove". A row belongs to whichever source wrote it last: a row first uploaded and
+later found unchanged in the sheet stays an upload row. Safety: a sheet that comes back with no responses changes
+nothing, and a sync that would remove most of the sheet's rows (3 or more), or where most rows could not be read,
+is refused and shown on the task — tick **Allow removing many** and Sync now if the sheet is right. **Clear imported gradings for this task** (Task →
 Settings → Past grading, type the task's title) removes all of them, audited as `history.clear_responses`. When a student was graded more than once on a task, the latest is the result and the
 earlier ones show as "earlier grading". Imported gradings by users and pending graders count as "graded this student
 before" for rotation.

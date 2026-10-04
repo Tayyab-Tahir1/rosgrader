@@ -30,6 +30,7 @@ describe("sheetTimestamp", () => {
     expect(sheetTimestamp(new Date(Date.UTC(1899, 11, 31, 10, 0, 0)))).toBeNull();
     expect(sheetTimestamp(new Date(Date.UTC(1999, 2, 5, 10, 0, 0)))).toBeNull();
     expect(sheetTimestamp(1)).toBeNull(); // serial 1 = 1899-12-31
+    for (const huge of [1e300, -1e300, Number.MAX_VALUE, Infinity, NaN]) expect(sheetTimestamp(huge)).toBeNull();
   });
 
   it("rejects anything else", () => {
@@ -62,6 +63,31 @@ describe("parseResponsesSheet", () => {
     const { submissions } = parseResponsesSheet({ responses: tabs.responses, numeric });
     expect(submissions).toHaveLength(1);
     expect(submissions[0]).toMatchObject({ grade: 72.5, commentTeachers: "Borderline on criterion 4." });
+  });
+
+  it("two graders grading the same student in the same second each get their own Numeric grade", () => {
+    const a = { ...SYNTHETIC_SUBMISSIONS[0], grade: 70 };
+    const b = { ...SYNTHETIC_SUBMISSIONS[0], email: "grader.charlie@example.test", graderCode: "900003", grade: 40 };
+    const { submissions } = parseResponsesSheet(syntheticResponsesSheet([a, b]));
+    expect(submissions.map((s) => [s.graderEmail, s.grade])).toEqual([
+      ["grader.alpha@example.test", 70],
+      ["grader.charlie@example.test", 40],
+    ]);
+  });
+
+  it("a Numeric tab without the email column still pairs by time and student when that is unambiguous", () => {
+    const tabs = syntheticResponsesSheet();
+    const numeric = tabs.numeric.map((r) => [r[0], ...r.slice(2)]); // no email column
+    const { submissions } = parseResponsesSheet({ responses: tabs.responses, numeric });
+    expect(submissions).toHaveLength(SYNTHETIC_SUBMISSIONS.length);
+    expect(submissions.find((s) => s.studentCode === "100002")).toMatchObject({ grade: 81, commentStudent: "Remove the build folder." });
+  });
+
+  it("codes that arrive as numbers (unformatted reads) keep their leading zeros", () => {
+    const tabs = syntheticResponsesSheet([{ ...SYNTHETIC_SUBMISSIONS[0], studentCode: "012345", graderCode: "000777" }]);
+    const asNumbers = (rows: unknown[][], from: number) => rows.map((r, i) => (i < from ? r : r.map((c, j) => (j === 2 || j === 3 ? Number(c) : c))));
+    const { submissions } = parseResponsesSheet({ responses: asNumbers(tabs.responses, 1), numeric: asNumbers(tabs.numeric, 2) });
+    expect(submissions[0]).toMatchObject({ studentCode: "012345", graderCode: "000777", grade: 72.5 });
   });
 
   it("a grade outside 0–1000 is skipped with a reason, the grading kept without it", () => {

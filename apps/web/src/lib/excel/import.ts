@@ -23,7 +23,7 @@ export const MAX_ROWS = 5000;
 /** The shared hardened reader's limits for the grading workbook (a few task sheets plus the Overview). */
 const WORKBOOK_LIMITS: WorkbookLimits = {
   maxBytes: MAX_BYTES,
-  maxInflated: 128 * 1024 * 1024,
+  maxInflated: 32 * 1024 * 1024,
   maxEntries: 1000,
   maxMergeRows: MAX_ROWS + 100,
   maxMergeCols: 500,

@@ -49,7 +49,8 @@ export function PastGradingPanel({ taskId, readOnly, linked, serviceAccount, sto
           Past grading
         </h2>
         <p className="mt-0.5 text-[0.8125rem] text-ink-2">
-          Gradings already in the linked responses sheet, kept as history (“Imported (responses sheet)”). Synced every night (Tallinn); matched rows only.
+          Gradings already in the linked responses sheet, kept as history (“Imported (responses sheet)”). Synced every night (Tallinn); matched rows
+          only. Rows deleted from the sheet are removed — but a run that would remove most of them waits for you (“Allow removing many”).
         </p>
       </div>
       <div className="grid max-w-3xl gap-2 text-[0.8125rem]" data-testid="past-grading">
@@ -93,6 +94,9 @@ export function PastGradingPanel({ taskId, readOnly, linked, serviceAccount, sto
         )}
         <form action={action} className="flex items-center gap-2">
           <input type="hidden" name="taskId" value={taskId} />
+          <label className="flex items-center gap-1.5 text-xs text-ink-2">
+            <input type="checkbox" name="allowRemoval" className="accent-[var(--accent)]" disabled={readOnly || !linked} /> Allow removing many
+          </label>
           <Button type="submit" size="sm" variant="outline" disabled={readOnly || !linked || pending}>
             <RefreshCw aria-hidden /> {pending ? "Syncing…" : "Sync now"}
           </Button>
@@ -113,8 +117,8 @@ export function PastGradingPanel({ taskId, readOnly, linked, serviceAccount, sto
             <form action={clearAction} className="grid gap-2 border-t border-rule px-3 py-2">
               <input type="hidden" name="taskId" value={taskId} />
               <p className="text-xs text-ink-2">
-                Removes all {stored} imported gradings of this task (from the sheet and from uploads). The next sync or upload brings back what the sheet
-                still has. Type the task&apos;s title to confirm.
+                Removes all {stored} imported gradings of this task (from the sheet and from uploads) and the last sync&apos;s list. With a linked sheet,
+                the next sync (tonight, or Sync now) brings back what the sheet still has. Type the task&apos;s title to confirm.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Input name="confirm" autoComplete="off" className="w-64" aria-label={`Type ${taskTitle} to confirm`} disabled={readOnly} />

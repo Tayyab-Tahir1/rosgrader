@@ -3,7 +3,7 @@ import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { sheetGradings, tasks } from "@/lib/db/schema";
+import { sheetGradings, sheetSyncs, tasks } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 
 /**
@@ -19,6 +19,8 @@ export function clearSheetGradings(db: Db, actor: Actor, taskId: number, confirm
       if (!task) throw new DomainError("not_found", "Task not found");
       if (confirm.trim() !== task.title.trim()) throw new DomainError("confirmation_mismatch", "Type the task's title exactly to confirm. Nothing was removed.");
       const removed = tx.delete(sheetGradings).where(eq(sheetGradings.taskId, taskId)).run().changes;
+      // the last sync's counts and unmatched list described rows that are gone
+      tx.delete(sheetSyncs).where(eq(sheetSyncs.taskId, taskId)).run();
       audit(tx, { actorId: actor.id, action: "history.clear_responses", target: `task:${taskId}`, meta: { removed } }, now);
       return { removed };
     },

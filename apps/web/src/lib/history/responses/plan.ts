@@ -235,8 +235,9 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
     e.action = !row ? "create" : sameAsStored(e, row) ? "unchanged" : "update";
     counts[e.action] += 1;
   }
-  // The sheet is authoritative for the rows it brought: those of the same source it no longer has are removed.
-  const kept = new Set(entries.map((e) => e.rowKey));
+  // The sheet is authoritative for the rows it brought: those of the same source whose key it no longer has are
+  // removed. A row still in the sheet stays even when its student no longer matches (a roster or code change).
+  const kept = seenKeys;
   const names = new Map(roster.map((r) => [r.id, r.fullName]));
   const removals: PlannedRemoval[] = [...stored.values()]
     .filter((r) => r.source === source.kind && r.sourceRef === source.ref && !kept.has(r.rowKey))

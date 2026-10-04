@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, courses, sheetGradings, users } from "@/lib/db/schema";
+import { auditLog, courses, sheetGradings, students, users } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { parseResponsesSheet } from "./parse";
 import { applyResponses, planResponses, type ResponsesSource, responsesFingerprint } from "./plan";
@@ -174,6 +174,14 @@ describe("the sheet is authoritative for its own rows (H2)", () => {
     const corrected = fewer.map((s, i) => (i === 0 ? { ...s, at: "05/03/2026 14:31:00" } : s));
     expect(run(corrected).applied).toMatchObject({ created: 1, removed: 1 });
     expect(db.select().from(sheetGradings).where(eq(sheetGradings.studentId, w.s1.id)).all()).toHaveLength(1);
+  });
+
+  it("a student no longer matched in the app (roster or code change) keeps their rows: only keys gone from the sheet are removed", () => {
+    run(SYNTHETIC_SUBMISSIONS);
+    db.update(students).set({ code: "654321" }).where(eq(students.id, w.s2.id)).run();
+    const out = run(SYNTHETIC_SUBMISSIONS);
+    expect(out.plan.counts).toMatchObject({ remove: 0, unmatchedStudent: 2 });
+    expect(db.select().from(sheetGradings).where(eq(sheetGradings.studentId, w.s2.id)).all()).toHaveLength(1);
   });
 
   it("removes only rows of the same source: an upload never removes a linked sheet's rows, nor the other way", () => {
