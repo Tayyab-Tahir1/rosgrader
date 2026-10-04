@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, graderEmailLinks, pendingGraders } from "@/lib/db/schema";
+import { auditLog, graderEmailLinks, pendingGraders, users } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { addGraderLink, linkTargets, listGraderLinks, removeGraderLink } from "./links";
 import { responsesWorld } from "./testing/world";
@@ -56,6 +56,12 @@ describe("grader email links (admin, audited)", () => {
     expect(() => addGraderLink(db, w.admin, { email: "a@example.test", target: { kind: "pending", pendingGraderId: 9999 } }, w.now)).toThrow(/not found/);
     addGraderLink(db, w.admin, { email: "a@example.test", target: { kind: "user", userId: w.bravo.id } }, w.now);
     expect(() => removeGraderLink(db, grader, db.select().from(graderEmailLinks).get()!.id, w.now)).toThrow(AccessDeniedError);
+  });
+
+  it("refuses a link to a deactivated user, and an email that already is an account's (that one matches by itself)", () => {
+    db.update(users).set({ active: false }).where(eq(users.id, w.charlie.id)).run();
+    expect(() => addGraderLink(db, w.admin, { email: "c.alias@example.test", target: { kind: "user", userId: w.charlie.id } }, w.now)).toThrow(/deactivated/);
+    expect(() => addGraderLink(db, w.admin, { email: "Grader.Alpha@example.test", target: { kind: "user", userId: w.bravo.id } }, w.now)).toThrow(/already/);
   });
 
   it("offers active app users and the course's unclaimed Excel names as targets", () => {

@@ -201,9 +201,11 @@ describe("the Numeric tab's grade column (real sheets: “Total ”, “Grade”
     expect(out.submissions.map((s) => s.grade)).toEqual([null, null]);
   });
 
-  it("ignores Numeric rows after the data (no timestamp, codes or email), but lists rows that carry data", () => {
-    const numeric = [...task1Numeric(numericRows), ["", "", "", "", 0, "", 0], ["", "", "", "", 0, "", 0], ["", "", "", "100003", 3, "", 60]];
+  it("ignores Numeric rows after the data (no timestamp, codes or email; codes of 0), but reports rows that carry data once", () => {
+    const numeric = [...task1Numeric(numericRows), ["", "", "", "", 0, "", 0], ["", "", 0, 0, 0, "", 0], ["", "", "", "100003", 3, "", 60]];
     const out = parseResponsesSheet({ responses: TASK1_RESPONSES, numeric });
-    expect(out.skipped).toEqual([{ row: 6, reason: "Numeric tab: no readable timestamp" }]);
+    expect(out.skipped).toEqual([]);
+    expect(out.warnings).toEqual(["1 Numeric row has no timestamp and could not be paired with a response — its grade was not read."]);
+    expect(out.submissions.map((s) => s.grade)).toEqual([80, 40]);
   });
 });

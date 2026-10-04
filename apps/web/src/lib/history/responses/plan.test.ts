@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, courses, graderEmailLinks, sheetGradings, students, users } from "@/lib/db/schema";
+import { auditLog, courses, graderEmailLinks, pendingGraders, sheetGradings, students, users } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { addGraderLink, removeGraderLink } from "./links";
 import { parseResponsesSheet } from "./parse";
@@ -281,8 +281,15 @@ describe("grader email links in the plan (S26b)", () => {
     expect(db.select().from(sheetGradings).get()).toMatchObject({ pendingGraderId: null, graderUserId: null, graderLabel: "short.alias@example.test" });
   });
 
-  it("the account email still wins over a link", () => {
-    addGraderLink(db, w.admin, { email: "grader.alpha@example.test", target: { kind: "user", userId: w.bravo.id } }, w.now);
+  it("an account's own email cannot be linked to someone else: it keeps matching its account", () => {
+    expect(() => addGraderLink(db, w.admin, { email: "grader.alpha@example.test", target: { kind: "user", userId: w.bravo.id } }, w.now)).toThrow(/already/);
     expect(plan([SYNTHETIC_SUBMISSIONS[0]]).entries[0].grader).toMatchObject({ userId: w.alpha.id });
+  });
+
+  it("a link to another course's workbook name does not apply here", () => {
+    const other = db.insert(courses).values({ moodleCourseId: 4243, name: "Other (synthetic)", createdAt: w.now }).returning().get();
+    const elsewhere = db.insert(pendingGraders).values({ courseId: other.id, excelName: "Laura", nameKey: "laura", createdAt: w.now }).returning().get();
+    addGraderLink(db, w.admin, { email: ALIAS.email, target: { kind: "pending", pendingGraderId: elsewhere.id } }, w.now);
+    expect(plan().entries[0].grader).toEqual({ kind: "label", label: "short.alias@example.test" });
   });
 });

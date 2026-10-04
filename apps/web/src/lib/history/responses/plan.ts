@@ -115,7 +115,8 @@ function graderMatcher(db: Reader, courseId: number) {
     db
       .select()
       .from(pendingGraders)
-      .where(inArray(pendingGraders.id, [0, ...[...links.values()].flatMap((l) => (l.pendingGraderId === null ? [] : [l.pendingGraderId]))]))
+      // a workbook name belongs to its course: a link to another course's name does not apply here
+      .where(and(eq(pendingGraders.courseId, courseId), inArray(pendingGraders.id, [0, ...[...links.values()].flatMap((l) => (l.pendingGraderId === null ? [] : [l.pendingGraderId]))])))
       .all()
       .map((p) => [p.id, p]),
   );

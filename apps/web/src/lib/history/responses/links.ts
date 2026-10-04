@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin, normalizeEmail } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
@@ -35,9 +35,13 @@ export function addGraderLink(db: Db, actor: Actor, input: { email: string; targ
       assertAdmin(tx, actor);
       let userId: number | null = null;
       let pendingGraderId: number | null = null;
+      // an account's own email already matches it: a link would be dead (and could shadow it)
+      const owner = tx.select({ id: users.id }).from(users).where(sql`lower(trim(${users.email})) = ${email}`).get();
+      if (owner) throw new DomainError("email_taken", "That email already belongs to an account — it matches by itself.");
       if (input.target.kind === "user") {
-        const u = tx.select({ id: users.id }).from(users).where(eq(users.id, input.target.userId)).get();
+        const u = tx.select({ id: users.id, active: users.active }).from(users).where(eq(users.id, input.target.userId)).get();
         if (!u) throw new DomainError("not_found", "That user was not found.");
+        if (!u.active) throw new DomainError("deactivated", "That user is deactivated.");
         userId = u.id;
       } else {
         const p = tx.select().from(pendingGraders).where(eq(pendingGraders.id, input.target.pendingGraderId)).get();
@@ -104,17 +108,17 @@ export function moveLinksToUser(tx: Tx, pendingGraderId: number, userId: number)
 
 /**
  * First sign-in (inside the admitting transaction): imported rows kept under exactly the account's email, with no
- * user or pending grader, become the user's. Audited when any move.
+ * user or pending grader, become the user's. Audited when any move. It trusts the sheet's grader email column (typed
+ * by the grader in the form) and the account email (set from Moodle or Microsoft, never typed at sign-up).
  */
 export function attachRowsByAccountEmail(tx: Tx, userId: number, email: string, now: Date): number {
   const key = normalizeEmail(email);
   if (!key) return 0;
   const ids = tx
-    .select({ id: sheetGradings.id, label: sheetGradings.graderLabel })
+    .select({ id: sheetGradings.id })
     .from(sheetGradings)
-    .where(and(isNull(sheetGradings.graderUserId), isNull(sheetGradings.pendingGraderId)))
+    .where(and(isNull(sheetGradings.graderUserId), isNull(sheetGradings.pendingGraderId), sql`lower(trim(${sheetGradings.graderLabel})) = ${key}`))
     .all()
-    .filter((r) => normalizeEmail(r.label) === key)
     .map((r) => r.id);
   if (ids.length === 0) return 0;
   tx.update(sheetGradings).set({ graderUserId: userId, updatedAt: now }).where(inArray(sheetGradings.id, ids)).run();

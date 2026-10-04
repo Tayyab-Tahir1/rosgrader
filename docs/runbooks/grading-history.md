@@ -92,12 +92,19 @@ that differ from the app email and the Uni-ID username. In the dry run, each unm
 picker: choose the app user, or the workbook name of someone who has not joined yet, and Link — the dry run runs
 again with it. Links apply to every upload and sync; they are listed under **Grader email links** (Admin →
 Import/Export) with Remove (audited: `history.grader_link_added` / `history.grader_link_removed`). A link to a
-workbook name moves to the person when they accept the invite, with their imported rows. When someone signs in for
+workbook name moves to the person when they accept the invite, with their imported rows; it applies only to that
+course. An email that already belongs to an account cannot be linked (it matches by itself), nor can a deactivated
+user be a target. When someone signs in for
 the first time, rows kept under exactly their account email become theirs (`history.sheet_rows_attached`).
 
 **Grade column.** The Numeric tab's grade is the column named Total, Grade, Points, Score, Note or Hinne (any case,
-spaces trimmed), else its last non-empty header. If that column has no numbers at all, the dry run says "No grade
-column found in the Numeric tab" once. Rows after the data with no timestamp, codes or email are ignored.
+spaces trimmed), else its last non-empty header — never "Bonus": a numeric Bonus is shown with the answers
+("Bonus: 2") and not added to the grade. If that column has no numbers at all, the dry run says "No grade column
+found in the Numeric tab" once. Rows after the data with no timestamp, codes or email are ignored. Headers may be
+English, French or Estonian (Horodateur / Ajatempel, Adresse e-mail / E-posti aadress). Some exports leave the
+Numeric timestamp empty: those rows pair with a response by grader email + student code when that pair is unique,
+else by position (Numeric data row n ↔ response n) when both codes agree; any left over are reported once.
+Codes that arrive as numbers keep their leading zeros.
 
 **Who sees what.** Admins see everything, including "Comments to the teachers". A grader sees the past gradings of the
 students allocated to them now (any task) in the review workspace, and their own under My queue → History — grade,
