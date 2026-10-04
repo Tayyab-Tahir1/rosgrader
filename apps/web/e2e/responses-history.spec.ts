@@ -1,7 +1,7 @@
 import { and, eq, ne } from "drizzle-orm";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
-import { allocations, grades, students, submissions } from "@/lib/db/schema";
+import { allocations, grades, students, submissions, tasks } from "@/lib/db/schema";
 import { syntheticResponsesXlsx } from "@/lib/history/responses/testing/xlsx";
 import { closeContexts, newContext } from "./support/contexts";
 import { e2eDb, seedCourse } from "./support/seed";
@@ -146,6 +146,21 @@ test("2. the grader who graded sees a summary under My queue → History, and th
   for (const url of ["/queue", "/queue/history"]) {
     await alpha.goto(url);
     expect(await alpha.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), url).toBe(true);
+  }
+
+  // a long task title wraps inside its card instead of pushing the card past its column (user report, v0.14.2)
+  const title = demo.tasks.t1.title;
+  const tasksDb = e2eDb();
+  tasksDb.update(tasks).set({ title: "Task 1 - MuJoCo XML - Visualization of the robot with a much longer synthetic title" }).where(eq(tasks.id, demo.tasks.t1.id)).run();
+  try {
+    for (const width of [320, 1024, 1440]) {
+      await alpha.setViewportSize({ width, height: 900 });
+      await alpha.goto("/queue");
+      const fits = await alpha.getByTestId("history-task").evaluateAll((cards) => cards.every((c) => c.scrollWidth <= c.clientWidth));
+      expect(fits, `history cards fit at ${width}px`).toBe(true);
+    }
+  } finally {
+    tasksDb.update(tasks).set({ title }).where(eq(tasks.id, demo.tasks.t1.id)).run();
   }
 });
 
