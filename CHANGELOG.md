@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.0 — 2026-10-04
+
+No user-facing changes.
+
 ## v0.14.3 — 2026-10-04
 
 ### Features
