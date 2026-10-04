@@ -30,13 +30,13 @@ export function HistorySummary({ totals, tasks, latestText, taskHref, taskLinkLa
     <div className="grid gap-px bg-rule" data-testid="history-summary">
       <ul aria-label="Totals" className="grid grid-cols-2 gap-px lg:grid-cols-4">
         {kpis.map(([label, value]) => (
-          <li key={label} className="grid gap-0.5 bg-surface px-5 py-3">
+          <li key={label} className="grid min-w-0 grid-cols-1 gap-0.5 bg-surface px-5 py-3">
             <span className="text-xs text-ink-3">{label}</span>
             <span className="truncate font-mono text-lg font-semibold tracking-[-0.01em] tabular-nums">{value}</span>
           </li>
         ))}
       </ul>
-      <ul aria-label="Per task" className="grid gap-px sm:grid-cols-2 xl:grid-cols-3">
+      <ul aria-label="Per task" className="grid grid-cols-1 gap-px sm:grid-cols-2 xl:grid-cols-3">
         {tasks.map((t) => (
           <TaskCard key={t.taskId} t={t} href={taskHref(t.taskId)} linkLabel={taskLinkLabel} />
         ))}
@@ -48,10 +48,12 @@ export function HistorySummary({ totals, tasks, latestText, taskHref, taskLinkLa
 function TaskCard({ t, href, linkLabel }: { t: TaskPastSummary; href: string; linkLabel: string }) {
   const ungraded = t.count - t.graded;
   return (
-    <li className="grid content-start gap-3 bg-surface px-5 py-4" data-testid="history-task">
+    <li className="grid min-w-0 grid-cols-1 content-start gap-3 bg-surface px-5 py-4" data-testid="history-task">
       <div className="flex items-baseline justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="truncate text-[0.9375rem] font-semibold">{t.taskTitle}</h3>
+          <h3 className="line-clamp-2 text-[0.9375rem] font-semibold break-words" title={t.taskTitle}>
+            {t.taskTitle}
+          </h3>
           <p className="text-xs text-ink-3">
             {plural(t.count, "grading")}
             {ungraded > 0 && ` · ${ungraded} without a grade`}
