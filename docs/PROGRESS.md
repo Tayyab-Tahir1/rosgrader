@@ -467,3 +467,10 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - read-only counts of imported gradings: Task 1 has 51 students (44 rows with a grade), Task 2 has 52, Task 3.1 has 50.
 - The user was emailed the release notes, the 261931 re-import step, the GitHub billing issue, and the approval S28a needs.
 - **Pending**: S28a Submissions tab (PR #37) for v0.14.3, then the go-live readiness check.
+
+## 2026-10-04 — S28a Submissions tab and S27f history card fix — ACCEPTED, merged (PRs #37, #41)
+- **#37 (s13)**: a Submissions tab per task, the first tab. It lists every submitted student with their state (to do, in progress, to review, approved, graded (imported)), the grader, late and similarity badges, filters and search, plus "Assign to…" for unassigned students through the board's reassign path (rotation confirmation, assertTaskAssignable). Students who have not submitted are listed too. The s13 security review found a removed task was not refused; it was fixed, and the same gap on the board went to #39.
+  - At the user's request the supervisor merged origin/main into the branch: the conflict in allocation/page.tsx was resolved by taking the board-view.ts helpers, main's nearest-distance rotation rule was ported, and graded (imported) now comes from importedDoneKeys.
+- **#41 (supervisor)**: on the user's screenshot, a long task title pushed its history card past its column. Cards and KPI tiles now use a minmax(0,1fr) track, and the title wraps. The new e2e check fails at 1024 px without the fix and passes with it.
+- **Evidence (supervisor, main + both)**: deploy 247 · release 22 · lint/typecheck · 1934 tests ✓ (also at 2 clock dates) · build ✓ · e2e 144 + 8.
+- **Review (Opus)**: both clean. One LOW: the Submissions tab shows a resubmission after an imported grade as plain "To do", without the queue's hint.
