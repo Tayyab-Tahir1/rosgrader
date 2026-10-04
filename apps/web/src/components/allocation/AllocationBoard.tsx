@@ -10,6 +10,7 @@ import { ReassignDialog, type ReassignTarget } from "./ReassignDialog";
 import { RotationCard } from "./RotationCard";
 import type { BoardGraderView, BoardRowView, PoolEntryView, ReassignState } from "./types";
 import { ImportedChip } from "@/components/status/ImportedChip";
+import { rotationLevel } from "@/lib/allocation/rotation-level";
 
 const STATE = {
   "to-do": { status: "submitted", label: "To do" },
@@ -188,6 +189,7 @@ export function AllocationBoard({
                         {label && (
                           <RotationCard
                             label={`Graded in ${label}`}
+                            level={rotationLevel(r.rotation.pairs[g.id] ?? 0) ?? "light"}
                             heading={`${g.name} graded ${r.name} before`}
                             mine={r.rotation.byGrader[g.id] ?? []}
                             others={Object.entries(r.rotation.byGrader)

@@ -1,3 +1,4 @@
+import type { RotationLevel } from "@/lib/allocation/rotation-level";
 import type { RotationEntryView } from "./RotationCard";
 
 export interface PreviewView {
@@ -6,9 +7,10 @@ export interface PreviewView {
   fingerprint: string;
   summary: string;
   repeats: number;
+  repeatsByLevel: Record<RotationLevel, number>;
   extras: string[];
   graders: { id: number; name: string; before: number; after: number; target: number }[];
-  assignments: { student: string; grader: string; repeat: boolean }[];
+  assignments: { student: string; grader: string; repeat: boolean; level: RotationLevel | null }[];
   unassigned: string[];
 }
 
@@ -27,7 +29,7 @@ export interface BoardGraderView {
 }
 
 export interface StudentRotation {
-  /** graderId → earlier tasks graded (for suggestions / warnings). */
+  /** graderId → closest distance at which they graded the student (1 = previous task; S27 levels). */
   pairs: Record<number, number>;
   /** graderId → hover-card entries for that grader. */
   byGrader: Record<number, RotationEntryView[]>;

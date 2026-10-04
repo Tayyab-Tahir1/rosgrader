@@ -9,7 +9,7 @@ import { taskSettingsOf } from "@/lib/grades/settings";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { activeUser, loadTask } from "./access";
 import { importedGradings, importedKey, type ImportedGrading } from "@/lib/history/responses/imported-done";
-import { gradedBy, type PriorGrading, priorGradings } from "./rotation";
+import { closestDistance, gradedBy, type PriorGrading, priorGradings } from "./rotation";
 
 type Reader = Pick<Db, "select">;
 
@@ -169,9 +169,15 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
 export type QueueFilter = "all" | QueueState;
 export type QueueSort = "default" | "name" | "submitted";
 
+/** 0 without a repeat; 1 / 2 / 3 for a light / medium / strong one (S27: the most recent repeats go last). */
+function repeatRank(row: QueueRow): number {
+  const d = closestDistance(row.mine);
+  return d === null ? 0 : 4 - d;
+}
+
 /**
- * Filter + order for the queue page: students this grader graded before go last by default (PLAN §3 rotation),
- * then by state (to do → in progress → graded), then name.
+ * Filter + order for the queue page: students this grader graded before go last by default (PLAN §3 rotation; S27:
+ * the more recent, the later), then by state (to do → in progress → graded), then name.
  */
 export function arrangeQueue(rows: QueueRow[], opts: { filter?: QueueFilter; hideGradedBefore?: boolean; sort?: QueueSort } = {}): QueueRow[] {
   const stateRank: Record<QueueState, number> = { "in-progress": 0, "to-do": 1, graded: 2 };
@@ -180,7 +186,7 @@ export function arrangeQueue(rows: QueueRow[], opts: { filter?: QueueFilter; hid
   );
   const byName = (a: QueueRow, b: QueueRow) => a.name.localeCompare(b.name, "en", { numeric: true });
   const sorters: Record<QueueSort, (a: QueueRow, b: QueueRow) => number> = {
-    default: (a, b) => Number(a.mine.length > 0) - Number(b.mine.length > 0) || stateRank[a.state] - stateRank[b.state] || byName(a, b),
+    default: (a, b) => repeatRank(a) - repeatRank(b) || stateRank[a.state] - stateRank[b.state] || byName(a, b),
     name: byName,
     submitted: (a, b) => (a.submittedAt?.getTime() ?? Infinity) - (b.submittedAt?.getTime() ?? Infinity) || byName(a, b),
   };

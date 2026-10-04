@@ -23,7 +23,7 @@ import { notify } from "@/lib/notify/notify";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { loadTask } from "./access";
 import { fairTargets, type Plan, type PlanGrader, type PlanStudent, planDistribution } from "./distribute";
-import { compareTasks, gradedBy, type PriorGrading, pairCounts, priorGradings } from "./rotation";
+import { closestDistance, compareTasks, gradedBy, needsRotationConfirm, type PriorGrading, pairDistances, priorGradings, rotationPhrase } from "./rotation";
 import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
 
 type Reader = Pick<Db, "select">;
@@ -285,7 +285,7 @@ export function previewDistribution(db: Reader, actor: Actor, taskId: number, ki
   const counts = new Map(board.graders.map((g) => [g.id, g.courseTotal]));
   const extras = extrasOfPreviousTask(db, taskId, board.task.courseId);
   const graders: PlanGrader[] = board.graders.map((g) => ({ id: g.id, load: g.load, courseTotal: counts.get(g.id) ?? 0, gotExtraLast: extras.has(g.id) }));
-  const pairs = pairCounts(new Map(entries.map((e) => [e.studentId, e.prior])));
+  const pairs = pairDistances(new Map(entries.map((e) => [e.studentId, e.prior])));
   const planStudents: PlanStudent[] = entries.map((e) => ({
     id: e.studentId,
     prior: pairs.get(e.studentId) ?? new Map(),
@@ -377,9 +377,11 @@ export function reassignStudent(
       .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
       .get();
     if (graded) throw new DomainError("already_graded", "This student is already graded");
-    const repeat = (priorGradings(tx, taskId, [studentId]).get(studentId) ?? []).some((p) => gradedBy(p, graderId));
+    // S27: only a strong or medium repeat (the previous task or two back) asks to confirm; three back is a note
+    const distance = closestDistance((priorGradings(tx, taskId, [studentId]).get(studentId) ?? []).filter((p) => gradedBy(p, graderId)));
+    const repeat = needsRotationConfirm(distance);
     if (repeat && !opts.confirmRotation) {
-      throw new DomainError("rotation_confirm_required", `${grader.fullName} graded this student before — confirm to assign anyway`);
+      throw new DomainError("rotation_confirm_required", `${grader.fullName} graded this student ${rotationPhrase(distance!)} — confirm to assign anyway`);
     }
     const existing = tx.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
     if (existing?.graderId === graderId) return existing;

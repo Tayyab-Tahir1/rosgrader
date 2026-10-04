@@ -17,6 +17,8 @@ interface PriorGradingBase {
   commentFirstLine: string | null;
   /** Set when the entry comes from imported history rather than the app's own grading. */
   imported?: "excel" | "moodle" | "responses_sheet";
+  /** Steps back in course task order, removed tasks skipped: 1 = the previous task (S27). Always 1–3. */
+  distance: number;
 }
 
 /**
@@ -25,9 +27,20 @@ interface PriorGradingBase {
  */
 export type PriorGrading = PriorGradingBase & ({ by: "user"; graderId: number } | { by: "pending"; pendingGraderId: number });
 
+/** A prior grading before its distance is known (the union kept: Omit would merge its branches). */
+type NewPrior = PriorGrading extends infer T ? (T extends PriorGrading ? Omit<T, "distance"> : never) : never;
+
 /** True when `p` was graded by the user `userId` (never for a pending grader's history). */
 export function gradedBy(p: PriorGrading, userId: number): boolean {
   return p.by === "user" && p.graderId === userId;
+}
+
+export { needsRotationConfirm, ROTATION_REACH, type RotationLevel, rotationLevel, rotationPhrase } from "./rotation-level";
+import { ROTATION_REACH } from "./rotation-level";
+
+/** The closest of `list` (smallest distance), or null for an empty list. */
+export function closestDistance(list: readonly Pick<PriorGrading, "distance">[]): number | null {
+  return list.length === 0 ? null : Math.min(...list.map((p) => p.distance));
 }
 
 /** Tasks ordered as the course shows them (sort order, then id). */
@@ -35,7 +48,7 @@ export function compareTasks(a: Pick<Task, "sortOrder" | "id">, b: Pick<Task, "s
   return a.sortOrder - b.sortOrder || a.id - b.id;
 }
 
-/** Tasks of the same course that come before `taskId`. */
+/** Live tasks of the same course that come before `taskId` (removed tasks skipped). */
 export function earlierTasks(db: Reader, taskId: number): Task[] {
   const task = db.select().from(tasks).where(eq(tasks.id, taskId)).get();
   if (!task || task.courseId === null) return [];
@@ -44,7 +57,7 @@ export function earlierTasks(db: Reader, taskId: number): Task[] {
     .from(tasks)
     .where(eq(tasks.courseId, task.courseId))
     .all()
-    .filter((t) => compareTasks(t, task) < 0)
+    .filter((t) => !t.removedAt && compareTasks(t, task) < 0)
     .sort(compareTasks);
 }
 
@@ -59,7 +72,8 @@ function firstLine(text: string | null): string | null {
  */
 export function priorGradings(db: Reader, taskId: number, studentIds?: number[]): Map<number, PriorGrading[]> {
   const out = new Map<number, PriorGrading[]>();
-  const earlier = earlierTasks(db, taskId);
+  // only the last three live tasks count (S27): further back is as if never graded
+  const earlier = earlierTasks(db, taskId).slice(-ROTATION_REACH);
   if (earlier.length === 0 || studentIds?.length === 0) return out;
   const ids = earlier.map((t) => t.id);
   const order = new Map(earlier.map((t, i) => [t.id, i]));
@@ -67,9 +81,10 @@ export function priorGradings(db: Reader, taskId: number, studentIds?: number[])
   const names = new Map(db.select({ id: users.id, name: users.fullName }).from(users).all().map((u) => [u.id, u.name]));
   const scores = loadScores(db, ids);
   const wanted = studentIds ? new Set(studentIds) : null;
-  const add = (studentId: number, p: PriorGrading) => {
+  const distance = (id: number) => earlier.length - (order.get(id) ?? 0);
+  const add = (studentId: number, p: NewPrior) => {
     if (wanted && !wanted.has(studentId)) return;
-    out.set(studentId, [...(out.get(studentId) ?? []), p]);
+    out.set(studentId, [...(out.get(studentId) ?? []), { ...p, distance: distance(p.taskId) } as PriorGrading]);
   };
 
   const gradeRows = db
@@ -127,7 +142,7 @@ function addWorkbookHistory(
   title: Map<number, string>,
   names: Map<number, string>,
   out: Map<number, PriorGrading[]>,
-  add: (studentId: number, p: PriorGrading) => void,
+  add: (studentId: number, p: NewPrior) => void,
 ): void {
   const rows = db
     .select({ p: pendingAllocations, g: pendingGraders, at: gradingMarks.updatedAt, comments: gradingMarks.comments })
@@ -158,7 +173,7 @@ function addSheetHistory(
   title: Map<number, string>,
   names: Map<number, string>,
   out: Map<number, PriorGrading[]>,
-  add: (studentId: number, p: PriorGrading) => void,
+  add: (studentId: number, p: NewPrior) => void,
 ): void {
   const rows = db
     .select({ s: sheetGradings, pendingName: pendingGraders.excelName, claimedBy: pendingGraders.claimedBy })
@@ -200,12 +215,12 @@ export function taskListLabel(titles: string[]): string {
   return titles.map((t, i) => (i === 0 ? t : t.replace(/^Task\s+/i, ""))).join(", ");
 }
 
-/** How many earlier tasks each grader graded each student — the distribution's repeat-pair cost. */
-export function pairCounts(prior: Map<number, PriorGrading[]>): Map<number, Map<number, number>> {
+/** The closest distance at which each user graded each student — what the distribution's repeat penalty reads. */
+export function pairDistances(prior: Map<number, PriorGrading[]>): Map<number, Map<number, number>> {
   const out = new Map<number, Map<number, number>>();
   for (const [studentId, list] of prior) {
     const m = new Map<number, number>();
-    for (const p of list) if (p.by === "user") m.set(p.graderId, (m.get(p.graderId) ?? 0) + 1);
+    for (const p of list) if (p.by === "user") m.set(p.graderId, Math.min(m.get(p.graderId) ?? Infinity, p.distance));
     out.set(studentId, m);
   }
   return out;

@@ -46,7 +46,7 @@ describe("fair split", () => {
 
   it("with an already overloaded grader the overflow goes to the least loaded", () => {
     const plan = planDistribution(students(1), graders(2, [{ load: 5 }, { load: 0 }]));
-    expect(plan.assignments).toEqual([{ studentId: 100, graderId: 2, repeat: false }]);
+    expect(plan.assignments).toEqual([{ studentId: 100, graderId: 2, repeat: false, level: null }]);
   });
 
   it("is deterministic", () => {
@@ -64,14 +64,14 @@ describe("repeat pairs", () => {
     const plan = planDistribution(s, graders(3));
     expect(plan.repeats).toBe(0);
     expect(plan.assignments).toEqual([
-      { studentId: 100, graderId: 3, repeat: false },
-      { studentId: 101, graderId: 2, repeat: false },
-      { studentId: 102, graderId: 1, repeat: false },
+      { studentId: 100, graderId: 3, repeat: false, level: null },
+      { studentId: 101, graderId: 2, repeat: false, level: null },
+      { studentId: 102, graderId: 1, repeat: false, level: null },
     ]);
   });
 
-  it("minimises repeats when some are unavoidable and prefers fewer earlier tasks together", () => {
-    // everyone graded by grader 1 once; student 100 graded by 2 twice
+  it("minimises the repeat penalty when repeats are unavoidable", () => {
+    // everyone graded by grader 1 on the previous task; student 100 by grader 2 two tasks back
     const s = students(4, { 100: { 1: 1, 2: 2 }, 101: { 1: 1 }, 102: { 1: 1 }, 103: { 1: 1 } });
     const plan = planDistribution(s, graders(2));
     expect(plan.repeats).toBe(2);
@@ -84,7 +84,7 @@ describe("repeat pairs", () => {
       { id: 2, prior: new Map(), forbidden: [1, 2] },
     ];
     const plan = planDistribution(s, graders(2));
-    expect(plan.assignments).toEqual([{ studentId: 1, graderId: 2, repeat: false }]);
+    expect(plan.assignments).toEqual([{ studentId: 1, graderId: 2, repeat: false, level: null }]);
     expect(plan.unassigned).toEqual([2]);
   });
 });
@@ -99,8 +99,8 @@ describe("reassign suggestions", () => {
     ];
     const out = suggestGraders(g, { prior: new Map([[3, 1]]), forbidden: [2] });
     expect(out.map((x) => x.graderId)).toEqual([4, 3, 1, 2]);
-    expect(out[0]).toMatchObject({ canTake: 1, repeats: 0 });
-    expect(out[1]).toMatchObject({ repeats: 1 });
+    expect(out[0]).toMatchObject({ canTake: 1, distance: null, confirm: false });
+    expect(out[1]).toMatchObject({ distance: 1, level: "strong", confirm: true });
     expect(out.at(-1)).toMatchObject({ forbidden: true, canTake: 2 });
   });
 });

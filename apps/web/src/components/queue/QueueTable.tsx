@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { type DropActionState, DropDialog } from "./DropDialog";
 import { RotationConfirmDialog } from "./RotationConfirmDialog";
 import { ImportedChip, type ImportedView, ResubmittedChip } from "@/components/status/ImportedChip";
+import type { RotationLevel } from "@/lib/allocation/rotation-level";
 
 export interface QueueRowView {
   studentId: number;
@@ -29,6 +30,8 @@ export interface QueueRowView {
   copyGroup: { size: number; members: string[]; strong: boolean } | null;
   rotationLabel: string | null;
   rotationShort: string | null;
+  /** S27: how recent the viewer's repeat is (null without one). */
+  rotationLevel?: RotationLevel | null;
   mine: RotationEntryView[];
   others: RotationEntryView[];
   /** Opening asks for confirmation first (graded before, not yet confirmed). */
@@ -206,6 +209,7 @@ export function QueueTable({
                       mine={row.mine}
                       others={row.others}
                       testId="rotation-chip"
+                      level={row.rotationLevel ?? "medium"}
                     />
                   ) : row.others.length > 0 ? (
                     <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-ink-3" title={row.others.map((o) => `${o.taskTitle} · ${o.graderName}`).join(", ")}>
