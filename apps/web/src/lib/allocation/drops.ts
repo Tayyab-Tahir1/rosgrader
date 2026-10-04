@@ -5,7 +5,7 @@ import type { Db } from "@/lib/db/db";
 import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { notify } from "@/lib/notify/notify";
-import { activeUser, type StudentAccess } from "./access";
+import { activeUser, assertTaskAssignable, type StudentAccess } from "./access";
 import { closestDistance, gradedBy, needsRotationConfirm, priorGradings } from "./rotation";
 
 export const DROP_REASON_MAX = 200;
@@ -33,7 +33,7 @@ export function dropStudent(db: Db, actor: Actor, taskId: number, studentId: num
   const text = reason?.trim().slice(0, DROP_REASON_MAX) || null;
   return db.transaction((tx) => {
     const user = activeUser(tx, actor);
-    assertTaskWritable(tx, taskId);
+    assertTaskAssignable(tx, taskId);
     const alloc = tx
       .select()
       .from(allocations)

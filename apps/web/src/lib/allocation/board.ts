@@ -18,10 +18,9 @@ import {
   users,
 } from "@/lib/db/schema";
 import { type Eligibility, loadEligibility } from "@/lib/moodle/eligibility";
-import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { notify } from "@/lib/notify/notify";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
-import { loadTask } from "./access";
+import { assertTaskAssignable, loadTask } from "./access";
 import { fairTargets, type Plan, type PlanGrader, type PlanStudent, planDistribution } from "./distribute";
 import { closestDistance, compareTasks, gradedBy, needsRotationConfirm, type PriorGrading, pairDistances, priorGradings, rotationPhrase } from "./rotation";
 import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
@@ -304,7 +303,7 @@ export function previewDistribution(db: Reader, actor: Actor, taskId: number, ki
 export function applyDistribution(db: Db, actor: Actor, taskId: number, kind: DistributionKind, fingerprint: string, now = new Date()) {
   return db.transaction((tx) => {
     const admin = assertAdmin(tx, actor);
-    assertTaskWritable(tx, taskId);
+    assertTaskAssignable(tx, taskId);
     const preview = previewDistribution(tx, actor, taskId, kind, now);
     if (preview.fingerprint !== fingerprint) {
       throw new DomainError("preview_stale", "The allocation changed since the preview — review the new preview and apply again");
@@ -367,8 +366,8 @@ export function reassignStudent(
 ) {
   return db.transaction((tx) => {
     const admin = assertAdmin(tx, actor);
-    const course = assertTaskWritable(tx, taskId);
-    assertEnrolled(tx, course.id, studentId);
+    const task = assertTaskAssignable(tx, taskId);
+    assertEnrolled(tx, task.courseId, studentId);
     const grader = tx.select().from(users).where(eq(users.id, graderId)).get();
     if (!grader || !grader.active) throw new DomainError("grader_inactive", "Choose an active grader");
     const graded = tx
