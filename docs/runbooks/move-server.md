@@ -150,6 +150,10 @@ A move then also changes the address: update the short link after the import.
   sudo cp deploy/apparmor/rosgrader-bwrap /etc/apparmor.d/rosgrader-bwrap
   sudo apparmor_parser -r /etc/apparmor.d/rosgrader-bwrap
   ```
+- **ROS 2 Jazzy** at `/opt/ros/jazzy` (Ubuntu 24.04 only; `ros-jazzy-ros-base` plus `python3-colcon-common-extensions`),
+  for the checker's sandboxed `colcon build`. The sandbox looks only at `/opt/ros/jazzy`. Without it everything else works
+  (static checks, files, similarity, grading), but every build check reports `skipped`. Check with
+  `curl -s http://127.0.0.1:7791/health`: it should show `"ros":true,"build_available":true`.
 - **Tailscale** installed (`tailscale version` ≥ 1.60). The machine does not need to join the tailnet itself. The
   `rosgrader` node brings its own identity.
 - Optional: `age` (`sudo apt install age`), for archives exported with age.
