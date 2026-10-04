@@ -45,8 +45,8 @@ test.beforeAll(() => {
           graderLabel: grader.email,
           gradedAt: new Date(Date.UTC(2026, 2, 3 + ti * 14 + (si % 9), 9 + (si % 8), (si * 7) % 60)),
           grade: si % 11 === 7 ? null : si % 3 === 0 ? raw + 0.5 : Math.min(100, raw),
-          answers: { "Criterion 1": "Yes" },
-          commentStudent: "Synthetic comment.",
+          answers: { "Criterion 1. The package builds": "Yes", "Criterion 2. The node publishes on /velocity": si % 2 ? "Yes" : "No", "Criterion 3. Screenshots": "Yes" },
+          commentStudent: "Synthetic comment: clean package; check the timer period next time.",
           source: si % 4 === 0 ? "sheet" : "upload",
           sourceRef: REF,
           rowKey: `${REF}|${ti}|${si}`,
@@ -86,6 +86,9 @@ test("My queue → History, and /queue/history, for a grader", async ({ browser 
       await shot(page, "queue-history", width, scheme);
       await page.goto("/queue/history");
       await expect(page.getByTestId("history-row").first()).toBeVisible();
+      // one of the grader's own rows open: the comment to the student and the answers, in place
+      await page.getByRole("button", { name: /^Answers and comment: / }).first().click();
+      await expect(page.getByText(/^To the student:/).first()).toBeVisible();
       await shot(page, "past-grading", width, scheme);
       await page.context().close();
     }

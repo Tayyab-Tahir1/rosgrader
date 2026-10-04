@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { PastGradingRow } from "@/lib/history/responses/past-summary";
+import type { HistoryItem } from "./HistoryRows";
 import { HistoryTable } from "./HistoryTable";
 import { parseHistoryParams } from "./params";
 
 afterEach(cleanup);
 
-const row = (i: number, over: Partial<PastGradingRow> = {}): PastGradingRow => ({
+const row = (i: number, over: Partial<HistoryItem> = {}): HistoryItem => ({
   id: i,
   taskId: 3,
   taskTitle: "Task 1",
@@ -19,16 +19,18 @@ const row = (i: number, over: Partial<PastGradingRow> = {}): PastGradingRow => (
   graderName: "Grader Alpha",
   latest: true,
   source: "upload",
+  whenText: `${i} Sep 11:00`,
+  href: `/review/3/${10 + i}?view=1`,
+  detail: { commentStudent: `Comment ${i}.`, answers: { "Criterion 1": "Yes", "<b>Criterion 2</b>": "<i>No</i>" } },
   ...over,
 });
 
 const base = {
-  items: [row(1), row(2, { grade: null, latest: false, source: "sheet" as const, studentName: "<b>Student</b> 02" })],
+  items: [row(1), row(2, { grade: null, latest: false, source: "sheet" as const, studentName: "<b>Student</b> 02", href: null, detail: null })],
   total: 30,
   page: 1,
   pageSize: 25,
   tasks: [{ taskId: 3, taskTitle: "Task 1" }],
-  when: (d: Date) => d.toISOString().slice(0, 10),
 };
 
 describe("HistoryTable", () => {
@@ -45,6 +47,31 @@ describe("HistoryTable", () => {
     expect(rows[1]).toHaveTextContent("Google Sheet");
     expect(container.querySelector("b")).toBeNull();
     expect(within(table).queryByRole("columnheader", { name: /Grader/ })).toBeNull();
+  });
+
+  it("a student the viewer could not open is plain text, not a dead-end link", () => {
+    render(<HistoryTable {...base} params={parseHistoryParams({}, { isAdmin: false })} isAdmin={false} />);
+    const second = screen.getAllByTestId("history-row")[1];
+    expect(within(second).queryByRole("link")).toBeNull();
+    expect(second).toHaveTextContent("<b>Student</b> 02");
+  });
+
+  it("a row with details opens in place: the comment to the student and the answers, as text", () => {
+    const { container } = render(<HistoryTable {...base} params={parseHistoryParams({}, { isAdmin: false })} isAdmin={false} />);
+    const button = screen.getByRole("button", { name: "Answers and comment: Student 01, Task 1" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Comment 1.")).toBeNull();
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const detail = container.querySelector(`#${button.getAttribute("aria-controls")}`)!;
+    expect(detail).toHaveTextContent("To the student: Comment 1.");
+    expect(detail).toHaveTextContent("Criterion 1Yes");
+    expect(detail).toHaveTextContent("<b>Criterion 2</b><i>No</i>");
+    expect(container.querySelector("i, b")).toBeNull();
+    fireEvent.click(button);
+    expect(screen.queryByText("Comment 1.")).toBeNull();
+    // a row without details has no button
+    expect(within(screen.getAllByTestId("history-row")[1]).queryByRole("button")).toBeNull();
   });
 
   it("headers sort: the active one says so and flips; the others start at their default", () => {

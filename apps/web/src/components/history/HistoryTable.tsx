@@ -1,19 +1,17 @@
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
-import { Table, Td, Th, Tr } from "@/components/data/DataTable";
+import { Table, Th } from "@/components/data/DataTable";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
-import type { PastGradingRow, PastSort } from "@/lib/history/responses/past-summary";
-import { fmtGrade } from "./HistorySummary";
+import type { PastSort } from "@/lib/history/responses/past-summary";
+import { type HistoryItem, HistoryRows } from "./HistoryRows";
 import { type HistoryParams, HISTORY_PATH, historyHref, sortHref } from "./params";
 
 /** /queue/history (S27b): every past grading the viewer may see, dense, sortable, filtered and paged by the URL. */
 
-const SOURCE: Record<PastGradingRow["source"], string> = { upload: "Imported file", sheet: "Google Sheet" };
-
 interface Props {
-  items: PastGradingRow[];
+  items: HistoryItem[];
   total: number;
   page: number;
   pageSize: number;
@@ -21,8 +19,6 @@ interface Props {
   isAdmin: boolean;
   /** Tasks for the filter: the ones with past grading in this scope. */
   tasks: { taskId: number; taskTitle: string }[];
-  /** Formats a date in the app's time zone (the page passes its helper). */
-  when: (d: Date) => string;
 }
 
 function SortTh({ params, sort, children, className }: { params: HistoryParams; sort: PastSort; children: string; className?: string }) {
@@ -116,7 +112,7 @@ function Pager({ params, total, page, pageSize }: Pick<Props, "params" | "total"
   );
 }
 
-export function HistoryTable({ items, total, page, pageSize, params, isAdmin, tasks, when }: Props) {
+export function HistoryTable({ items, total, page, pageSize, params, isAdmin, tasks }: Props) {
   const all = params.scope === "all";
   return (
     <div className="bg-surface" data-testid="history-table">
@@ -140,36 +136,7 @@ export function HistoryTable({ items, total, page, pageSize, params, isAdmin, ta
             <Th className="hidden md:table-cell">Source</Th>
           </tr>
         </thead>
-        <tbody>
-          {items.map((r) => (
-            <Tr key={r.id} data-testid="history-row">
-              <Td className="max-w-0 min-w-36 sm:max-w-none">
-                <Link href={`/review/${r.taskId}/${r.studentId}?view=1`} className="block truncate font-medium hover:underline">
-                  {r.studentName}
-                </Link>
-                <span className="block truncate font-mono text-xs text-ink-3">
-                  {r.studentCode ?? "no code"}
-                  <span className="sm:hidden">
-                    {" · "}
-                    {r.taskTitle} · {when(r.gradedAt)}
-                  </span>
-                </span>
-              </Td>
-              <Td className="hidden whitespace-nowrap sm:table-cell">{r.taskTitle}</Td>
-              <Td className="text-right whitespace-nowrap">
-                <span className="font-mono font-semibold tabular-nums">{fmtGrade(r.grade)}</span>
-                {!r.latest && <span className="block text-xs text-ink-3">earlier</span>}
-              </Td>
-              <Td className="hidden font-mono text-xs whitespace-nowrap text-ink-2 sm:table-cell">{when(r.gradedAt)}</Td>
-              {all && <Td className="hidden max-w-48 truncate text-ink-2 md:table-cell">{r.graderName}</Td>}
-              <Td className="hidden md:table-cell">
-                <span className="inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-rule bg-sunken px-1.5 text-xs whitespace-nowrap text-ink-2">
-                  {SOURCE[r.source]}
-                </span>
-              </Td>
-            </Tr>
-          ))}
-        </tbody>
+        <HistoryRows items={items} showGrader={all} />
       </Table>
       {items.length === 0 && <p className="px-5 py-6 text-[0.8125rem] text-ink-2">No past grading matches these filters.</p>}
       {total > 0 && <Pager params={params} total={total} page={page} pageSize={pageSize} />}

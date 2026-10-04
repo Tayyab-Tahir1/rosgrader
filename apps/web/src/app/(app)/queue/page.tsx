@@ -103,7 +103,7 @@ export default async function QueuePage() {
               <h2 id="history-title" className="text-[0.9375rem] font-semibold">
                 History · My past grading
               </h2>
-              <p className="text-xs text-ink-3">From the imported responses sheets. Open a student to see the answers and comments.</p>
+              <p className="text-xs text-ink-3">From the imported responses sheets, counting the latest grading per student and task. Your answers and comments are under View all past grading.</p>
             </div>
             <Link href="/queue/history" className="group inline-flex items-center gap-1 text-[0.8125rem] font-medium text-accent hover:underline">
               View all past grading

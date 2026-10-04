@@ -112,8 +112,25 @@ test("2. the grader who graded sees a summary under My queue → History, and th
   await alpha.goto("/queue/history");
   const table = alpha.getByRole("table", { name: "Past grading" });
   await expect(alpha.getByTestId("history-row")).toHaveCount(1);
-  await expect(table.getByRole("link", { name: demo.students[0].fullName })).toHaveAttribute("href", `/review/${demo.tasks.t1.id}/${demo.students[0].id}?view=1`);
   await expect(table).toContainText("72.5");
+  // the student links to their review page only when it would open for Alpha (allocated now, or Alpha's current app
+  // grade — the review page's own rule); otherwise plain text
+  const db = e2eDb();
+  const pair = [eq(allocations.taskId, demo.tasks.t1.id), eq(allocations.studentId, demo.students[0].id), eq(allocations.graderId, demo.graders[0].id)] as const;
+  const opens =
+    !!db.select({ id: allocations.id }).from(allocations).where(and(...pair)).get() ||
+    !!db
+      .select({ id: grades.id })
+      .from(grades)
+      .where(and(eq(grades.taskId, demo.tasks.t1.id), eq(grades.studentId, demo.students[0].id), eq(grades.graderId, demo.graders[0].id), eq(grades.isCurrent, true)))
+      .get();
+  await expect(table.getByRole("link", { name: demo.students[0].fullName })).toHaveCount(opens ? 1 : 0);
+  // Alpha's own feedback opens in place, allocated or not — never the note to the teachers
+  const open = table.getByRole("button", { name: `Answers and comment: ${demo.students[0].fullName}, Task 1` });
+  await expect(open).toHaveAttribute("aria-expanded", "false");
+  await open.click();
+  await expect(open).toHaveAttribute("aria-expanded", "true");
+  await expect(table).toContainText("To the student: Synthetic comment to the student.");
   await expect(table).not.toContainText(TEACHERS_NOTE);
 
   // a grader asking for everyone's still gets only their own
@@ -145,6 +162,9 @@ test("2c. admins see every grader's past grading per task and per grader, and th
   await admin.goto("/queue/history?scope=all");
   await expect(admin.getByTestId("history-row")).toHaveCount(2);
   await expect(admin.getByRole("columnheader", { name: "Grader" })).toBeVisible();
+  // admins can open any row in place, and every student links to the review page
+  await expect(admin.getByRole("button", { name: /^Answers and comment: / })).toHaveCount(2);
+  await expect(admin.getByRole("table", { name: "Past grading" }).getByRole("link", { name: demo.students[1].fullName })).toBeVisible();
   // sorting by grade, low to high
   const byGrade = admin.getByRole("columnheader", { name: "Grade", exact: true }).getByRole("link");
   await expect(byGrade).toHaveAttribute("href", "/queue/history?scope=all&sort=grade");

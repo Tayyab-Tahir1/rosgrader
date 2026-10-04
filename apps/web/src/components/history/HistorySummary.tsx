@@ -1,11 +1,11 @@
 import { ArrowRight, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import type { PastGradingSummary, TaskPastSummary } from "@/lib/history/responses/past-summary";
+import { fmtGrade } from "./format";
 import { GradeHistogram } from "./GradeHistogram";
 
 /** Past grading as a summary (S27b): KPI tiles and one card per task, instead of a card per student. */
 
-export const fmtGrade = (g: number | null) => (g === null ? "—" : Number.isInteger(g) ? String(g) : String(Math.round(g * 100) / 100));
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 interface SummaryProps {
@@ -62,7 +62,7 @@ function TaskCard({ t, href, linkLabel }: { t: TaskPastSummary; href: string; li
           <span className="font-mono text-xl font-semibold tabular-nums">{fmtGrade(t.mean)}</span>
         </p>
       </div>
-      <GradeHistogram bins={t.bins} median={t.median} label={t.taskTitle} />
+      <GradeHistogram bins={t.bins} median={t.median} max={t.max} label={t.taskTitle} />
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <ul aria-label={`${t.taskTitle}: lowest, median and highest grade`} className="flex gap-3 font-mono text-xs tabular-nums">
           {(
