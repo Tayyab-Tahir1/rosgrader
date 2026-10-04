@@ -67,6 +67,10 @@ test("1. admin uploads a responses sheet: dry run lists the counts, apply stores
   const summary = section.getByTestId("responses-summary");
   await expect(summary).toContainText("Dry run — nothing was written.");
   await expect(summary).toContainText("2 matched · 1 unmatched student · 1 unmatched grader");
+  // S26b: "This is…" links the unknown sheet email to a person; the dry run runs again and matches it
+  await section.getByRole("combobox", { name: "This is… someone.unknown@example.test" }).selectOption({ label: "Grader Charlie" });
+  await section.getByRole("button", { name: "Link someone.unknown@example.test" }).click();
+  await expect(summary).toContainText("2 matched · 1 unmatched student · 0 unmatched grader");
   await section.getByRole("button", { name: "Apply" }).click();
   await expect(summary).toContainText("Applied: 2 new, 0 updated, 0 unchanged, 0 removed.");
 
@@ -78,6 +82,13 @@ test("1. admin uploads a responses sheet: dry run lists the counts, apply stores
   await expect(panel).toContainText("2 past gradings stored for this task.");
   await expect(panel).toContainText("Connect Google to read past grading");
   await expect(panel.getByRole("button", { name: "Sync now" })).toBeDisabled(); // no sheet linked in this course
+
+  await admin.goto("/admin/import-export");
+  const links = admin.getByTestId("grader-links");
+  await expect(links).toContainText("someone.unknown@example.test→ Grader Charlie");
+  await links.getByRole("button", { name: "Remove link someone.unknown@example.test" }).click();
+  await expect(admin.getByRole("status").filter({ hasText: "Link removed." })).toBeVisible();
+  await expect(admin.getByTestId("grader-links")).toHaveCount(0);
 });
 
 test("2. the grader who graded sees it under My queue → History", async ({ browser }) => {

@@ -32,6 +32,16 @@ describe("admitIdentity", () => {
     expect(db.select().from(auditLog).all().map((a) => a.action)).toContain("auth.bootstrap_admin");
   });
 
+  it("the bootstrap admin's email is vouched only when it is the configured (operator-typed) address; unvouched still signs in as admin", () => {
+    admitIdentity(db, identity({ email: BOOTSTRAP_EMAIL.toUpperCase() }));
+    expect(db.select({ v: users.emailVouched }).from(users).get()).toEqual({ v: true });
+    const other = memoryDb();
+    admitIdentity(other, identity({ moodleUserId: 7777, username: BOOTSTRAP_EMAIL, email: "profile.mail@example.test" }));
+    const [admin] = other.select().from(users).all();
+    expect(admin).toMatchObject({ role: "admin", emailVouched: false });
+    expect(admitIdentity(other, identity({ moodleUserId: 7777, username: BOOTSTRAP_EMAIL, email: "profile.mail@example.test" }))).toEqual({ ok: true, userId: admin.id, via: "existing" });
+  });
+
   it("matches the bootstrap email case-insensitively", () => {
     const result = admitIdentity(db, identity({ email: BOOTSTRAP_EMAIL.toUpperCase() }));
     expect(result).toMatchObject({ ok: true, via: "bootstrap" });

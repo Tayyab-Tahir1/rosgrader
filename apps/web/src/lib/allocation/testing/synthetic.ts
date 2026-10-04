@@ -42,6 +42,7 @@ export function makeUser(db: W, role: Role, name: string, email: string, now = T
       active: true,
       username: email.split("@")[0],
       email,
+      emailVouched: true,
       fullName: name,
       createdAt: now,
       adminSince: role === "admin" ? now : null,

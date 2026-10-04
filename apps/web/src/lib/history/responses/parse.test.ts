@@ -156,3 +156,56 @@ describe("parseResponsesSheet", () => {
     expect(() => parseResponsesSheet({ responses: [], numeric: null })).toThrow(ResponsesSheetError);
   });
 });
+
+/** Task 1's real Numeric shape: French headers, one criterion column, and "Total " (trailing space) last. */
+function task1Numeric(rows: { at: string; email: string; grader: string; student: string; points: number; total: number | string }[], trailing = 0) {
+  const empty = Array.from({ length: trailing }, () => "");
+  return [
+    ["Horodateur", "Adresse e-mail", "Code of the student grading (only the six numbers)", "Code of the student to grade (only six numbers)", "Criterion 1.", "Comments to the student", "Total ", ...empty],
+    ...rows.map((r) => [r.at, r.email, r.grader, r.student, r.points, "", r.total, ...empty]),
+  ];
+}
+const TASK1_RESPONSES = [
+  ["Horodateur", "Adresse e-mail", "Code of the student grading (only the six numbers)", "Code of the student to grade (only six numbers)", "Criterion 1. [Nodes]", "Comments to the student"],
+  ["05/03/2026 14:30:05", "alias.a@example.test", "900001", "100001", "Yes", "Fine."],
+  ["06/03/2026 09:00:00", "alias.b@example.test", "900002", "100002", "No", ""],
+];
+
+describe("the Numeric tab's grade column (real sheets: “Total ”, “Grade”, styled empty columns after it)", () => {
+  const numericRows = [
+    { at: "05/03/2026 14:30:05", email: "alias.a@example.test", grader: "900001", student: "100001", points: 4, total: 80 },
+    { at: "06/03/2026 09:00:00", email: "alias.b@example.test", grader: "900002", student: "100002", points: 2, total: 40 },
+  ];
+
+  it("reads “Total ” (trimmed, any case) even with empty columns after it", () => {
+    const out = parseResponsesSheet({ responses: TASK1_RESPONSES, numeric: task1Numeric(numericRows, 10) });
+    expect(out.submissions.map((s) => s.grade)).toEqual([80, 40]);
+    expect(out.warnings).toEqual([]);
+  });
+
+  it("still reads “Grade” as the last column (Task 3.1's tab)", () => {
+    const numeric = task1Numeric(numericRows, 3).map((r, i) => (i === 0 ? r.map((h) => (h === "Total " ? "Grade" : h)) : r));
+    expect(parseResponsesSheet({ responses: TASK1_RESPONSES, numeric }).submissions.map((s) => s.grade)).toEqual([80, 40]);
+  });
+
+  it("with no known name, falls back to the last non-empty header, not a trailing empty column", () => {
+    const numeric = task1Numeric(numericRows, 10).map((r, i) => (i === 0 ? r.map((h) => (h === "Total " ? "Final mark" : h)) : r));
+    expect(parseResponsesSheet({ responses: TASK1_RESPONSES, numeric }).submissions.map((s) => s.grade)).toEqual([80, 40]);
+  });
+
+  it("when that column holds no numbers, says so once — no per-row “without a grade”", () => {
+    const numeric = task1Numeric(numericRows.map((r) => ({ ...r, total: "" })), 10).map((r, i) => (i === 0 ? r.map((h) => (h === "Total " ? "Remarks" : h)) : r));
+    const out = parseResponsesSheet({ responses: TASK1_RESPONSES, numeric });
+    expect(out.warnings).toEqual(["No grade column found in the Numeric tab"]);
+    expect(out.gradeColumn).toBe(false);
+    expect(out.submissions.map((s) => s.grade)).toEqual([null, null]);
+  });
+
+  it("ignores Numeric rows after the data (no timestamp, codes or email; codes of 0), but reports rows that carry data once", () => {
+    const numeric = [...task1Numeric(numericRows), ["", "", "", "", 0, "", 0], ["", "", 0, 0, 0, "", 0], ["", "", "", "100003", 3, "", 60]];
+    const out = parseResponsesSheet({ responses: TASK1_RESPONSES, numeric });
+    expect(out.skipped).toEqual([]);
+    expect(out.warnings).toEqual(["1 Numeric row has no timestamp and could not be paired with a response — its grade was not read."]);
+    expect(out.submissions.map((s) => s.grade)).toEqual([80, 40]);
+  });
+});

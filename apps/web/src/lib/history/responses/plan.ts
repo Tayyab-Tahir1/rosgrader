@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
@@ -8,6 +8,7 @@ import { courseStudents, pendingGraders, sheetGradings, students, tasks, users }
 import { canonical } from "@/lib/excel/fingerprint";
 import { foldName } from "@/lib/excel/plan";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { linksByEmail } from "./links";
 import type { ParsedResponses, SheetSubmission } from "./parse";
 
 /**
@@ -85,17 +86,25 @@ export interface ResponsesPlan {
   samples: { unmatchedStudent: string[]; unmatchedGrader: string[]; codeOnly: string[]; codeNoEmail: string[]; duplicates: string[]; noGrade: string[]; skipped: string[]; remove: string[] };
   entries: PlannedGrading[];
   removals: PlannedRemoval[];
+  /** Sheet emails that matched nobody (also code-only ones): what the dry run offers to link. */
+  unmatchedEmails: string[];
+  /** Sheet-level problems from the parser, said once. */
+  warnings: string[];
 }
 
 const SAMPLES = 5;
+/** The dry run offers at most this many unmatched emails to link at once. */
+const MAX_LINKABLE = 50;
 
 export const rowKeyOf = (s: SheetSubmission) => `${s.at}|${s.studentCodeRaw}|${s.graderEmail ?? s.graderCodeRaw}`;
 
 const GRADER_CODE = /^\d{6}$/;
 
 function graderMatcher(db: Reader, courseId: number) {
-  const all = db.select({ id: users.id, email: users.email, fullName: users.fullName, graderCode: users.graderCode }).from(users).all();
-  const byEmail = new Map(all.flatMap((u) => (u.email ? [[u.email.toLowerCase(), u] as const] : [])));
+  const all = db.select({ id: users.id, email: users.email, vouched: users.emailVouched, fullName: users.fullName, graderCode: users.graderCode }).from(users).all();
+  // only a vouched email matches by itself: a Moodle profile email could be set to someone else's sheet alias (an
+  // admin links it instead — a confirmed suggestion or "This is…")
+  const byEmail = new Map(all.flatMap((u) => (u.email && u.vouched ? [[u.email.toLowerCase(), u] as const] : [])));
   const byCode = new Map<string, (typeof all)[number][]>();
   for (const u of all) {
     const digits = u.graderCode?.replace(/\D/g, "");
@@ -103,9 +112,26 @@ function graderMatcher(db: Reader, courseId: number) {
   }
   const pending = db.select().from(pendingGraders).where(eq(pendingGraders.courseId, courseId)).all();
   const names = new Map(all.map((u) => [u.id, u.fullName]));
+  const links = linksByEmail(db);
+  const linkedPending = new Map(
+    db
+      .select()
+      .from(pendingGraders)
+      // a workbook name belongs to its course: a link to another course's name does not apply here
+      .where(and(eq(pendingGraders.courseId, courseId), inArray(pendingGraders.id, [0, ...[...links.values()].flatMap((l) => (l.pendingGraderId === null ? [] : [l.pendingGraderId]))])))
+      .all()
+      .map((p) => [p.id, p]),
+  );
+  const asPending = (p: typeof pendingGraders.$inferSelect): GraderRef =>
+    p.claimedBy ? { kind: "user", userId: p.claimedBy, name: names.get(p.claimedBy) ?? p.excelName } : { kind: "pending", pendingGraderId: p.id, name: p.excelName };
   return (s: SheetSubmission): GraderRef => {
     const email = s.graderEmail ? byEmail.get(s.graderEmail) : undefined;
     if (email) return { kind: "user", userId: email.id, name: email.fullName };
+    // an admin's "this sheet email is …" link (aliases, graders who have not joined)
+    const link = s.graderEmail ? links.get(s.graderEmail) : undefined;
+    if (link?.userId != null && names.has(link.userId)) return { kind: "user", userId: link.userId, name: names.get(link.userId)! };
+    const linked = link?.pendingGraderId != null ? linkedPending.get(link.pendingGraderId) : undefined;
+    if (linked) return asPending(linked);
     // a grader code is typed by hand: only an exact 6-digit code of exactly one user, and only when no email says otherwise
     const hits = s.graderCode && GRADER_CODE.test(s.graderCode) ? (byCode.get(s.graderCode) ?? []) : [];
     const byCodeUser = hits.length === 1 ? hits[0] : null;
@@ -113,10 +139,7 @@ function graderMatcher(db: Reader, courseId: number) {
     // A pending grader has only the workbook's name: compare with the email's local part ("outside.helper@…").
     const local = s.graderEmail ? foldName(s.graderEmail.split("@")[0]) : "";
     const named = local ? pending.filter((p) => p.nameKey === local) : [];
-    if (named.length === 1) {
-      const p = named[0];
-      return p.claimedBy ? { kind: "user", userId: p.claimedBy, name: names.get(p.claimedBy) ?? p.excelName } : { kind: "pending", pendingGraderId: p.id, name: p.excelName };
-    }
+    if (named.length === 1) return asPending(named[0]);
     const label = s.graderEmail ?? (s.graderCodeRaw || "unknown grader");
     return byCodeUser ? { kind: "label", label, codeMatch: { userId: byCodeUser.id, name: byCodeUser.fullName } } : { kind: "label", label };
   };
@@ -204,7 +227,7 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
       counts.unmatchedGrader += 1;
       sample(samples.unmatchedGrader, `row ${s.row}: ${grader.label}`);
     }
-    if (s.grade === null) {
+    if (s.grade === null && parsed.gradeColumn) {
       counts.noGrade += 1;
       sample(samples.noGrade, `row ${s.row}: student ${s.studentCodeRaw || "—"}`);
     }
@@ -257,7 +280,10 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
     .map((r) => ({ rowKey: r.rowKey, studentName: names.get(r.studentId) ?? `student #${r.studentId}`, gradedAt: r.gradedAt.getTime() }));
   counts.remove = removals.length;
   for (const r of removals) sample(samples.remove, `${r.studentName}, graded ${new Date(r.gradedAt).toISOString().slice(0, 16).replace("T", " ")} UTC — no longer in the sheet`);
-  return { taskId, source, counts, samples, entries, removals };
+  const unmatchedEmails = [...new Set(entries.flatMap((e) => (e.grader.kind === "label" && e.grader.label.includes("@") ? [e.grader.label] : [])))]
+    .sort()
+    .slice(0, MAX_LINKABLE);
+  return { taskId, source, counts, samples, entries, removals, unmatchedEmails, warnings: parsed.warnings };
 }
 
 const byCodeOf = (roster: { id: number; code: string | null }[], id: number) => roster.find((s) => s.id === id)?.code ?? "—";

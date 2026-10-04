@@ -32,6 +32,12 @@ export const users = sqliteTable(
     encMoodleToken: text("enc_moodle_token"),
     /** Microsoft Entra object id, bound at the first Microsoft sign-in and never overwritten. */
     msOid: text("ms_oid"),
+    /**
+     * S26b: the email is vouched for (Microsoft's tenant-pinned directory, or the invite's admin-typed email), so an
+     * imported sheet row under it is this user's. A Moodle profile email is editable by its owner: not vouched. Every
+     * account that existed before 0025 is vouched (they were matched by email in v0.14). Set explicitly at sign-up.
+     */
+    emailVouched: integer("email_vouched", { mode: "boolean" }).notNull().default(false),
     /** When the user (last) became an admin; seniority for admin governance. Null for graders. */
     adminSince: timestamp("admin_since"),
     /** Opted out of grading-reminder emails (governance mails are mandatory for admins and ignore this). */

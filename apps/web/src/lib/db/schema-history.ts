@@ -153,3 +153,52 @@ export const sheetSyncs = sqliteTable("sheet_syncs", {
 });
 
 export type SheetSync = typeof sheetSyncs.$inferSelect;
+
+/**
+ * S26b: "this sheet email is …" — an admin's link from an email a responses sheet uses (TalTech aliases often differ
+ * from the app email and the Uni-ID username) to an app user or to a pending grader (an Excel name). Exactly one of
+ * the two is set (enforced in lib/history/responses/links.ts). Used by uploads and syncs alike; a pending grader's
+ * links move to the user when the invite is claimed.
+ */
+export const graderEmailLinks = sqliteTable(
+  "grader_email_links",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    /** Trimmed, lower case. */
+    email: text("email").notNull(),
+    userId: integer("user_id").references(() => users.id),
+    pendingGraderId: integer("pending_grader_id").references(() => pendingGraders.id),
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("grader_email_links_email_unique").on(t.email), index("grader_email_links_user_idx").on(t.userId), index("grader_email_links_pending_idx").on(t.pendingGraderId)],
+);
+
+export type GraderEmailLink = typeof graderEmailLinks.$inferSelect;
+
+/**
+ * S26b: a first sign-in whose email nobody vouched for matched imported rows: the admin confirms (link + attach) or
+ * dismisses it on Admin → Import/Export. Open while `resolvedAt` is null.
+ */
+export const graderLinkSuggestions = sqliteTable(
+  "grader_link_suggestions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    /** Trimmed, lower case. */
+    email: text("email").notNull(),
+    /** Rows matching at sign-in (the list shows the current count). */
+    rows: integer("rows").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    resolvedAt: timestamp("resolved_at"),
+    resolution: text("resolution", { enum: ["linked", "dismissed"] }),
+    resolvedBy: integer("resolved_by").references(() => users.id),
+  },
+  (t) => [index("grader_link_suggestions_user_idx").on(t.userId)],
+);
+
+export type GraderLinkSuggestion = typeof graderLinkSuggestions.$inferSelect;

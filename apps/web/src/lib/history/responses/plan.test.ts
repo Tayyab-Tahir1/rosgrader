@@ -2,8 +2,9 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, courses, sheetGradings, students, users } from "@/lib/db/schema";
+import { auditLog, courses, graderEmailLinks, pendingGraders, sheetGradings, students, users } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
+import { addGraderLink, removeGraderLink } from "./links";
 import { parseResponsesSheet } from "./parse";
 import { applyResponses, planResponses, type ResponsesSource, responsesFingerprint } from "./plan";
 import { RESPONSE_CRITERIA, SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
@@ -234,5 +235,75 @@ describe("the sheet is authoritative for its own rows (H2)", () => {
     expect(planResponses(db, w.admin, w.t1.id, parsed(fewer), SOURCE).counts.remove).toBe(1);
     run(SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 3)); // someone else applied another version meanwhile
     expect(() => applyResponses(db, w.admin, w.t1.id, parsed(fewer), SOURCE, { fingerprint: before })).toThrow(expect.objectContaining({ code: "stale_dry_run" }));
+  });
+
+  it("a sheet without a grade column: one warning in the plan, no per-row “without a grade”", () => {
+    const tabs = syntheticResponsesSheet();
+    const numeric = tabs.numeric.map((r, i) => (i === 0 ? [...r.slice(0, -1), "Remarks"] : [...r.slice(0, -1), ""]));
+    const p = planResponses(db, w.admin, w.t1.id, parseResponsesSheet({ responses: tabs.responses, numeric }), SOURCE);
+    expect(p.warnings).toEqual(["No grade column found in the Numeric tab"]);
+    expect(p.counts.noGrade).toBe(0);
+    expect(p.samples.noGrade).toEqual([]);
+  });
+});
+
+describe("grader email links in the plan (S26b)", () => {
+  let db: Db;
+  let w: ReturnType<typeof responsesWorld>;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    w = responsesWorld(db);
+  });
+  const ALIAS = { ...SYNTHETIC_SUBMISSIONS[0], email: "short.alias@example.test", graderCode: "" };
+  const plan = (rows = [ALIAS]) => planResponses(db, w.admin, w.t1.id, parsed(rows), SOURCE);
+  const apply = (rows = [ALIAS]) => applyResponses(db, w.admin, w.t1.id, parsed(rows), SOURCE, { fingerprint: responsesFingerprint(plan(rows)) });
+
+  it("an unmatched sheet email is offered for linking; once linked to a user the dry run matches it, and apply attributes it", () => {
+    const before = plan();
+    expect(before.entries[0].grader).toEqual({ kind: "label", label: "short.alias@example.test" });
+    expect(before.unmatchedEmails).toEqual(["short.alias@example.test"]);
+    addGraderLink(db, w.admin, { email: "Short.Alias@example.test", target: { kind: "user", userId: w.bravo.id } }, w.now);
+    const after = plan();
+    expect(after.entries[0].grader).toEqual({ kind: "user", userId: w.bravo.id, name: "Grader Bravo" });
+    expect(after.unmatchedEmails).toEqual([]);
+    expect(responsesFingerprint(after)).not.toBe(responsesFingerprint(before));
+    apply();
+    expect(db.select().from(sheetGradings).get()).toMatchObject({ graderUserId: w.bravo.id, graderLabel: "Grader Bravo" });
+  });
+
+  it("a link to an Excel name attributes to the pending grader; removing the link makes the rows labels again on the next import", () => {
+    addGraderLink(db, w.admin, { email: ALIAS.email, target: { kind: "pending", pendingGraderId: w.helper.id } }, w.now);
+    apply();
+    expect(db.select().from(sheetGradings).get()).toMatchObject({ pendingGraderId: w.helper.id, graderUserId: null });
+    removeGraderLink(db, w.admin, db.select().from(graderEmailLinks).get()!.id, w.now);
+    expect(apply().applied).toMatchObject({ updated: 1 });
+    expect(db.select().from(sheetGradings).get()).toMatchObject({ pendingGraderId: null, graderUserId: null, graderLabel: "short.alias@example.test" });
+  });
+
+  it("an account's own email cannot be linked to someone else: it keeps matching its account", () => {
+    expect(() => addGraderLink(db, w.admin, { email: "grader.alpha@example.test", target: { kind: "user", userId: w.bravo.id } }, w.now)).toThrow(/already/);
+    expect(plan([SYNTHETIC_SUBMISSIONS[0]]).entries[0].grader).toMatchObject({ userId: w.alpha.id });
+  });
+
+  it("an account email nobody vouched for (a Moodle profile email) does not match by itself; an admin's link does", () => {
+    db.update(users).set({ email: ALIAS.email, emailVouched: false }).where(eq(users.id, w.charlie.id)).run();
+    expect(plan().entries[0].grader).toEqual({ kind: "label", label: "short.alias@example.test" });
+    expect(plan().unmatchedEmails).toEqual(["short.alias@example.test"]);
+    addGraderLink(db, w.admin, { email: ALIAS.email, target: { kind: "user", userId: w.bravo.id } }, w.now);
+    expect(plan().entries[0].grader).toEqual({ kind: "user", userId: w.bravo.id, name: "Grader Bravo" });
+  });
+
+  it("an unvouched account (e.g. a Moodle-path bootstrap admin) can still be linked to its own email by an admin", () => {
+    db.update(users).set({ email: ALIAS.email, emailVouched: false }).where(eq(users.id, w.charlie.id)).run();
+    addGraderLink(db, w.admin, { email: ALIAS.email, target: { kind: "user", userId: w.charlie.id } }, w.now);
+    expect(plan().entries[0].grader).toEqual({ kind: "user", userId: w.charlie.id, name: "Grader Charlie" });
+  });
+
+  it("a link to another course's workbook name does not apply here", () => {
+    const other = db.insert(courses).values({ moodleCourseId: 4243, name: "Other (synthetic)", createdAt: w.now }).returning().get();
+    const elsewhere = db.insert(pendingGraders).values({ courseId: other.id, excelName: "Laura", nameKey: "laura", createdAt: w.now }).returning().get();
+    addGraderLink(db, w.admin, { email: ALIAS.email, target: { kind: "pending", pendingGraderId: elsewhere.id } }, w.now);
+    expect(plan().entries[0].grader).toEqual({ kind: "label", label: "short.alias@example.test" });
   });
 });

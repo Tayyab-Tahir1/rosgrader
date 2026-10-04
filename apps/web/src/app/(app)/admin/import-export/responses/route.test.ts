@@ -39,6 +39,7 @@ describe("POST /admin/import-export/responses", () => {
     const body = await res.json();
     expect(body).toMatchObject({ mode: "dry-run", counts: { matched: 4, unmatchedStudent: 1, duplicates: 1, noGrade: 1 }, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(body.entries).toBeUndefined();
+    expect(body).toMatchObject({ unmatchedEmails: [], warnings: [] });
     expect(m.db!.select().from(sheetGradings).all()).toEqual([]);
   });
 

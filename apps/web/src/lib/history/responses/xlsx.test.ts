@@ -46,4 +46,26 @@ describe("readResponsesWorkbook (File → Download → Microsoft Excel)", () => 
     const fromXlsx = parseResponsesSheet(await readResponsesWorkbook(bytes));
     expect(fromXlsx.submissions).toEqual(parseResponsesSheet(syntheticResponsesSheet()).submissions);
   });
+
+  it("Task 1's export: “Total ” then 10 styled empty columns — the grades are read, not the empty last column", async () => {
+    const wb = new ExcelJS.Workbook();
+    const responses = wb.addWorksheet("Form responses 1");
+    responses.addRows([
+      ["Horodateur", "Adresse e-mail", "Code of the student grading (only the six numbers)", "Code of the student to grade (only six numbers)", "Criterion 1. [Nodes]", "Comments to the student"],
+      [new Date(Date.UTC(2026, 2, 5, 14, 30, 5)), "alias.a@example.test", "900001", "100001", "Yes", "Fine."],
+    ]);
+    const numeric = wb.addWorksheet("Numeric");
+    numeric.addRows([
+      ["Horodateur", "Adresse e-mail", "Code of the student grading (only the six numbers)", "Code of the student to grade (only six numbers)", "Criterion 1.", "Comments to the student", "Total "],
+      [new Date(Date.UTC(2026, 2, 5, 14, 30, 5)), "alias.a@example.test", "900001", "100001", 4, "", { formula: "E2*20", result: 80 }],
+      ["", "", "", "", 0, "", { formula: "E3*20", result: 0 }], // a formula row after the data
+    ]);
+    for (const r of [1, 2, 3]) for (let c = 8; c <= 17; c++) numeric.getRow(r).getCell(c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFEFEF" } };
+    const read = await readResponsesWorkbook(new Uint8Array(await wb.xlsx.writeBuffer()));
+    expect(read.numeric?.[0].length).toBeGreaterThan(7);
+    const out = parseResponsesSheet(read);
+    expect(out.submissions.map((s) => s.grade)).toEqual([80]);
+    expect(out.skipped).toEqual([]);
+    expect(out.warnings).toEqual([]);
+  });
 });

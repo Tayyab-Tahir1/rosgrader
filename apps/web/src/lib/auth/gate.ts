@@ -2,6 +2,8 @@ import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { allocations, courses, type Invite, invites, pendingAllocations, pendingGraders, type Role, sheetGradings, tasks, type User, users } from "@/lib/db/schema";
+import { moveLinksToUser } from "@/lib/history/responses/links";
+import { noteAccountEmail } from "@/lib/history/responses/suggestions";
 import { notify } from "@/lib/notify/notify";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
@@ -41,6 +43,12 @@ function findByLogin(tx: Tx, logins: readonly string[], moodleUsername: string):
   return name ? tx.select().from(users).where(sql`lower(${users.username}) = ${name}`).get() : undefined;
 }
 
+/** The operator typed this address as the bootstrap admin's (`ROSGRADER_BOOTSTRAP_ADMIN_EMAIL`): vouched, like a bound invite's. */
+export function isBootstrapEmail(email: string): boolean {
+  const configured = process.env.ROSGRADER_BOOTSTRAP_ADMIN_EMAIL;
+  return Boolean(configured) && normalizeEmail(configured!) === normalizeEmail(email);
+}
+
 /** The configured bootstrap admin email is one of `logins` and no admin exists yet. */
 export function isBootstrapCandidate(tx: Pick<Db, "select">, logins: readonly string[]): boolean {
   const configured = process.env.ROSGRADER_BOOTSTRAP_ADMIN_EMAIL;
@@ -62,13 +70,15 @@ function moodleNotTheirs(tx: Tx, user: User, identity: VerifiedIdentity, email: 
   return { ok: false, reason: "identity_mismatch", useMicrosoft: true };
 }
 
-function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Role, now: Date, invitedBy?: number) {
+/** `emailVouched`: only when an admin typed this email on the invite; a Moodle profile email is editable by its owner. */
+function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Role, now: Date, invitedBy?: number, emailVouched = false) {
   const [user] = tx
     .insert(users)
     .values({
       role,
       active: true,
       email,
+      emailVouched,
       invitedBy: invitedBy ?? null,
       createdAt: now,
       adminSince: role === "admin" ? now : null,
@@ -91,7 +101,7 @@ function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentit
     tx.update(users).set(fields).where(eq(users.id, existing.id)).run();
     userId = existing.id;
   } else {
-    userId = insertUser(tx, identity, email, "admin", now).id;
+    userId = insertUser(tx, identity, email, "admin", now, undefined, isBootstrapEmail(email)).id;
   }
   audit(tx, { actorId: userId, action: "auth.bootstrap_admin", target: `user:${userId}` }, now);
   return { ok: true, userId, via: "bootstrap" };
@@ -135,6 +145,10 @@ export function claimInvite(tx: Tx, invite: Invite, userId: number, now: Date): 
   }
   audit(tx, { actorId: userId, action: "invite.redeem", target: `invite:${invite.id}`, meta: { role: invite.role } }, now);
   if (invite.pendingGraderId !== null) claimPendingHistory(tx, invite, userId, now);
+  // S26b: imported rows kept under exactly this account's email: theirs when the email is vouched for, else the admin
+  // gets a link suggestion (a Moodle profile email can be set to someone else's sheet alias)
+  const account = tx.select({ email: users.email, vouched: users.emailVouched }).from(users).where(eq(users.id, userId)).get();
+  if (account?.email) noteAccountEmail(tx, userId, account.email, account.vouched, now);
   // S20: admins see the new user in their notifications (in-app only; emit only).
   notify(tx, { kind: "invite_accepted", userId, inviteId: invite.id }, now);
 }
@@ -177,8 +191,10 @@ function claimPendingHistory(tx: Tx, invite: Invite, userId: number, now: Date):
   }
   // S26: their imported responses-sheet gradings become the user's (history only, every task)
   const sheetRows = tx.update(sheetGradings).set({ graderUserId: userId, pendingGraderId: null, updatedAt: now }).where(eq(sheetGradings.pendingGraderId, pg.id)).run().changes;
+  // S26b: and the sheet emails an admin linked to the name
+  const links = moveLinksToUser(tx, pg.id, userId);
   tx.update(pendingGraders).set({ claimedBy: userId, claimedAt: now }).where(eq(pendingGraders.id, pg.id)).run();
-  audit(tx, { actorId: userId, action: "history.claimed", target: `user:${userId}`, meta: { pendingGraderId: pg.id, excelName: pg.excelName, moved, clashes, sheetGradings: sheetRows, inviteId: invite.id } }, now);
+  audit(tx, { actorId: userId, action: "history.claimed", target: `user:${userId}`, meta: { pendingGraderId: pg.id, excelName: pg.excelName, moved, clashes, sheetGradings: sheetRows, links, inviteId: invite.id } }, now);
 }
 
 function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {
@@ -186,7 +202,8 @@ function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: 
   if (!checked.ok) return refuse(tx, email, checked.reason, now, checked.inviteId);
   const { invite } = checked;
   if (identityConflict(tx, undefined, identity)) return refuse(tx, email, "identity_mismatch", now, invite.id);
-  const user = insertUser(tx, identity, email, invite.role, now, invite.createdBy);
+  const vouched = invite.boundEmail !== null && normalizeEmail(invite.boundEmail) === email;
+  const user = insertUser(tx, identity, email, invite.role, now, invite.createdBy, vouched);
   claimInvite(tx, invite, user.id, now);
   return { ok: true, userId: user.id, via: "invite" };
 }

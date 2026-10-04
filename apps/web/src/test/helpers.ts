@@ -40,6 +40,7 @@ export function insertUser(db: Db, role: Role, overrides: Partial<typeof users.$
     .values({
       role,
       email: `user${seq}@example.test`,
+      emailVouched: true,
       username: `user${seq}`,
       fullName: `User ${seq}`,
       createdAt: TEST_EPOCH,

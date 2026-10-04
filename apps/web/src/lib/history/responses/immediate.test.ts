@@ -32,7 +32,7 @@ describe("applying a responses plan takes the write lock first (IMMEDIATE)", () 
     // the plan reads `submissions` inside the transaction, after its first reads: the other connection writes then
     let attempted = false;
     let refused = false;
-    const trapped: ParsedResponses = { skipped: parsed.skipped, submissions: [] };
+    const trapped: ParsedResponses = { ...parsed, submissions: [] };
     Object.defineProperty(trapped, "submissions", {
       get() {
         if (!attempted) {
