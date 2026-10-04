@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.14.2 — 2026-10-04
+
+### Features
+
+- show past grading as a summary with charts and a full table
+- grade rotation warnings by how recent the repeat is
+- count an imported sheet grading as graded (imported)
+- add pastGradingSummary read helper for the history views
+- add pastGradingSummary read helper for the history views
+- match workbook students by name tolerantly when exact fails
+
+### Fixes
+
+- let graders read their own past feedback on /queue/history
+- refuse allocation changes on a removed task
+- harden imported status and tolerant matching (security review)
+
 ## v0.14.1 — 2026-10-04
 
 ### Features
