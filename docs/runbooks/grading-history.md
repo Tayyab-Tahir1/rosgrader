@@ -47,3 +47,50 @@ safe mode) with the course's Moodle connection. The latest real grade per studen
 grader is stored as Moodle reports it ("Moodle user #…"), never linked to an app user. The timeline and overview
 show these as **Imported (Moodle)**. They are never published or sent back. Re-running updates only changed rows
 (audit `history.moodle_import`).
+
+## 5. Past grading from the responses sheets
+
+Each task's Google Forms responses sheet ("Form responses 1" and "Numeric" tabs) holds the gradings given so far.
+ROSGrader keeps them as history, labelled **Imported (responses sheet)** — never editable, published or appended.
+
+**Linked sheet (main path).** A task whose responses sheet ID is set under Task → Settings → Links is synced every
+night (01:00–06:00 Tallinn, once per night) and on demand with **Sync now** under Task → Settings → Past grading.
+It needs the service account (`GOOGLE_SA_JSON`, see [google-service-account.md](google-service-account.md)) with the
+sheet shared to it as Viewer; without one the panel says "Connect Google to read past grading". A failed sync (not
+shared, not found, network) shows on the panel with the reason, keeps what was imported and is retried the next
+night. `ROSGRADER_RESPONSES_SYNC_SCHEDULE=0` turns the nightly run off (Sync now still works). Audit:
+`history.sync_responses` with the counts, or `history.sync_failed`.
+
+**Upload (fallback).** Download the sheet as .xlsx and use **Admin → Import/Export → Import a responses sheet
+(.xlsx)**: pick the task, dry run (counts and samples), then Apply. Apply refuses with "changed since the dry run"
+when anything moved in between (audit `history.import_responses`). Max 10 MB, 5000 rows; files that unpack too large
+or carry oversized merged ranges are refused before they are opened (the grading workbook import uses the same reader).
+
+**Matching — never guessed.** Students by their stored 6-digit code only; a row whose code matches nobody is not
+imported and is listed on the task (and counted on the Import/Export badge). Graders by email; then by an exact
+6-digit grader code, but only on a row without an email (attributed, and listed as "matched by code (no email)" so
+you can check it; a code that belongs to someone whose email is not the row's is listed as "matched by code only —
+confirm" and never attributed); then by a pending grader's name (their
+rows move to them when they claim the invite); otherwise the row is kept under the sheet's grader email and listed as
+an unmatched grader. Graders see such a grader as "Another grader (not in the app)", never the email. Running again
+changes nothing; a row edited in the sheet updates its entry.
+
+**The sheet is authoritative for its own rows.** A sync takes over every row it finds — rows an upload brought
+first, or rows from an earlier linked sheet (relinking to a copy) — and removes the task's sheet rows whose key the
+sheet no longer has (deleted, or corrected so they became a different submission). An upload does the same for the
+task's upload rows and takes over the rows it contains. Neither removes rows of the other kind that it does not
+contain, and a row still in the sheet stays even if its student no longer matches; the dry run lists removals under
+"to remove". So the usual rollout — upload first, link the sheet later — ends with the sheet in charge. Safety: a sheet that comes back with no responses changes
+nothing, and a sync that would remove most of the sheet's rows (3 or more), or where most rows could not be read,
+is refused and shown on the task — tick **Allow removing many** and Sync now if the sheet is right. **Clear imported gradings for this task** (Task →
+Settings → Past grading, type the task's title) removes all of them, audited as `history.clear_responses`. When a student was graded more than once on a task, the latest is the result and the
+earlier ones show as "earlier grading". Imported gradings by users and pending graders count as "graded this student
+before" for rotation.
+
+**Who sees what.** Admins see everything, including "Comments to the teachers". A grader sees the past gradings of the
+students allocated to them now (any task) in the review workspace, and their own under My queue → History — grade,
+answers, the comment to the student and who graded; never the comment to the teachers.
+
+**Good to know.** Timestamps are read as Tallinn wall clock to the nearest second; a row with an impossible date
+(31/02, before 2000) is skipped with a reason, as is a grade outside 0–1000. `sheet_gradings` holds comments and
+grader emails; any future purge or student-erasure path must include it and `sheet_syncs`.

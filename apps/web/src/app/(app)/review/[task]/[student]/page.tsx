@@ -7,6 +7,7 @@ import { notFound } from "next/navigation";
 import { RotationCard } from "@/components/allocation/RotationCard";
 import { ScoreBreakdown } from "@/components/grades/ScoreBreakdown";
 import { SheetSyncState } from "@/components/grades/SheetSyncState";
+import { PastGradings } from "@/components/history/PastGradings";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusChip } from "@/components/status/StatusChip";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,7 @@ import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
 import { currentGrade, identityAnswers, loadGradeDraft, olderSheetNotice, sheetUnits } from "@/lib/grades/save";
 import { taskSettingsOf } from "@/lib/grades/settings";
+import { pastGradingsOfStudent } from "@/lib/history/responses/visible";
 import { listSubmission } from "@/lib/grades/submission-view";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { type Answers, rubricSchema, unitsOf } from "@/lib/rubrics/model";
@@ -104,6 +106,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
     .get();
   const prior = priorGradings(db, taskId, [studentId]).get(studentId) ?? [];
+  // imported responses-sheet gradings: admins all, a grader only for a student allocated to them now (lib decides)
+  const past = pastGradingsOfStudent(db, actorOf(user), studentId).map((g) => ({ ...g, when: shortDateTime(g.gradedAt) }));
   const mine = prior.filter((g) => gradedBy(g, user.id));
   const archived = task.courseStatus === "archived";
   const ownAllocation = alloc?.graderId === user.id;
@@ -401,6 +405,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
               Not graded yet.
             </p>
           )}
+          <PastGradings key="past" items={past} />
           {sheetMissing && (
             <EmptyState key="nosheet" icon={ClipboardX} title="No grading sheet assigned">
               An admin assigns the task&apos;s sheet under Grading sheets (import the Google Form or build one).

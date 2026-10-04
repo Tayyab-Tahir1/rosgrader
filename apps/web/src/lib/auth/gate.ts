@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql, TransactionRollbackError } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
-import { allocations, courses, type Invite, invites, pendingAllocations, pendingGraders, type Role, tasks, type User, users } from "@/lib/db/schema";
+import { allocations, courses, type Invite, invites, pendingAllocations, pendingGraders, type Role, sheetGradings, tasks, type User, users } from "@/lib/db/schema";
 import { notify } from "@/lib/notify/notify";
 import { normalizeEmail } from "./authorize";
 import { findInviteByToken, inviteStatus } from "./invites";
@@ -175,8 +175,10 @@ function claimPendingHistory(tx: Tx, invite: Invite, userId: number, now: Date):
     tx.delete(pendingAllocations).where(eq(pendingAllocations.id, row.id)).run();
     moved += 1;
   }
+  // S26: their imported responses-sheet gradings become the user's (history only, every task)
+  const sheetRows = tx.update(sheetGradings).set({ graderUserId: userId, pendingGraderId: null, updatedAt: now }).where(eq(sheetGradings.pendingGraderId, pg.id)).run().changes;
   tx.update(pendingGraders).set({ claimedBy: userId, claimedAt: now }).where(eq(pendingGraders.id, pg.id)).run();
-  audit(tx, { actorId: userId, action: "history.claimed", target: `user:${userId}`, meta: { pendingGraderId: pg.id, excelName: pg.excelName, moved, clashes, inviteId: invite.id } }, now);
+  audit(tx, { actorId: userId, action: "history.claimed", target: `user:${userId}`, meta: { pendingGraderId: pg.id, excelName: pg.excelName, moved, clashes, sheetGradings: sheetRows, inviteId: invite.id } }, now);
 }
 
 function redeemInvite(tx: Tx, token: string, identity: VerifiedIdentity, email: string, logins: readonly string[], now: Date): AdmitResult {

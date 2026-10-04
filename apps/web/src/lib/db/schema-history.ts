@@ -75,3 +75,81 @@ export const externalGrades = sqliteTable(
 export type PendingGrader = typeof pendingGraders.$inferSelect;
 export type PendingAllocation = typeof pendingAllocations.$inferSelect;
 export type ExternalGrade = typeof externalGrades.$inferSelect;
+
+export const SHEET_GRADING_SOURCES = ["sheet", "upload"] as const;
+
+/**
+ * S26: one grading from a Google Forms responses sheet (a "Form responses 1" row plus its Numeric `Grade`), imported
+ * as history. One row per submission — regrades and second graders stay separate rows, and the latest per
+ * (task, student) is the result. Never published, never re-sent and never the app's own grade. The grader is a user,
+ * a pending grader (moved to the user on claim) or only a label.
+ */
+export const sheetGradings = sqliteTable(
+  "sheet_gradings",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id),
+    graderUserId: integer("grader_user_id").references(() => users.id),
+    pendingGraderId: integer("pending_grader_id").references(() => pendingGraders.id),
+    /** Email or code from the sheet, shown when no user is linked. */
+    graderLabel: text("grader_label").notNull(),
+    gradedAt: timestamp("graded_at").notNull(),
+    grade: real("grade"),
+    /** Criterion [row] → chosen option, from the responses tab. */
+    answers: text("answers", { mode: "json" }).$type<Record<string, string>>().notNull(),
+    commentStudent: text("comment_student"),
+    /** Admin-only: never sent to a grader's page. */
+    commentTeachers: text("comment_teachers"),
+    source: text("source", { enum: SHEET_GRADING_SOURCES }).notNull(),
+    /** The linked sheet's id, or the uploaded file's sha256. */
+    sourceRef: text("source_ref").notNull(),
+    /** `<timestamp ms>|<student code>|<grader email or code>`: the same sheet row on every import. */
+    rowKey: text("row_key").notNull(),
+    importedAt: timestamp("imported_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("sheet_gradings_task_row_unique").on(t.taskId, t.rowKey),
+    index("sheet_gradings_student_idx").on(t.studentId),
+    index("sheet_gradings_grader_idx").on(t.graderUserId),
+    index("sheet_gradings_pending_idx").on(t.pendingGraderId),
+  ],
+);
+
+export type SheetGrading = typeof sheetGradings.$inferSelect;
+
+export interface SheetSyncUnmatched {
+  /** The submission's row key (row numbers of the two tabs can collide). */
+  key: string;
+  row: number;
+  /**
+   * "code_only": the grader code is a user's but the row's email is not — listed to confirm, never attributed.
+   * "code_no_email": attributed by the grader code on a row without an email — listed so the admin can check.
+   */
+  reason: "student" | "grader" | "code_only" | "code_no_email";
+  text: string;
+}
+
+/**
+ * S26: the last sync of a task's linked responses sheet (nightly or "Sync now"). A failure (no service account, sheet
+ * not shared, network) is shown on the task and retried on the next run; unmatched rows are listed so the admin can fix
+ * a code or add a pending grader — they are never guessed.
+ */
+export const sheetSyncs = sqliteTable("sheet_syncs", {
+  taskId: integer("task_id")
+    .primaryKey()
+    .references(() => tasks.id),
+  lastRunAt: timestamp("last_run_at").notNull(),
+  lastSuccessAt: timestamp("last_success_at"),
+  ok: integer("ok", { mode: "boolean" }).notNull(),
+  error: text("error"),
+  counts: text("counts", { mode: "json" }).$type<Record<string, number>>(),
+  unmatched: text("unmatched", { mode: "json" }).$type<SheetSyncUnmatched[]>(),
+});
+
+export type SheetSync = typeof sheetSyncs.$inferSelect;

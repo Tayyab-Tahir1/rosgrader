@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
-import { allocations, grades, gradingMarks, pendingAllocations, pendingGraders, type Task, tasks, users } from "@/lib/db/schema";
+import { allocations, grades, gradingMarks, pendingAllocations, pendingGraders, sheetGradings, type Task, tasks, users } from "@/lib/db/schema";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 
 type Reader = Pick<Db, "select">;
@@ -16,7 +16,7 @@ interface PriorGradingBase {
   /** First line of the comment to the student (or of the workbook comment for imported history). */
   commentFirstLine: string | null;
   /** Set when the entry comes from imported history rather than the app's own grading. */
-  imported?: "excel" | "moodle";
+  imported?: "excel" | "moodle" | "responses_sheet";
 }
 
 /**
@@ -111,6 +111,7 @@ export function priorGradings(db: Reader, taskId: number, studentIds?: number[])
     });
   }
   addWorkbookHistory(db, ids, title, names, out, add);
+  addSheetHistory(db, ids, title, names, out, add);
   for (const list of out.values()) list.sort((a, b) => (order.get(a.taskId) ?? 0) - (order.get(b.taskId) ?? 0));
   return out;
 }
@@ -143,6 +144,39 @@ function addWorkbookHistory(
       continue;
     }
     add(p.studentId, { ...base, by: "user", graderId: g.claimedBy, graderName: names.get(g.claimedBy) ?? g.excelName });
+  }
+}
+
+/**
+ * S26: gradings imported from a task's Google responses sheet. Every grader who graded the student counts (a regrade
+ * by a second grader too), once per task; a grader only known as a sheet label is history, not rotation. Users and
+ * pending graders are counted like the workbook's rows, and an entry already listed for the same task and grader wins.
+ */
+function addSheetHistory(
+  db: Reader,
+  taskIds: number[],
+  title: Map<number, string>,
+  names: Map<number, string>,
+  out: Map<number, PriorGrading[]>,
+  add: (studentId: number, p: PriorGrading) => void,
+): void {
+  const rows = db
+    .select({ s: sheetGradings, pendingName: pendingGraders.excelName, claimedBy: pendingGraders.claimedBy })
+    .from(sheetGradings)
+    .leftJoin(pendingGraders, eq(pendingGraders.id, sheetGradings.pendingGraderId))
+    .where(inArray(sheetGradings.taskId, taskIds))
+    .orderBy(sheetGradings.gradedAt)
+    .all();
+  const same = (e: PriorGrading, userId: number | null, pendingId: number | null) =>
+    (userId !== null && e.by === "user" && e.graderId === userId) || (pendingId !== null && e.by === "pending" && e.pendingGraderId === pendingId);
+  for (const { s, pendingName, claimedBy } of rows) {
+    const userId = s.graderUserId ?? claimedBy ?? null;
+    const pendingId = userId === null ? s.pendingGraderId : null;
+    if (userId === null && pendingId === null) continue;
+    if ((out.get(s.studentId) ?? []).some((e) => e.taskId === s.taskId && same(e, userId, pendingId))) continue;
+    const base = { taskId: s.taskId, taskTitle: title.get(s.taskId) ?? "", gradedAt: s.gradedAt, points: s.grade, commentFirstLine: firstLine(s.commentStudent), imported: "responses_sheet" as const };
+    if (userId !== null) add(s.studentId, { ...base, by: "user", graderId: userId, graderName: names.get(userId) ?? s.graderLabel });
+    else add(s.studentId, { ...base, by: "pending", pendingGraderId: pendingId!, graderName: pendingName ?? s.graderLabel });
   }
 }
 

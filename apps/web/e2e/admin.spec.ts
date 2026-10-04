@@ -117,10 +117,12 @@ test("import: dry run lists the changes, apply writes them; exports download", a
   const file = Buffer.from(await wb.xlsx.writeBuffer());
 
   await admin.goto("/admin/import-export");
-  await admin.locator('input[type="file"]').setInputFiles({ name: "Grading.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: file });
-  await expect(admin.getByRole("button", { name: "Apply" })).toBeDisabled();
+  // the page also has the responses-sheet upload (S26): stay inside the workbook section
+  const workbookImport = admin.getByRole("region", { name: /Import workbook/ });
+  await workbookImport.locator('input[type="file"]').setInputFiles({ name: "Grading.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: file });
+  await expect(workbookImport.getByRole("button", { name: "Apply" })).toBeDisabled();
   const dryRun = admin.waitForResponse((r) => r.url().endsWith("/admin/import-export/xlsx") && r.request().method() === "POST");
-  await admin.getByRole("button", { name: "Dry run" }).click();
+  await workbookImport.getByRole("button", { name: "Dry run" }).click();
   const { fingerprint } = (await (await dryRun).json()) as { fingerprint: string };
   const summary = admin.getByTestId("import-summary");
   await expect(summary).toContainText("Dry run — nothing was written.");
@@ -138,7 +140,7 @@ test("import: dry run lists the changes, apply writes them; exports download", a
   });
   expect(other.status()).toBe(409);
   expect((await other.json()).error).toMatch(/run the dry run again/);
-  await admin.getByRole("button", { name: "Apply" }).click();
+  await workbookImport.getByRole("button", { name: "Apply" }).click();
   await expect(summary).toContainText("Applied:");
   await expect(summary).toContainText("1 allocations");
 

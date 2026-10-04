@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 import { z } from "zod";
+import { loadWorkbookSafely, UnsafeWorkbookError, type WorkbookLimits } from "./safe-load";
 import {
   type GradingRow,
   type GradingWorkbook,
@@ -19,6 +20,15 @@ export class WorkbookError extends Error {
 const MAX_BYTES = 20 * 1024 * 1024;
 /** Rows read per sheet; a stray cell far down a sheet must not make the parser walk a million empty rows. */
 export const MAX_ROWS = 5000;
+/** The shared hardened reader's limits for the grading workbook (a few task sheets plus the Overview). */
+const WORKBOOK_LIMITS: WorkbookLimits = {
+  maxBytes: MAX_BYTES,
+  maxInflated: 32 * 1024 * 1024,
+  maxEntries: 1000,
+  maxMergeRows: MAX_ROWS + 100,
+  maxMergeCols: 500,
+  maxMergedCells: 200_000,
+};
 const bufferSchema = z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= MAX_BYTES, "invalid size");
 
 /** Flatten every cell flavour exceljs can hand back (rich text, formulas, hyperlinks, dates) to plain text. */
@@ -130,11 +140,12 @@ function parseOverview(sheet: ExcelJS.Worksheet, warnings: string[]): OverviewRo
 export async function importGradingWorkbook(buffer: Uint8Array): Promise<GradingWorkbook> {
   const ok = bufferSchema.safeParse(buffer);
   if (!ok.success) throw new WorkbookError("Workbook is empty or larger than 20 MB");
-  const wb = new ExcelJS.Workbook();
+  let wb: ExcelJS.Workbook;
   try {
-    await wb.xlsx.load(Buffer.from(buffer) as unknown as ExcelJS.Buffer);
-  } catch {
-    throw new WorkbookError("Not a readable .xlsx workbook");
+    wb = await loadWorkbookSafely(buffer, WORKBOOK_LIMITS);
+  } catch (error) {
+    if (!(error instanceof UnsafeWorkbookError)) throw error;
+    throw new WorkbookError(/not a readable/i.test(error.message) ? "Not a readable .xlsx workbook" : error.message);
   }
   const warnings: string[] = [];
   const tasks: TaskSheet[] = [];

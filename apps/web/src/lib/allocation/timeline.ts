@@ -20,6 +20,7 @@ import {
 } from "@/lib/db/schema";
 import { loadScores, type ScoreRecord, scoreKey } from "@/lib/grades/repo";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
+import { type AdminPastGrading, pastGradingsOfStudent } from "@/lib/history/responses/visible";
 import { compareTasks } from "./rotation";
 
 type Reader = Pick<Db, "select">;
@@ -33,6 +34,7 @@ export type TimelineEvent =
   | { kind: "mark"; at: Date; done: boolean; by: string | null; comments: string | null; imported: boolean }
   /** A grade given outside the app (history only, never published). */
   | { kind: "imported_grade"; at: Date; source: "moodle" | "excel"; grade: number | null; grader: string | null }
+  | { kind: "sheet_grading"; at: Date; grade: number | null; grader: string; latest: boolean; commentStudent: string | null; commentTeachers: string | null }
   | { kind: "adjustment"; at: Date; points: number; reason: string; system: boolean }
   | { kind: "override"; at: Date; value: number; reason: string };
 
@@ -57,6 +59,8 @@ export interface StudentTimeline {
 /** Everything that happened to one student, per task, across their courses (admin only). */
 export function studentTimeline(db: Reader, actor: Actor, studentId: number): StudentTimeline {
   assertAdmin(db, actor);
+  // admin-only page: every imported responses-sheet grading of the student, with the teachers' comment
+  const sheet = pastGradingsOfStudent(db, actor, studentId) as AdminPastGrading[];
   const st = db.select().from(students).where(eq(students.id, studentId)).get();
   if (!st) throw new DomainError("student_not_found", "Student not found");
   const names = new Map(db.select({ id: users.id, name: users.fullName }).from(users).all().map((u) => [u.id, u.name]));
@@ -115,6 +119,9 @@ export function studentTimeline(db: Reader, actor: Actor, studentId: number): St
     for (const x of external) {
       events.push({ kind: "imported_grade", at: x.gradedAt ?? x.importedAt, source: x.source, grade: x.grade, grader: x.graderLabel });
     }
+    for (const g of sheet.filter((x) => x.taskId === t.id)) {
+      events.push({ kind: "sheet_grading", at: g.gradedAt, grade: g.grade, grader: g.graderName, latest: g.latest, commentStudent: g.commentStudent, commentTeachers: g.commentTeachers });
+    }
     const score = scores.get(scoreKey(t.id, studentId)) ?? null;
     for (const a of score?.adjustments ?? []) events.push({ kind: "adjustment", at: a.createdAt, points: a.points, reason: a.reason, system: a.kind === "late_penalty" });
     if (score?.override) events.push({ kind: "override", at: score.override.createdAt, value: score.override.value, reason: score.override.reason });
@@ -155,6 +162,9 @@ export function describeEvent(e: TimelineEvent): string | null {
     const by = e.by ? ` by ${e.by}` : "";
     const origin = e.imported ? " (imported workbook)" : "";
     return `${what}${by}${origin}${e.comments ? ` — “${e.comments}”` : ""}`;
+  }
+  if (e.kind === "sheet_grading") {
+    return `Imported (responses sheet): ${e.grade === null ? "no grade" : e.grade} by ${e.grader}${e.latest ? "" : " — earlier grading"}`;
   }
   if (e.kind === "imported_grade") {
     const label = e.source === "moodle" ? "Imported (Moodle)" : "Imported (workbook)";

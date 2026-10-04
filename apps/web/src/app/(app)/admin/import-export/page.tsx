@@ -1,11 +1,16 @@
-import { ArrowDownUp, Download, FileSpreadsheet, History } from "lucide-react";
+import { ArrowDownUp, ClipboardList, Download, FileSpreadsheet, History } from "lucide-react";
+import { and, asc, eq, isNull } from "drizzle-orm";
+import Link from "next/link";
 import type { Metadata } from "next";
+import { ResponsesImport } from "@/components/admin/ResponsesImport";
 import { WorkbookImport } from "@/components/admin/WorkbookImport";
 import { PageHeader } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { Button } from "@/components/ui/button";
 import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
+import { tasks } from "@/lib/db/schema";
+import { syncAttention } from "@/lib/history/responses/status";
 import { serviceAccess } from "@/lib/moodle/access/service";
 import { courseLabel, currentCourse } from "../../_lib/context";
 import { importMoodleHistoryAction } from "./actions";
@@ -26,7 +31,16 @@ export default async function ImportExportPage() {
       </>
     );
   }
-  const hasMoodleAccess = serviceAccess(getDb(), course.id) !== null;
+  const db = getDb();
+  const hasMoodleAccess = serviceAccess(db, course.id) !== null;
+  const courseTasks = db
+    .select({ id: tasks.id, title: tasks.title })
+    .from(tasks)
+    .where(and(eq(tasks.courseId, course.id), isNull(tasks.removedAt)))
+    .orderBy(asc(tasks.sortOrder), asc(tasks.id))
+    .all();
+  const attention = syncAttention(db, course.id);
+  const unmatchedTotal = attention.reduce((n, t) => n + t.unmatched, 0);
   return (
     <>
       <PageHeader title="Import/Export" description={`${courseLabel(course)} · import the grading workbook once (dry run first), export it in the same layout.`} />
@@ -50,6 +64,34 @@ export default async function ImportExportPage() {
           {!hasMoodleAccess && " No admin has connected Moodle access yet — connect yours in Admin → Moodle connection."}
         </p>
         <MoodleHistoryButton courseId={course.id} disabled={course.status === "archived" || !hasMoodleAccess} action={importMoodleHistoryAction} />
+      </section>
+      <section className="grid gap-3 border-b border-rule bg-surface px-5 py-5" aria-labelledby="responses-title">
+        <h2 id="responses-title" className="flex items-center gap-2 text-sm font-semibold">
+          <ClipboardList className="size-4 text-ink-3" aria-hidden /> Import a responses sheet (.xlsx)
+          {unmatchedTotal > 0 && (
+            <span className="rounded-full bg-warn-bg px-2 py-0.5 font-mono text-xs text-warn" data-testid="responses-unmatched-badge" title="Rows the linked sheets could not match">
+              {unmatchedTotal} unmatched
+            </span>
+          )}
+        </h2>
+        <p className="max-w-[72ch] text-[0.8125rem] text-ink-2">
+          Past grading from a Google Forms responses sheet (the “Form responses 1” and “Numeric” tabs), kept as history labelled “Imported (responses
+          sheet)”. Tasks with a linked sheet sync on their own every night; use this when the sheet cannot be linked. Students are matched by their
+          code only; unmatched rows are listed, never guessed. {course.status === "archived" && "This course is archived — import is disabled."}
+        </p>
+        {attention.length > 0 && (
+          <ul className="grid gap-1 text-[0.8125rem]" aria-label="Linked sheets that need attention">
+            {attention.map((t) => (
+              <li key={t.taskId}>
+                <Link href={`/admin/tasks/${t.taskId}/settings#past-grading`} className="underline underline-offset-2">
+                  {t.taskTitle}
+                </Link>
+                <span className="text-ink-3"> · {t.ok ? `${t.unmatched} unmatched rows` : "last sync failed"}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <ResponsesImport disabled={course.status === "archived" || courseTasks.length === 0} tasks={courseTasks} />
       </section>
       <section className="grid gap-3 bg-surface px-5 py-5" aria-labelledby="export-title">
         <h2 id="export-title" className="flex items-center gap-2 text-sm font-semibold">

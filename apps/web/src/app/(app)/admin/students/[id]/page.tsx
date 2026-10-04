@@ -74,6 +74,17 @@ function EventLine({ e }: { e: TimelineEvent }) {
           <span>{describeEvent(e)}</span>
         </>
       );
+    case "sheet_grading":
+      return (
+        <>
+          <History className="size-4 text-ink-3" aria-hidden />
+          <span data-testid="sheet-grading-event">
+            {describeEvent(e)}
+            {e.commentStudent && <span className="block text-xs text-ink-2">To the student: “{e.commentStudent}”</span>}
+            {e.commentTeachers && <span className="block text-xs text-ink-3">To the teachers: “{e.commentTeachers}”</span>}
+          </span>
+        </>
+      );
     case "adjustment":
       return (
         <>
