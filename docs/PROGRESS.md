@@ -421,3 +421,13 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - Task 2: 52, all graded. Task 3.1: 49, all graded.
   - 0 unmatched graders after 9 links; a re-import is all unchanged.
 - **Review (Opus)**: 60d686b FIX-FIRST (HIGH: first-sign-in attach trusted the editable Moodle email). Fixed. 255455c and 870d875 MERGE-READY.
+
+## 2026-10-04 — v0.14.1 released and live on newpc
+- Tag `v0.14.1` pushed. newpc updated from v0.14.0: DB level 24 → 26, pre-update backup taken, v0.12.1 pruned.
+- Live:
+  - all units healthy, `/healthz` 200, About shows v0.14.1;
+  - the new tables exist and `sheet_gradings` is still empty (the user imports);
+  - the admin has email_vouched=0, as designed;
+  - safe mode is still forced.
+- The supervisor's local copies of the real sheets and the DB copy were deleted, and so was the manual backup it made for them.
+- The user was emailed the import steps, the suggested grader links, and the Task 1 note (its Numeric tab stops 7 rows early).
