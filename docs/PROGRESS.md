@@ -474,3 +474,8 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **#41 (supervisor)**: on the user's screenshot, a long task title pushed its history card past its column. Cards and KPI tiles now use a minmax(0,1fr) track, and the title wraps. The new e2e check fails at 1024 px without the fix and passes with it.
 - **Evidence (supervisor, main + both)**: deploy 247 · release 22 · lint/typecheck · 1934 tests ✓ (also at 2 clock dates) · build ✓ · e2e 144 + 8.
 - **Review (Opus)**: both clean. One LOW: the Submissions tab shows a resubmission after an imported grade as plain "To do", without the queue's hint.
+
+## 2026-10-04 — v0.14.3 released and live on newpc
+- Tag `v0.14.3` pushed. newpc updated from v0.14.2: DB level 26 → 26, pre-update backup taken, v0.14.0 pruned.
+- Live: all units active, public `/healthz` 200, safe mode still forced. The user was emailed.
+- **Next**: a go-live readiness check, then wait for the user's explicit "go live now".
