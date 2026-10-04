@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.14.0 — 2026-10-04
+
+### Features
+
+- past grading UI — upload, task sync panel, review and queue history
+- responses sheet upload route with dry run and fingerprinted apply
+- past grading from responses sheets — parser, plan, sync, storage
+
+### Fixes
+
+- a sync takes over rows an upload or an earlier sheet imported
+- tag-level merge scan, removal safety, pairing by grader
+- grader codes never override an email; the sheet reconciles its rows
+- hardened xlsx reader for both uploads; sturdier sheet timestamps
+- bound responses upload body and unpacked size; record busy sync
+
 ## v0.13.0 — 2026-10-03
 
 ### Features
