@@ -431,3 +431,39 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - safe mode is still forced.
 - The supervisor's local copies of the real sheets and the DB copy were deleted, and so was the manual backup it made for them.
 - The user was emailed the import steps, the suggested grader links, and the Task 1 note (its Numeric tab stops 7 rows early).
+
+## 2026-10-04 — S27 sheet gradings count as done; graduated rotation — ACCEPTED, merged (PRs #35, #38, #39, #40)
+- **Trigger**: the user's feedback on v0.14.1. Students graded on the imported responses sheets still showed as pending, the history in My queue was a long per-student list, workbook names spelled differently from Moodle got no code (student 261931), and the rotation warning was all-or-nothing.
+- **#35 (s17)**:
+  - **Imported grading = graded.** The latest sheet grading per task and student counts as done, unless the submission was modified after it ("Resubmitted after the imported grade"). An app grade always wins.
+  - It is wired into the queue, the overview, the board ("Already graded on the sheet"; allocations are not removed), Distribute eligibility, reminders and notify.
+  - It never reaches publish, append, export or the review queue.
+  - **Tolerant workbook name matching.** Token sets, accents, order and middle names. Unique matches only, at least 2 tokens. It never takes a held code. Matches are flagged in the dry run.
+  - **Graduated rotation.** Distance is counted over live tasks: previous task = strong (confirm), 2 back = medium (confirm), 3 back = light note, 4+ = free. The server enforces confirmation on every path. Distribute stays fair first (costs 30/20/10, +500 on a previous-task repeat).
+- **#38**: a comment-only correction of the Distribute cost wording (review LOW).
+- **#39**: assertTaskAssignable. Distribute, reassign and drop refuse a removed task or an archived course; the workbook import skips grader assignments on removed tasks (from the S28a security review).
+- **#40**: the review-gate e2e waits for the re-approve to land before opening Publish. Root cause: a test race under CI load, proven from the DB state and the audit log; no product change.
+- **Evidence (supervisor, fresh checkout merged with main)**:
+  - #35: deploy 247 · release 22 · lint/typecheck · 1884 tests ✓ (3 clock dates; one RescoreDialog load flake passed 6/6 alone) · build ✓ · e2e 137 + 8.
+  - #39: 1890 ✓ · build ✓ · e2e 137 + 8.
+  - #40: review-gate serial ×3 24/24.
+- **Review (Opus)**: #35 clean, with 2 LOWs (a tolerant match may assign a free code, flagged in the dry run; the comment fixed in #38).
+
+## 2026-10-04 — S27b history view — ACCEPTED, merged (PR #36)
+- **Built (s21)**:
+  - **My queue → History is now a summary.** KPI tiles; a card per task with a 0–100 histogram, median marker and min/median/max; no per-student cards.
+  - **/queue/history.** A sortable, filterable, paged table. Each of the viewer's own rows expands to show the answers and the comment to the student (never the teachers' comment). Student links appear only where the review page would open.
+  - **Admin → Import/Export → Past grading.** The per-task summary for all graders, gradings per grader, and the unmatched badge.
+  - **Charts.** Inline SVG with role="img", per-bin titles, and an sr-only table.
+- **Review (Opus)**: f77d147 had a MEDIUM: graders' own past feedback was unreachable for students they are no longer allocated to. It was fixed in 5fa20c2, and the re-review was clean.
+- **Evidence (supervisor, merged with main)**: deploy 247 · lint/typecheck · 1922 tests ✓ (clock runs green apart from the known RescoreDialog load flake) · build ✓ · e2e 138 + 8.
+- **Note**: GitHub Actions refused to start jobs from about 17:56 UTC ("recent account payments have failed"). #36 and #40 were merged on local verification alone, and the user was told about the billing issue.
+
+## 2026-10-04 — v0.14.2 released and live on newpc
+- Tag `v0.14.2` pushed. newpc updated from v0.14.1: DB level 26 → 26, pre-update backup taken, v0.13.0 pruned.
+- Live:
+  - all units active, public `/healthz` 200;
+  - safe mode still forced;
+  - read-only counts of imported gradings: Task 1 has 51 students (44 rows with a grade), Task 2 has 52, Task 3.1 has 50.
+- The user was emailed the release notes, the 261931 re-import step, the GitHub billing issue, and the approval S28a needs.
+- **Pending**: S28a Submissions tab (PR #37) for v0.14.3, then the go-live readiness check.

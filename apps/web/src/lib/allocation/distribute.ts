@@ -2,9 +2,12 @@
  * Pure allocation planner (PLAN §3 "Allocation (updated)" + "Balancing"):
  * - fair targets: everyone gets ⌊total/g⌋, the remainder r goes as +1 to r people — those who got the +1 on the
  *   previous task go last, ties by fewer students this course, then id (rotates the +1 across tasks);
- * - students are then assigned within those capacities minimising repeat grader–student pairs, exactly (min-cost
- *   flow; the numbers are tiny: ~70 students × ~10 graders).
+ * - students are then assigned within those capacities minimising the repeat penalty, exactly (min-cost flow; the
+ *   numbers are tiny: ~70 students × ~10 graders). S27: a repeat costs 3 / 2 / 1 for the previous task / two / three
+ *   back (×10 in the flow) plus a 500 surcharge on a previous-task repeat, so one previous-task repeat (530) is taken
+ *   only when every fair alternative adds at least as much repeat cost — e.g. 27+ two-back or 53+ three-back repeats.
  */
+import { type RotationLevel, rotationLevel } from "./rotation-level";
 
 export interface PlanGrader {
   id: number;
@@ -18,7 +21,7 @@ export interface PlanGrader {
 
 export interface PlanStudent {
   id: number;
-  /** graderId → number of earlier tasks that grader graded this student. */
+  /** graderId → closest distance (1–3, 1 = the previous task) at which that grader graded this student. */
   prior: ReadonlyMap<number, number>;
   /** Graders who must not get this student (e.g. the grader who dropped them). */
   forbidden?: readonly number[];
@@ -29,6 +32,8 @@ export interface PlanAssignment {
   graderId: number;
   /** The grader graded this student before (a repeat pair the planner could not avoid). */
   repeat: boolean;
+  /** How recent that repeat is (null without one). */
+  level: RotationLevel | null;
 }
 
 export interface Plan {
@@ -40,6 +45,7 @@ export interface Plan {
   /** Graders holding the +1 of the remainder after the plan (what the next task rotates on). */
   extras: number[];
   repeats: number;
+  repeatsByLevel: Record<RotationLevel, number>;
   /** Students no allowed grader could take. */
   unassigned: number[];
 }
@@ -72,6 +78,18 @@ function capacities(graders: readonly PlanGrader[], targets: Map<number, number>
 /** Overflow beyond the fair target is allowed but costs more than any repeat pair, rising with the final load. */
 const OVERFLOW_COST = 1000;
 const OVERFLOW_STEP = 50;
+/** Repeat penalty per level (×10 in the flow); the surcharge makes a previous-task repeat cost 530, i.e. ~26 two-back repeats. */
+const PENALTY: Record<RotationLevel, number> = { strong: 3, medium: 2, light: 1 };
+const STRONG_SURCHARGE = 500;
+
+/** Flow cost of giving a student to a grader who graded them `distance` tasks back (undefined: never). */
+export function repeatCost(distance: number | undefined): number {
+  const level = distance === undefined ? null : rotationLevel(distance);
+  if (!level) return 0;
+  return PENALTY[level] * 10 + (level === "strong" ? STRONG_SURCHARGE : 0);
+}
+
+const noRepeats = (): Record<RotationLevel, number> => ({ strong: 0, medium: 0, light: 0 });
 
 interface Edge {
   to: number;
@@ -120,7 +138,7 @@ export function planDistribution(students: readonly PlanStudent[], graders: read
   const sortedStudents = [...students].sort((a, b) => a.id - b.id);
   const sortedGraders = [...graders].sort((a, b) => a.id - b.id);
   if (sortedGraders.length === 0 || sortedStudents.length === 0) {
-    return { assignments: [], targets, loads, extras: plusOneHolders(loads), repeats: 0, unassigned: sortedStudents.map((s) => s.id) };
+    return { assignments: [], targets, loads, extras: plusOneHolders(loads), repeats: 0, repeatsByLevel: noRepeats(), unassigned: sortedStudents.map((s) => s.id) };
   }
   const cap = capacities(sortedGraders, targets);
 
@@ -137,8 +155,8 @@ export function planDistribution(students: readonly PlanStudent[], graders: read
     add(0, 1 + i, 1, 0);
     sortedGraders.forEach((g, j) => {
       if (st.forbidden?.includes(g.id)) return;
-      // Each earlier task the grader graded this student in costs 10; ties resolve by id order (deterministic).
-      add(1 + i, S + 1 + j, 1, (st.prior.get(g.id) ?? 0) * 10);
+      // the repeat penalty by distance; ties resolve by id order (deterministic)
+      add(1 + i, S + 1 + j, 1, repeatCost(st.prior.get(g.id)));
     });
   });
   sortedGraders.forEach((g, j) => {
@@ -159,11 +177,14 @@ export function planDistribution(students: readonly PlanStudent[], graders: read
       return;
     }
     const g = sortedGraders[e.to - S - 1];
-    const repeat = (st.prior.get(g.id) ?? 0) > 0;
-    assignments.push({ studentId: st.id, graderId: g.id, repeat });
+    const d = st.prior.get(g.id);
+    const level = d === undefined ? null : rotationLevel(d);
+    assignments.push({ studentId: st.id, graderId: g.id, repeat: level !== null, level });
     loads.set(g.id, (loads.get(g.id) ?? 0) + 1);
   });
-  return { assignments, targets, loads, extras: plusOneHolders(loads), repeats: assignments.filter((a) => a.repeat).length, unassigned };
+  const repeatsByLevel = noRepeats();
+  for (const a of assignments) if (a.level) repeatsByLevel[a.level] += 1;
+  return { assignments, targets, loads, extras: plusOneHolders(loads), repeats: assignments.filter((a) => a.repeat).length, repeatsByLevel, unassigned };
 }
 
 /** Who holds the +1 of an uneven split: loads above ⌊total/g⌋ (empty when everyone has the same). */
@@ -188,12 +209,15 @@ export interface GraderSuggestion {
   target: number;
   /** How many more students this grader can take before reaching their fair share (≥ 0). */
   canTake: number;
-  /** Earlier tasks this grader graded the student in. */
-  repeats: number;
+  /** Closest distance at which this grader graded the student (null: not in the last three tasks). */
+  distance: number | null;
+  level: RotationLevel | null;
+  /** Assigning asks the admin to confirm first (a strong or medium repeat). */
+  confirm: boolean;
   forbidden: boolean;
 }
 
-/** Reassign dialog order: below fair share first (largest gap), then no repeat pair, then lighter load, then id. */
+/** Reassign dialog order: below fair share first (largest gap), then no repeat, then older repeats, lighter load, id. */
 export function suggestGraders(
   graders: readonly { id: number; load: number; target: number }[],
   student: Pick<PlanStudent, "prior" | "forbidden">,
@@ -204,14 +228,16 @@ export function suggestGraders(
       load: g.load,
       target: g.target,
       canTake: Math.max(0, g.target - g.load),
-      repeats: student.prior.get(g.id) ?? 0,
+      distance: student.prior.get(g.id) ?? null,
+      level: rotationLevel(student.prior.get(g.id) ?? 0),
+      confirm: (student.prior.get(g.id) ?? Infinity) <= 2,
       forbidden: student.forbidden?.includes(g.id) ?? false,
     }))
     .sort(
       (a, b) =>
         Number(a.forbidden) - Number(b.forbidden) ||
         b.canTake - a.canTake ||
-        Number(a.repeats > 0) - Number(b.repeats > 0) ||
+        repeatCost(a.distance ?? undefined) - repeatCost(b.distance ?? undefined) ||
         a.load - b.load ||
         a.graderId - b.graderId,
     );

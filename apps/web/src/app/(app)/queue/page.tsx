@@ -1,14 +1,15 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { ChevronRight, Inbox } from "lucide-react";
+import { ArrowRight, ChevronRight, Inbox } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/shell/AppShell";
-import { PastGradings } from "@/components/history/PastGradings";
+import { HistorySummary } from "@/components/history/HistorySummary";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { allocations, gradeDrafts, grades } from "@/lib/db/schema";
-import { myPastGradings } from "@/lib/history/responses/visible";
+import { importedDoneKeys } from "@/lib/history/responses/imported-done";
+import { pastGradingSummary } from "@/lib/history/responses/past-summary";
 import { courseLabel, courseTasks, currentCourse } from "../_lib/context";
 import { shortDateTime } from "../_lib/view";
 
@@ -28,16 +29,18 @@ export default async function QueuePage() {
         .where(and(eq(allocations.graderId, user.id), inArray(allocations.taskId, ids)))
         .all()
     : [];
-  const done = new Set(
-    ids.length
+  // an app grade, or (S27) an imported responses-sheet grading not followed by a resubmission
+  const done = new Set([
+    ...(ids.length
       ? db
           .select({ taskId: grades.taskId, studentId: grades.studentId })
           .from(grades)
           .where(and(eq(grades.isCurrent, true), inArray(grades.taskId, ids)))
           .all()
           .map((g) => `${g.taskId}:${g.studentId}`)
-      : [],
-  );
+      : []),
+    ...importedDoneKeys(db, ids),
+  ]);
   const drafts = new Set(
     ids.length
       ? db
@@ -56,7 +59,8 @@ export default async function QueuePage() {
       return { task: t, total: list.length, graded, started, todo: list.length - graded - started };
     })
     .filter((c) => c.total > 0);
-  const past = myPastGradings(db, actorOf(user)).map((g) => ({ ...g, when: shortDateTime(g.gradedAt) }));
+  // my imported past grading as a summary (S27b); the full list is /queue/history
+  const history = course ? pastGradingSummary(db, actorOf(user), { scope: "mine", courseId: course.id, pageSize: 1 }) : null;
 
   return (
     <>
@@ -92,9 +96,31 @@ export default async function QueuePage() {
           ))}
         </ul>
       )}
-      <div id="history" className="bg-surface">
-        <PastGradings items={past} showStudent heading="History · My past grading" />
-      </div>
+      {history && history.totals.gradings > 0 && (
+        <section id="history" aria-labelledby="history-title" className="border-b border-rule bg-surface" data-testid="my-history">
+          <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1 px-5 pt-6 pb-3">
+            <div>
+              <h2 id="history-title" className="text-[0.9375rem] font-semibold">
+                History · My past grading
+              </h2>
+              <p className="text-xs text-ink-3">From the imported responses sheets, counting the latest grading per student and task. Your answers and comments are under View all past grading.</p>
+            </div>
+            <Link href="/queue/history" className="group inline-flex items-center gap-1 text-[0.8125rem] font-medium text-accent hover:underline">
+              View all past grading
+              <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden />
+            </Link>
+          </div>
+          <div className="border-t border-rule">
+            <HistorySummary
+              totals={history.totals}
+              tasks={history.tasks}
+              latestText={history.totals.latest ? shortDateTime(history.totals.latest) : "—"}
+              taskHref={(id) => `/queue/history?task=${id}`}
+              taskLinkLabel="See the gradings"
+            />
+          </div>
+        </section>
+      )}
     </>
   );
 }

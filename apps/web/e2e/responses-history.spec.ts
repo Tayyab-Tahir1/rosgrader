@@ -1,14 +1,14 @@
 import { and, eq, ne } from "drizzle-orm";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
-import { allocations, students } from "@/lib/db/schema";
+import { allocations, grades, students, submissions } from "@/lib/db/schema";
 import { syntheticResponsesXlsx } from "@/lib/history/responses/testing/xlsx";
 import { closeContexts, newContext } from "./support/contexts";
 import { e2eDb, seedCourse } from "./support/seed";
 
 /**
  * S26 on a synthetic course and a synthetic responses sheet (.xlsx): the admin uploads it into Task 1 (dry run, then
- * apply); the grader who graded sees it under My queue → History; a grader with the student allocated now sees it in
+ * apply); the grader who graded sees it under My queue → History (a summary) and /queue/history; a grader with the student allocated now sees it in
  * the review workspace without the comment to the teachers; the admin's task settings show the stored count.
  */
 test.describe.configure({ mode: "serial" });
@@ -91,14 +91,125 @@ test("1. admin uploads a responses sheet: dry run lists the counts, apply stores
   await expect(admin.getByTestId("grader-links")).toHaveCount(0);
 });
 
-test("2. the grader who graded sees it under My queue → History", async ({ browser }) => {
+test("2. the grader who graded sees a summary under My queue → History, and the row on Past grading — only their own", async ({ browser }) => {
   const alpha = await signIn(browser, "grader.alpha@example.test");
   await alpha.goto("/queue");
-  const history = alpha.getByTestId("past-gradings");
+  const history = alpha.getByTestId("my-history");
   await expect(history).toContainText("History · My past grading");
-  await expect(history).toContainText(`${demo.students[0].fullName} · Task 1 · by Grader Alpha`);
-  await expect(history).toContainText("72.50 points");
-  await expect(history).not.toContainText(TEACHERS_NOTE);
+  await expect(history.getByRole("list", { name: "Totals" })).toContainText("Gradings1");
+  const card = history.getByTestId("history-task");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("Task 1");
+  await expect(card).toContainText("avg72.5");
+  await expect(card.getByRole("img", { name: /^Task 1: grade distribution of 1 grading/ })).toBeVisible();
+  // no card per student on My queue any more
+  await expect(history).not.toContainText(demo.students[0].fullName);
+
+  // the links are plain next/link; following them by URL keeps the test off client-navigation timing on CI
+  const all = history.getByRole("link", { name: "View all past grading" });
+  await expect(all).toHaveAttribute("href", "/queue/history");
+  await expect(card.getByRole("link", { name: "See the gradings: Task 1" })).toHaveAttribute("href", `/queue/history?task=${demo.tasks.t1.id}`);
+  await alpha.goto("/queue/history");
+  const table = alpha.getByRole("table", { name: "Past grading" });
+  await expect(alpha.getByTestId("history-row")).toHaveCount(1);
+  await expect(table).toContainText("72.5");
+  // the student links to their review page only when it would open for Alpha (allocated now, or Alpha's current app
+  // grade — the review page's own rule); otherwise plain text
+  const db = e2eDb();
+  const pair = [eq(allocations.taskId, demo.tasks.t1.id), eq(allocations.studentId, demo.students[0].id), eq(allocations.graderId, demo.graders[0].id)] as const;
+  const opens =
+    !!db.select({ id: allocations.id }).from(allocations).where(and(...pair)).get() ||
+    !!db
+      .select({ id: grades.id })
+      .from(grades)
+      .where(and(eq(grades.taskId, demo.tasks.t1.id), eq(grades.studentId, demo.students[0].id), eq(grades.graderId, demo.graders[0].id), eq(grades.isCurrent, true)))
+      .get();
+  await expect(table.getByRole("link", { name: demo.students[0].fullName })).toHaveCount(opens ? 1 : 0);
+  // Alpha's own feedback opens in place, allocated or not — never the note to the teachers
+  const open = table.getByRole("button", { name: `Answers and comment: ${demo.students[0].fullName}, Task 1` });
+  await expect(open).toHaveAttribute("aria-expanded", "false");
+  await open.click();
+  await expect(open).toHaveAttribute("aria-expanded", "true");
+  await expect(table).toContainText("To the student: Synthetic comment to the student.");
+  await expect(table).not.toContainText(TEACHERS_NOTE);
+
+  // a grader asking for everyone's still gets only their own
+  await alpha.goto("/queue/history?scope=all");
+  await expect(alpha.getByTestId("history-row")).toHaveCount(1);
+  await expect(alpha.getByRole("combobox", { name: "Whose grading" })).toHaveCount(0);
+  await expect(alpha.getByRole("columnheader", { name: "Grader" })).toHaveCount(0);
+  await alpha.goto("/admin/import-export/history");
+  await expect(alpha).not.toHaveURL(/\/admin\//);
+
+  // 320 px: the summary and the table fit without scrolling sideways
+  await alpha.setViewportSize({ width: 320, height: 800 });
+  for (const url of ["/queue", "/queue/history"]) {
+    await alpha.goto(url);
+    expect(await alpha.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), url).toBe(true);
+  }
+});
+
+test("2c. admins see every grader's past grading per task and per grader, and the full table", async ({ browser }) => {
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto("/admin/import-export");
+  await expect(admin.getByRole("navigation", { name: "Import/Export sections" }).getByRole("link", { name: "Past grading" })).toHaveAttribute("href", "/admin/import-export/history");
+  await admin.goto("/admin/import-export/history");
+  const summary = admin.getByTestId("admin-history");
+  await expect(summary.getByRole("list", { name: "Totals" })).toContainText("Gradings2");
+  await expect(summary.getByTestId("history-task")).toContainText("avg63.75");
+  await expect(summary.getByTestId("grader-bar").first()).toBeVisible();
+  await expect(summary.getByRole("link", { name: "View all past grading" })).toHaveAttribute("href", "/queue/history?scope=all");
+  await admin.goto("/queue/history?scope=all");
+  await expect(admin.getByTestId("history-row")).toHaveCount(2);
+  await expect(admin.getByRole("columnheader", { name: "Grader" })).toBeVisible();
+  // admins can open any row in place, and every student links to the review page
+  await expect(admin.getByRole("button", { name: /^Answers and comment: / })).toHaveCount(2);
+  await expect(admin.getByRole("table", { name: "Past grading" }).getByRole("link", { name: demo.students[1].fullName })).toBeVisible();
+  // sorting by grade, low to high
+  const byGrade = admin.getByRole("columnheader", { name: "Grade", exact: true }).getByRole("link");
+  await expect(byGrade).toHaveAttribute("href", "/queue/history?scope=all&sort=grade");
+  await admin.goto("/queue/history?scope=all&sort=grade");
+  await expect(admin.getByRole("columnheader", { name: "Grade", exact: true })).toHaveAttribute("aria-sort", "ascending");
+  await expect(admin.getByTestId("history-row").first()).toContainText(demo.students[1].fullName);
+});
+
+test("2b. an imported grading counts as graded in the holder's queue and the overview; a resubmission makes it to do again", async ({ browser }) => {
+  const db = e2eDb();
+  const t1 = demo.tasks.t1.id;
+  const student = demo.students[0];
+  let held = db.select({ graderId: allocations.graderId }).from(allocations).where(and(eq(allocations.taskId, t1), eq(allocations.studentId, student.id))).get();
+  if (!held) {
+    db.insert(allocations).values({ taskId: t1, studentId: student.id, graderId: demo.graders[0].id, assignedAt: new Date() }).run();
+    held = { graderId: demo.graders[0].id };
+  }
+  // the demo grades all of Task 1 in the app: without that grade the import is what counts (restored at the end)
+  db.update(grades).set({ isCurrent: false }).where(and(eq(grades.taskId, t1), eq(grades.studentId, student.id))).run();
+  // submitted before the sheet's grading (5 March), so the import completes it
+  const before = new Date("2026-03-01T10:00:00Z");
+  db.update(submissions).set({ timemodified: before }).where(and(eq(submissions.taskId, t1), eq(submissions.studentId, student.id))).run();
+  const holder = [demo.admin, ...demo.graders].find((g) => g.id === held!.graderId)!;
+  const page = await signIn(browser, holder.email);
+  await page.goto(`/queue/${t1}`);
+  const row = page.getByTestId("queue-row").filter({ hasText: student.fullName });
+  await expect(row.getByTestId("imported-chip")).toContainText("72.5 · imported");
+  await expect(row.getByTestId("imported-chip")).toHaveAttribute("title", /Graded on the responses sheet by Grader Alpha on .* — not an app grade/);
+
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto("/admin/overview");
+  await expect(admin.getByTestId("imported-sheet").first()).toBeVisible();
+
+  // a resubmission after the imported grade: to do again
+  db.update(submissions).set({ timemodified: new Date("2026-03-20T10:00:00Z") }).where(and(eq(submissions.taskId, t1), eq(submissions.studentId, student.id))).run();
+  await page.reload();
+  await expect(row.getByTestId("resubmitted-chip")).toBeVisible();
+  await expect(row.getByTestId("imported-chip")).toHaveCount(0);
+  db.update(submissions).set({ timemodified: before }).where(and(eq(submissions.taskId, t1), eq(submissions.studentId, student.id))).run();
+
+  // an app grade wins over the import
+  db.update(grades).set({ isCurrent: true }).where(and(eq(grades.taskId, t1), eq(grades.studentId, student.id))).run();
+  await page.reload();
+  await expect(row.getByTestId("imported-chip")).toHaveCount(0);
+  await expect(row.getByTestId("resubmitted-chip")).toHaveCount(0);
 });
 
 test("3. a grader with the student allocated now sees it while reviewing; the admin also sees the teachers' note", async ({ browser }) => {
@@ -118,7 +229,7 @@ test("3. a grader with the student allocated now sees it while reviewing; the ad
   await expect(past.or(openAnyway)).toBeVisible();
   if (await openAnyway.isVisible()) await openAnyway.click();
   await expect(past).toContainText("72.50 points");
-  await expect(past).toContainText("Imported (responses sheet)");
+  await expect(past.getByTitle("Imported (responses sheet)").first()).toContainText("Imported");
   await expect(past).toContainText("To the student: Synthetic comment to the student.");
   await expect(past).not.toContainText(TEACHERS_NOTE);
 

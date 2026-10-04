@@ -154,7 +154,7 @@ describe("arrangeSubmissions and filterCounts", () => {
   });
 });
 
-describe("importedDoneStudents (S27 rule until #35's helper is wired)", () => {
+describe("importedDoneStudents (S27 rule via importedDoneKeys)", () => {
   const sheet = (studentId: number, gradedAt: Date, importedAt = gradedAt) =>
     db
       .insert(sheetGradings)

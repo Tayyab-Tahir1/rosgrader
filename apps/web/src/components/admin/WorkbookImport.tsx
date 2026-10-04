@@ -186,6 +186,12 @@ export function WorkbookImport({ disabled, courseId }: { disabled: boolean; cour
           />
           <List title="Unmatched rows" rows={summary.unmatched} head={["Sheet", "Row", "Name", "Why"]} cells={(u) => [u.sheet, u.row, u.name, u.reason]} />
           <List
+            title="Matched by name (tolerant) — check these"
+            rows={summary.tolerant}
+            head={["Sheet", "Row", "Name in workbook", "Student"]}
+            cells={(t) => [t.sheet, t.row, t.name, t.student]}
+          />
+          <List
             title="Overview sheet disagrees with task sheets"
             rows={summary.overviewMismatches}
             head={["Student", "Task", "Overview", "Task sheet"]}

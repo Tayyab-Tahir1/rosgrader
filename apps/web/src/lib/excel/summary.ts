@@ -8,6 +8,8 @@ export interface ImportSummary {
   applied?: ApplyResult["applied"];
   matchedStudents: number;
   unmatched: ImportPlan["unmatchedStudents"];
+  /** Matched by name only tolerantly (order, middle names, accents): the admin checks them. */
+  tolerant: { sheet: string; row: number; name: string; student: string }[];
   unknownTaskSheets: string[];
   graders: ImportPlan["graderMatches"];
   codes: { student: string; from: string | null; to: string | null; conflict: string | null }[];
@@ -31,6 +33,7 @@ export function summarise(plan: ImportPlan, mode: ImportSummary["mode"], applied
     ...(applied ? { applied } : {}),
     matchedStudents: plan.matchedStudents,
     unmatched: plan.unmatchedStudents,
+    tolerant: plan.tolerantMatches.map((t) => ({ sheet: t.sheet, row: t.row, name: t.name, student: t.student })),
     unknownTaskSheets: plan.unknownTaskSheets,
     graders: plan.graderMatches,
     codes: plan.codeChanges.map((c) => ({ student: c.student.name, from: c.from, to: c.to, conflict: c.conflict })),

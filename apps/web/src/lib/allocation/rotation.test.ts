@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { type Course, gradingMarks, pendingAllocations, pendingGraders, type Student, type Task, type User } from "@/lib/db/schema";
 import { memoryDb } from "@/test/helpers";
-import { gradedBy, pairCounts, priorGradings, unjoinedHistory } from "./rotation";
+import { gradedBy, pairDistances, priorGradings, unjoinedHistory } from "./rotation";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeTask, makeUser, TEST_EPOCH } from "./testing/synthetic";
 
 describe("priorGradings with workbook history (pending graders)", () => {
@@ -64,7 +64,7 @@ describe("priorGradings with workbook history (pending graders)", () => {
     expect(entry.by).toBe("pending");
     expect(gradedBy(entry, laura.id)).toBe(false);
     expect(gradedBy(entry, dimitris.id)).toBe(false);
-    expect(pairCounts(priorGradings(db, t2.id)).get(roster[0].id)).toEqual(new Map());
+    expect(pairDistances(priorGradings(db, t2.id)).get(roster[0].id)).toEqual(new Map());
   });
 
   it("rows left behind after a claim (clashes) count for the user who claimed the name", () => {
@@ -73,7 +73,7 @@ describe("priorGradings with workbook history (pending graders)", () => {
     const [entry] = priorGradings(db, t2.id).get(roster[0].id)!;
     expect(entry).toMatchObject({ by: "user", graderId: laura.id, graderName: "Laura Testova", imported: "excel" });
     expect(gradedBy(entry, laura.id)).toBe(true);
-    expect(pairCounts(priorGradings(db, t2.id)).get(roster[0].id)).toEqual(new Map([[laura.id, 1]]));
+    expect(pairDistances(priorGradings(db, t2.id)).get(roster[0].id)).toEqual(new Map([[laura.id, 1]]));
   });
 
   it("does not list the same user twice for one task when the app already has their grade", () => {

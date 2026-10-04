@@ -19,7 +19,7 @@ import type { WsEntry, WsEvidence } from "@/components/workspace/types";
 import { assertStudentAccess, loadTask } from "@/lib/allocation/access";
 import { markOpened, rotationUnconfirmed } from "@/lib/allocation/drops";
 import { arrangeQueue, loadQueue } from "@/lib/allocation/queue";
-import { gradedBy, priorGradings, taskListLabel } from "@/lib/allocation/rotation";
+import { closestDistance, gradedBy, priorGradings, rotationLevel, rotationPhrase } from "@/lib/allocation/rotation";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
@@ -55,6 +55,7 @@ import { flaggedEntries, workspaceAnalysis } from "../../../_lib/review-view";
 import { duration, rotationEntries, scoreView, shortDate, shortDateTime } from "../../../_lib/view";
 import { confirmRotationAction } from "../../../queue/[task]/actions";
 import { aiSuggestAction, analyseAction, fetchFilesAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
+import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Review" };
 
@@ -109,6 +110,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   // imported responses-sheet gradings: admins all, a grader only for a student allocated to them now (lib decides)
   const past = pastGradingsOfStudent(db, actorOf(user), studentId).map((g) => ({ ...g, when: shortDateTime(g.gradedAt) }));
   const mine = prior.filter((g) => gradedBy(g, user.id));
+  const closest = closestDistance(mine);
+  const closestLevel = closest !== null ? rotationLevel(closest) : null;
   const archived = task.courseStatus === "archived";
   const ownAllocation = alloc?.graderId === user.id;
 
@@ -117,9 +120,10 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   // `?view=1` does not skip it for the holder: viewing the work waits for the confirmation too (admins browse freely).
   if (!archived && rotationUnconfirmed(db, user.id, taskId, studentId) && !(viewOnly && access.via === "admin")) {
     return (
-      <div className="mx-auto max-w-xl px-5 py-10" data-testid="rotation-interstitial">
+      <div className="mx-auto max-w-xl px-5 py-10" data-testid="rotation-interstitial" data-level={closestLevel ?? undefined}>
         <h1 className="flex items-center gap-2 text-xl font-semibold">
-          <History className="size-5 text-rotation" aria-hidden /> You graded {student.fullName} before
+          <History className={cn("size-5", closestLevel === "strong" ? "text-fail" : "text-rotation")} aria-hidden /> You graded {student.fullName}{" "}
+          {closest !== null ? rotationPhrase(closest) : "before"}
         </h1>
         <p className="mt-2 text-[0.8125rem] text-ink-2">
           Nothing has been loaded or analysed yet. Graders rotate so every student gets fresh eyes — you can still grade {student.fullName}, or go
@@ -127,8 +131,16 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
         </p>
         <ul className="mt-4 grid gap-1">
           {mine.map((m) => (
-            <li key={m.taskId} className="flex justify-between rounded-[var(--p-radius-1)] border-l-4 border-rotation-bar bg-rotation-row px-3 py-2 text-[0.8125rem]">
-              <span className="font-medium">{m.taskTitle}</span>
+            <li
+              key={m.taskId}
+              className={cn(
+                "flex justify-between rounded-[var(--p-radius-1)] border-l-4 px-3 py-2 text-[0.8125rem]",
+                m.distance === 1 ? "border-fail bg-fail-bg/60" : "border-rotation-bar bg-rotation-row",
+              )}
+            >
+              <span className="font-medium">
+                {m.taskTitle} <span className="text-xs font-normal text-ink-3">· {rotationPhrase(m.distance)}</span>
+              </span>
               <span className="font-mono text-xs text-ink-2">
                 {formatPoints(m.points)} pts · {m.gradedAt ? shortDate(m.gradedAt) : "—"}
               </span>
@@ -359,7 +371,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {mine.length > 0 && (
               <RotationCard
                 key="r"
-                label={`You graded in ${taskListLabel(mine.map((m) => m.taskTitle))}`}
+                label={`You graded them ${rotationPhrase(closest!)}`}
+                level={closestLevel ?? "medium"}
                 heading={`You graded ${student.fullName} before`}
                 mine={rotationEntries(mine, studentId, () => true)}
                 others={rotationEntries(prior.filter((g) => !gradedBy(g, user.id)), studentId, () => false, { private: user.role !== "admin" })}

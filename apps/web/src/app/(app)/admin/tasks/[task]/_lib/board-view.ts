@@ -13,7 +13,7 @@ export function rotationOf(prior: PriorGrading[], studentId: number): StudentRot
   const pairs: Record<number, number> = {};
   const byGrader: StudentRotation["byGrader"] = {};
   const labels: Record<number, string> = {};
-  for (const p of prior) if (p.by === "user") pairs[p.graderId] = (pairs[p.graderId] ?? 0) + 1;
+  for (const p of prior) if (p.by === "user") pairs[p.graderId] = Math.min(pairs[p.graderId] ?? Infinity, p.distance);
   for (const graderId of Object.keys(pairs).map(Number)) {
     const mine = prior.filter((p) => gradedBy(p, graderId));
     byGrader[graderId] = rotationEntries(mine, studentId, () => true);

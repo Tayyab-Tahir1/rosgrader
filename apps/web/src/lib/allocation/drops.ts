@@ -5,8 +5,8 @@ import type { Db } from "@/lib/db/db";
 import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { notify } from "@/lib/notify/notify";
-import { activeUser, type StudentAccess } from "./access";
-import { gradedBy, priorGradings } from "./rotation";
+import { activeUser, assertTaskAssignable, type StudentAccess } from "./access";
+import { closestDistance, gradedBy, needsRotationConfirm, priorGradings } from "./rotation";
 
 export const DROP_REASON_MAX = 200;
 
@@ -33,7 +33,7 @@ export function dropStudent(db: Db, actor: Actor, taskId: number, studentId: num
   const text = reason?.trim().slice(0, DROP_REASON_MAX) || null;
   return db.transaction((tx) => {
     const user = activeUser(tx, actor);
-    assertTaskWritable(tx, taskId);
+    assertTaskAssignable(tx, taskId);
     const alloc = tx
       .select()
       .from(allocations)
@@ -114,7 +114,8 @@ export function rotationUnconfirmed(db: Pick<Db, "select">, userId: number, task
     .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
     .get();
   if (graded) return false;
-  return (priorGradings(db, taskId, [studentId]).get(studentId) ?? []).some((g) => gradedBy(g, userId));
+  // S27: a strong or medium repeat (the previous task, or two back) asks first; three back is only a note
+  return needsRotationConfirm(closestDistance((priorGradings(db, taskId, [studentId]).get(studentId) ?? []).filter((g) => gradedBy(g, userId))));
 }
 
 export function assertRotationConfirmed(db: Pick<Db, "select">, userId: number, taskId: number, studentId: number): void {

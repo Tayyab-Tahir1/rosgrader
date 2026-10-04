@@ -16,7 +16,8 @@ import { formatPoints } from "@/lib/grades/score";
 import { externalGrades } from "@/lib/db/schema";
 import { cn } from "@/lib/utils";
 import { courseLabel, currentCourse } from "../../_lib/context";
-import { relative, shortDate } from "../../_lib/view";
+import { relative, shortDate, shortDateTime } from "../../_lib/view";
+import { importedView } from "@/components/status/ImportedChip";
 
 export const metadata: Metadata = { title: "Overview" };
 
@@ -39,6 +40,9 @@ function Cell({ cell, grader, href, imported }: { cell: MatrixCell; grader: stri
     cell.adjusted ? "has adjustments" : null,
     cell.late ? "late" : null,
     cell.extensionUntil ? `extension until ${shortDate(cell.extensionUntil)}` : null,
+    cell.imported
+      ? `${cell.imported.resubmitted ? "Resubmitted after the imported grade — " : ""}${importedView(cell.imported, shortDateTime).title}: ${importedView(cell.imported, shortDateTime).label}`
+      : null,
     imported ? `Imported (Moodle): ${imported.grade === null ? "no grade" : formatPoints(imported.grade)}${imported.grader ? ` by ${imported.grader}` : ""}` : null,
     cell.dropped ? `dropped by ${cell.dropped.by} ${relative(cell.dropped.at)}${cell.dropped.reason ? ` · ${cell.dropped.reason}` : ""} — needs reassignment` : null,
   ]
@@ -62,7 +66,19 @@ function Cell({ cell, grader, href, imported }: { cell: MatrixCell; grader: stri
             {cell.adjusted && !cell.overridden && <span className="text-accent">*</span>}
           </span>
         )}
-        {cell.points === null && imported && (
+        {cell.points === null && cell.imported && (
+          <span
+            className={cn(
+              "inline-flex items-center gap-0.5 rounded-[var(--chip-radius)] border border-dashed border-rule-strong px-1 font-mono text-xs text-ink-2 tabular-nums",
+              cell.imported.resubmitted && "border-warn/50 text-warn line-through decoration-1",
+            )}
+            data-testid="imported-sheet"
+          >
+            <History className="size-3" aria-label={cell.imported.resubmitted ? "Imported (responses sheet), resubmitted since" : "Imported (responses sheet)"} />
+            {cell.imported.grade === null ? "—" : formatPoints(cell.imported.grade)}
+          </span>
+        )}
+        {cell.points === null && !cell.imported && imported && (
           <span className="inline-flex items-center gap-0.5 font-mono text-xs text-ink-3 tabular-nums" data-testid="imported-moodle">
             <History className="size-3" aria-label="Imported (Moodle)" />
             {imported.grade === null ? "—" : formatPoints(imported.grade)}

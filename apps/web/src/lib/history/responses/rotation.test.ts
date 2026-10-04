@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { pairCounts, priorGradings } from "@/lib/allocation/rotation";
+import { pairDistances, priorGradings } from "@/lib/allocation/rotation";
 import { addGraderLink } from "./links";
 import { parseResponsesSheet } from "./parse";
 import { applyResponses, planResponses, responsesFingerprint, UPLOAD_REF } from "./plan";
@@ -29,7 +29,7 @@ describe("imported sheet gradings count for rotation (graded this student before
       ["pending", w.helper.id, "responses_sheet", 90],
     ]);
     expect(prior.get(w.s2.id)?.map((p) => (p.by === "user" ? p.graderId : null))).toEqual([w.bravo.id]); // the label-only grader is not counted
-    expect(pairCounts(prior).get(w.s1.id)?.get(w.alpha.id)).toBe(1);
+    expect(pairDistances(prior).get(w.s1.id)?.get(w.alpha.id)).toBe(1);
   });
 
   it("never on the same or an earlier task", () => {

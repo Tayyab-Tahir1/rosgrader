@@ -3,6 +3,7 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import Link from "next/link";
 import type { Metadata } from "next";
 import { GraderLinks } from "@/components/admin/GraderLinks";
+import { ImportExportTabs } from "@/components/history/ImportExportTabs";
 import { ResponsesImport } from "@/components/admin/ResponsesImport";
 import { WorkbookImport } from "@/components/admin/WorkbookImport";
 import { PageHeader } from "@/components/shell/AppShell";
@@ -47,6 +48,7 @@ export default async function ImportExportPage() {
   return (
     <>
       <PageHeader title="Import/Export" description={`${courseLabel(course)} · import the grading workbook once (dry run first), export it in the same layout.`} />
+      <ImportExportTabs active="import-export" />
       <section className="grid gap-3 border-b border-rule bg-surface px-5 py-5" aria-labelledby="import-title">
         <h2 id="import-title" className="flex items-center gap-2 text-sm font-semibold">
           <FileSpreadsheet className="size-4 text-ink-3" aria-hidden /> Import workbook (.xlsx)
