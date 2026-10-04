@@ -195,7 +195,13 @@ test("Publish: only the approved grade is ready; admin B sees it read-only; the 
   await expect(reviewer.locator(`[data-testid=review-row][data-student="${student.fullName}"]`)).toBeVisible();
   // the reviewer approves it again and it is ready once more
   await reviewer.locator(`[data-testid=review-row][data-student="${student.fullName}"]`).getByRole("link", { name: student.fullName }).click();
+  const reviewedAt = () => e2eDb().select().from(grades).where(and(eq(grades.studentId, student.id), eq(grades.taskId, t2), eq(grades.isCurrent, true))).get()!.reviewedAt?.getTime();
+  const stampedBefore = reviewedAt();
   await reviewer.getByTestId("approve-button").click();
+  // wait for the approve to land (and the page to move on) before opening Publish: under load the page rendered the
+  // old state first (CI run 37216004775), and a navigation can cancel the action before it is sent
+  await expect.poll(reviewedAt).not.toBe(stampedBefore);
+  await expect(reviewer).not.toHaveURL(new RegExp(`/review/${t2}/${student.id}\\?`));
   await reviewer.goto(`/admin/tasks/${t2}/publish`);
   await expect(reviewer.locator(`[data-testid=publish-row][data-student="${student.fullName}"]`).getByTestId("publish-status")).toContainText("Ready");
 });
