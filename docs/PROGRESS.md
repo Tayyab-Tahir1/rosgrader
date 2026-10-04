@@ -400,3 +400,24 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   (empty), and an unauthenticated POST to the upload route redirects to login. Safe mode is still forced.
 - The user was emailed the upload steps for the Task 1/2/3.1 sheets.
 - **Follow-up**: a font fetch at build time can fail the update; consider self-hosting the fonts (`next/font/local`).
+
+## 2026-10-04 — S26b grade column and grader email links — ACCEPTED, merged (PR #34)
+- **Trigger**: the user's first real dry run on v0.14.0 (Task 1) showed 0 grades and 51 unmatched graders. The supervisor
+  then parsed all three real sheets locally against a copy of the live DB (real files kept in the session scratchpad only, then deleted) and found more shapes:
+  - Task 1's Numeric grade column is "Total" and the .xlsx has empty trailing cells;
+  - Task 2's Numeric headers are Estonian, its timestamps are empty in the export, and it has a "Bonus" column;
+  - TalTech email aliases differ from account emails.
+  The worker built synthetic fixtures for each.
+- **Built**:
+  - grade-column detection (never Bonus);
+  - pairing without timestamps (email + code, then row position when the codes agree);
+  - code padding;
+  - grader email links (migration 0024: email → user or same-course pending grader, admin-only, audited, in the fingerprint, moved on claim);
+  - `users.email_vouched` (0025, strict backfill). An email matches by itself only when vouched (Microsoft, or equal to an admin-typed invite email). Otherwise a sign-in creates an admin **suggestion** (Link/Dismiss).
+  - Microsoft `findUser` matches a stored email only when vouched (closes an older UPN-capture). A refused Microsoft sign-in leaves `auth.ms_upn_needed` for the admin.
+- **Evidence (supervisor, fresh checkout merged with main, at 870d875)**: deploy 247 · release 22 · lint/typecheck ·
+  1850 tests ✓ (also at 3 clock dates) · build ✓ · e2e 136 + 8 · CI green. Real sheets on a DB copy:
+  - Task 1: 50 imported, 43 graded. Its Numeric tab itself stops 7 rows early.
+  - Task 2: 52, all graded. Task 3.1: 49, all graded.
+  - 0 unmatched graders after 9 links; a re-import is all unchanged.
+- **Review (Opus)**: 60d686b FIX-FIRST (HIGH: first-sign-in attach trusted the editable Moodle email). Fixed. 255455c and 870d875 MERGE-READY.
