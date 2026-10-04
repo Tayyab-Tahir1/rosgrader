@@ -68,17 +68,19 @@ or carry oversized merged ranges are refused before they are opened (the grading
 
 **Matching — never guessed.** Students by their stored 6-digit code only; a row whose code matches nobody is not
 imported and is listed on the task (and counted on the Import/Export badge). Graders by email; then by an exact
-6-digit grader code, but only on a row without an email (a code that belongs to someone whose email is not the
-row's is listed as "matched by code only — confirm" and never attributed); then by a pending grader's name (their
+6-digit grader code, but only on a row without an email (attributed, and listed as "matched by code (no email)" so
+you can check it; a code that belongs to someone whose email is not the row's is listed as "matched by code only —
+confirm" and never attributed); then by a pending grader's name (their
 rows move to them when they claim the invite); otherwise the row is kept under the sheet's grader email and listed as
 an unmatched grader. Graders see such a grader as "Another grader (not in the app)", never the email. Running again
 changes nothing; a row edited in the sheet updates its entry.
 
-**The sheet is authoritative for its own rows.** A sync removes the rows it imported earlier that the sheet no longer
-has (deleted, or corrected so they became a different submission) — only rows from that same sheet id; a row still in
-the sheet stays even if its student no longer matches. An upload does the same for the task's earlier uploads; the
-dry run lists them under "to remove". A row belongs to whichever source wrote it last: a row first uploaded and
-later found unchanged in the sheet stays an upload row. Safety: a sheet that comes back with no responses changes
+**The sheet is authoritative for its own rows.** A sync takes over every row it finds — rows an upload brought
+first, or rows from an earlier linked sheet (relinking to a copy) — and removes the task's sheet rows whose key the
+sheet no longer has (deleted, or corrected so they became a different submission). An upload does the same for the
+task's upload rows and takes over the rows it contains. Neither removes rows of the other kind that it does not
+contain, and a row still in the sheet stays even if its student no longer matches; the dry run lists removals under
+"to remove". So the usual rollout — upload first, link the sheet later — ends with the sheet in charge. Safety: a sheet that comes back with no responses changes
 nothing, and a sync that would remove most of the sheet's rows (3 or more), or where most rows could not be read,
 is refused and shown on the task — tick **Allow removing many** and Sync now if the sheet is right. **Clear imported gradings for this task** (Task →
 Settings → Past grading, type the task's title) removes all of them, audited as `history.clear_responses`. When a student was graded more than once on a task, the latest is the result and the

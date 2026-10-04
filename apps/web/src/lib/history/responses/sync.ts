@@ -80,6 +80,10 @@ function unmatchedOf(plan: ResponsesPlan, parsed: ParsedResponses): SheetSyncUnm
     if (!matched.has(key)) out.push({ key, row: s.row, reason: "student", text: `student code “${s.studentCodeRaw || "—"}”` });
   }
   for (const e of plan.entries) {
+    if (e.grader.kind === "user" && e.grader.byCodeOnly) {
+      out.push({ key: e.rowKey, row: e.row, reason: "code_no_email", text: `matched ${e.grader.name} by grader code (no email)` });
+      continue;
+    }
     if (e.grader.kind !== "label") continue;
     const g = e.grader;
     out.push(
@@ -130,7 +134,7 @@ export async function syncTaskFromSheet(
         const stored = tx
           .select({ n: count() })
           .from(sheetGradings)
-          .where(and(eq(sheetGradings.taskId, taskId), eq(sheetGradings.source, source.kind), eq(sheetGradings.sourceRef, source.ref)))
+          .where(and(eq(sheetGradings.taskId, taskId), eq(sheetGradings.source, source.kind)))
           .get()?.n ?? 0;
         const refusal = by.allowMassRemoval ? null : massRemoval(plan, parsed, stored);
         if (refusal) throw new DomainError("mass_removal", refusal);

@@ -34,7 +34,7 @@ describe("responses sheet → plan → apply", () => {
       [{ kind: "user", userId: w.alpha.id, name: "Grader Alpha" }, false],
       [{ kind: "pending", pendingGraderId: w.helper.id, name: "Outside Helper" }, true],
     ]);
-    expect(byStudent(w.s2.id)[0].grader).toEqual({ kind: "user", userId: w.bravo.id, name: "Grader Bravo" });
+    expect(byStudent(w.s2.id)[0].grader).toEqual({ kind: "user", userId: w.bravo.id, name: "Grader Bravo", byCodeOnly: true });
     expect(p.samples.unmatchedStudent).toEqual([expect.stringContaining("199999")]);
     expect(p.samples.duplicates).toEqual([expect.stringContaining("100001")]);
   });
@@ -184,14 +184,47 @@ describe("the sheet is authoritative for its own rows (H2)", () => {
     expect(db.select().from(sheetGradings).where(eq(sheetGradings.studentId, w.s2.id)).all()).toHaveLength(1);
   });
 
-  it("removes only rows of the same source: an upload never removes a linked sheet's rows, nor the other way", () => {
+  it("an upload and a sheet never remove each other's rows that they do not contain", () => {
     const SHEET = { kind: "sheet" as const, ref: "1SyntheticResponsesSheetTask1abc" };
     run([SYNTHETIC_SUBMISSIONS[0]], SHEET);
-    run([SYNTHETIC_SUBMISSIONS[1]]);
-    expect(run([SYNTHETIC_SUBMISSIONS[1]], { kind: "sheet", ref: "1AnotherSheetIdForTheTask0000" }).plan.counts.remove).toBe(0);
+    expect(run([SYNTHETIC_SUBMISSIONS[1]]).plan.counts.remove).toBe(0);
+    expect(run([SYNTHETIC_SUBMISSIONS[0]], SHEET).plan.counts.remove).toBe(0);
     expect(db.select().from(sheetGradings).all()).toHaveLength(2);
-    const p = planResponses(db, w.admin, w.t1.id, parsed([SYNTHETIC_SUBMISSIONS[3]]), SHEET);
-    expect(p.counts.remove).toBe(1);
+  });
+
+  it("upload first, link the sheet later: the sync takes the rows over, so a row deleted from the sheet is removed", () => {
+    const SHEET = { kind: "sheet" as const, ref: "1SyntheticResponsesSheetTask1abc" };
+    run(SYNTHETIC_SUBMISSIONS);
+    const takeover = run(SYNTHETIC_SUBMISSIONS, SHEET);
+    expect(takeover.applied).toMatchObject({ created: 0, updated: 4, unchanged: 0, removed: 0 });
+    expect(db.select().from(sheetGradings).all().every((r) => r.source === "sheet" && r.sourceRef === SHEET.ref)).toBe(true);
+    expect(run(SYNTHETIC_SUBMISSIONS, SHEET).applied).toMatchObject({ updated: 0, unchanged: 4 });
+    const deleted = run(SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 2), SHEET);
+    expect(deleted.applied).toMatchObject({ created: 0, updated: 0, unchanged: 3, removed: 1 });
+    expect(db.select().from(sheetGradings).all()).toHaveLength(3);
+  });
+
+  it("relinking to a copied sheet takes the old sheet's rows over (no duplicates) and removes the one it no longer has", () => {
+    run(SYNTHETIC_SUBMISSIONS, { kind: "sheet", ref: "1SyntheticResponsesSheetTask1abc" });
+    const COPY = { kind: "sheet" as const, ref: "1CopyOfTheResponsesSheet00000" };
+    const out = run(SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 0), COPY);
+    expect(out.applied).toMatchObject({ created: 0, updated: 3, removed: 1 });
+    const rows = db.select().from(sheetGradings).all();
+    expect(rows).toHaveLength(3);
+    expect(rows.every((r) => r.sourceRef === COPY.ref)).toBe(true);
+  });
+
+  it("an upload over sheet rows takes over the rows it contains", () => {
+    run(SYNTHETIC_SUBMISSIONS, { kind: "sheet", ref: "1SyntheticResponsesSheetTask1abc" });
+    expect(run(SYNTHETIC_SUBMISSIONS).applied).toMatchObject({ updated: 4, removed: 0 });
+    expect(db.select().from(sheetGradings).all().every((r) => r.source === "upload")).toBe(true);
+  });
+
+  it("a code match on a row without an email is attributed, and flagged so the admin sees it", () => {
+    const p = planResponses(db, w.admin, w.t1.id, parsed(SYNTHETIC_SUBMISSIONS), SOURCE);
+    expect(p.entries.find((e) => e.studentId === w.s2.id)?.grader).toEqual({ kind: "user", userId: w.bravo.id, name: "Grader Bravo", byCodeOnly: true });
+    expect(p.counts.codeNoEmail).toBe(1);
+    expect(p.samples.codeNoEmail).toEqual([expect.stringContaining("matched Grader Bravo by grader code (no email)")]);
   });
 
   it("the removals are part of the dry run's fingerprint", () => {

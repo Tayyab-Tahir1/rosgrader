@@ -25,6 +25,7 @@ export function syncAttention(db: Reader, courseId: number): UnmatchedByTask[] {
     .where(and(eq(tasks.courseId, courseId), isNull(tasks.removedAt), isNotNull(tasks.responsesSheetId)))
     .orderBy(tasks.sortOrder, tasks.id)
     .all()
-    .map((r) => ({ taskId: r.taskId, taskTitle: r.taskTitle, ok: r.ok, unmatched: r.unmatched?.length ?? 0 }))
+    // "code_no_email" rows were attributed (listed for a check): only rows that need action count
+    .map((r) => ({ taskId: r.taskId, taskTitle: r.taskTitle, ok: r.ok, unmatched: (r.unmatched ?? []).filter((u) => u.reason !== "code_no_email").length }))
     .filter((r) => !r.ok || r.unmatched > 0);
 }

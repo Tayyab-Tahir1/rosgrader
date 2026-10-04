@@ -4,7 +4,7 @@ import type { Db } from "@/lib/db/db";
 import { allocations, courses, tasks, users } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { parseResponsesSheet } from "./parse";
-import { applyResponses, planResponses, responsesFingerprint } from "./plan";
+import { applyResponses, planResponses, responsesFingerprint, UPLOAD_REF } from "./plan";
 import { SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
 import { responsesWorld } from "./testing/world";
 import { myPastGradings, pastGradingsOfStudent } from "./visible";
@@ -18,7 +18,7 @@ describe("who sees imported past gradings", () => {
     db = memoryDb();
     w = responsesWorld(db);
     const parsed = parseResponsesSheet(syntheticResponsesSheet(SYNTHETIC_SUBMISSIONS));
-    const source = { kind: "upload" as const, ref: "d".repeat(64) };
+    const source = { kind: "upload" as const, ref: UPLOAD_REF };
     applyResponses(db, w.admin, w.t1.id, parsed, source, { fingerprint: responsesFingerprint(planResponses(db, w.admin, w.t1.id, parsed, source)) });
   });
 
@@ -78,7 +78,7 @@ describe("who sees imported past gradings", () => {
 
   it("graders never see the raw email of a grader who is not in the app; admins do", () => {
     const parsed = parseResponsesSheet(syntheticResponsesSheet([{ ...SYNTHETIC_SUBMISSIONS[1], at: "20/03/2026 10:00:00", email: "unknown.peer@example.test", graderCode: "" }]));
-    const source = { kind: "upload" as const, ref: "upload-2" };
+    const source = { kind: "sheet" as const, ref: "1SyntheticResponsesSheetTask1abc" };
     applyResponses(db, w.admin, w.t1.id, parsed, source, { fingerprint: responsesFingerprint(planResponses(db, w.admin, w.t1.id, parsed, source)) });
     allocate(w.t2.id, w.s2.id, w.charlie.id);
     const seen = pastGradingsOfStudent(db, asGrader(w.charlie.id), w.s2.id);

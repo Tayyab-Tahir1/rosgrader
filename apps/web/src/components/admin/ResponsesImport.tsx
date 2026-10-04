@@ -120,12 +120,13 @@ export function ResponsesImport({ disabled, tasks }: { disabled: boolean; tasks:
               <strong>Dry run — nothing was written.</strong>
             )}{" "}
             {c.rows} rows · {c.matched} matched · {c.unmatchedStudent} unmatched student · {c.unmatchedGrader} unmatched grader · {c.codeOnly} matched by
-            code only · {c.duplicates} earlier gradings · {c.noGrade} without a grade · {c.create} to add, {c.update} to update, {c.unchanged}{" "}
+            code only · {c.codeNoEmail} matched by code (no email) · {c.duplicates} earlier gradings · {c.noGrade} without a grade · {c.create} to add, {c.update} to update, {c.unchanged}{" "}
             unchanged, {c.remove} to remove.
           </p>
           <Samples title="Unmatched students (not imported)" rows={summary.samples.unmatchedStudent} />
           <Samples title="Unmatched graders (kept under the sheet's name)" rows={summary.samples.unmatchedGrader} />
           <Samples title="Matched by grader code only — confirm (kept under the sheet's email, not attributed)" rows={summary.samples.codeOnly} />
+          <Samples title="Matched by grader code on rows without an email (attributed — check)" rows={summary.samples.codeNoEmail} />
           <Samples title="No longer in the sheet (removed on Apply)" rows={summary.samples.remove} />
           <Samples title="Graded more than once (the latest is the result)" rows={summary.samples.duplicates} />
           <Samples title="Rows without a grade" rows={summary.samples.noGrade} />

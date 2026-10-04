@@ -22,7 +22,8 @@ import type { ParsedResponses, SheetSubmission } from "./parse";
 type Reader = Pick<Db, "select">;
 
 export type GraderRef =
-  | { kind: "user"; userId: number; name: string }
+  /** `byCodeOnly`: matched by the grader code on a row without an email — attributed, but shown to the admin. */
+  | { kind: "user"; userId: number; name: string; byCodeOnly?: true }
   | { kind: "pending"; pendingGraderId: number; name: string }
   /** Not attributed. `codeMatch`: the row's grader code is this user's, but its email is not theirs — to confirm. */
   | { kind: "label"; label: string; codeMatch?: { userId: number; name: string } };
@@ -70,6 +71,8 @@ export interface ResponsesPlan {
     unmatchedGrader: number;
     /** Grader code matched a user but the row's email is not theirs: kept as a label, listed to confirm. */
     codeOnly: number;
+    /** Attributed by the grader code alone, the row having no email: shown so the admin can check. */
+    codeNoEmail: number;
     duplicates: number;
     noGrade: number;
     skipped: number;
@@ -79,7 +82,7 @@ export interface ResponsesPlan {
     remove: number;
   };
   /** Up to 5 examples per category, as short text. */
-  samples: { unmatchedStudent: string[]; unmatchedGrader: string[]; codeOnly: string[]; duplicates: string[]; noGrade: string[]; skipped: string[]; remove: string[] };
+  samples: { unmatchedStudent: string[]; unmatchedGrader: string[]; codeOnly: string[]; codeNoEmail: string[]; duplicates: string[]; noGrade: string[]; skipped: string[]; remove: string[] };
   entries: PlannedGrading[];
   removals: PlannedRemoval[];
 }
@@ -106,7 +109,7 @@ function graderMatcher(db: Reader, courseId: number) {
     // a grader code is typed by hand: only an exact 6-digit code of exactly one user, and only when no email says otherwise
     const hits = s.graderCode && GRADER_CODE.test(s.graderCode) ? (byCode.get(s.graderCode) ?? []) : [];
     const byCodeUser = hits.length === 1 ? hits[0] : null;
-    if (byCodeUser && !s.graderEmail) return { kind: "user", userId: byCodeUser.id, name: byCodeUser.fullName };
+    if (byCodeUser && !s.graderEmail) return { kind: "user", userId: byCodeUser.id, name: byCodeUser.fullName, byCodeOnly: true };
     // A pending grader has only the workbook's name: compare with the email's local part ("outside.helper@…").
     const local = s.graderEmail ? foldName(s.graderEmail.split("@")[0]) : "";
     const named = local ? pending.filter((p) => p.nameKey === local) : [];
@@ -125,9 +128,12 @@ const sample = (list: string[], text: string) => {
 
 type Stored = typeof sheetGradings.$inferSelect;
 
-function sameAsStored(e: PlannedGrading, row: Stored): boolean {
+/** Unchanged only when the row is already this source's: a sync takes over what an upload (or another sheet) brought. */
+function sameAsStored(e: PlannedGrading, row: Stored, source: ResponsesSource): boolean {
   const g = e.grader;
   return (
+    row.source === source.kind &&
+    row.sourceRef === source.ref &&
     row.studentId === e.studentId &&
     row.graderUserId === (g.kind === "user" ? g.userId : null) &&
     row.pendingGraderId === (g.kind === "pending" ? g.pendingGraderId : null) &&
@@ -162,6 +168,7 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
     unmatchedStudent: 0,
     unmatchedGrader: 0,
     codeOnly: 0,
+    codeNoEmail: 0,
     duplicates: 0,
     noGrade: 0,
     skipped: parsed.skipped.length,
@@ -174,6 +181,7 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
     unmatchedStudent: [],
     unmatchedGrader: [],
     codeOnly: [],
+    codeNoEmail: [],
     duplicates: [],
     noGrade: [],
     skipped: parsed.skipped.slice(0, SAMPLES).map((s) => `row ${s.row}: ${s.reason}`),
@@ -189,6 +197,9 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
     if (grader.kind === "label" && grader.codeMatch) {
       counts.codeOnly += 1;
       sample(samples.codeOnly, `row ${s.row}: ${grader.label} — grader code of ${grader.codeMatch.name}, matched by code only — confirm`);
+    } else if (grader.kind === "user" && grader.byCodeOnly) {
+      counts.codeNoEmail += 1;
+      sample(samples.codeNoEmail, `row ${s.row}: matched ${grader.name} by grader code (no email) — check`);
     } else if (grader.kind === "label") {
       counts.unmatchedGrader += 1;
       sample(samples.unmatchedGrader, `row ${s.row}: ${grader.label}`);
@@ -232,15 +243,16 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
       sample(samples.duplicates, `row ${e.row}: student ${e.studentName} (code ${byCodeOf(roster, e.studentId)}) graded more than once`);
     }
     const row = stored.get(e.rowKey);
-    e.action = !row ? "create" : sameAsStored(e, row) ? "unchanged" : "update";
+    e.action = !row ? "create" : sameAsStored(e, row, source) ? "unchanged" : "update";
     counts[e.action] += 1;
   }
-  // The sheet is authoritative for the rows it brought: those of the same source whose key it no longer has are
-  // removed. A row still in the sheet stays even when its student no longer matches (a roster or code change).
+  // The sheet is authoritative for the task's rows of its kind (any earlier sheet id: a relink to a copy takes them
+  // over; every upload of the task): those whose key it no longer has are removed. A row still in the sheet stays
+  // even when its student no longer matches (a roster or code change). Rows of the other kind are never removed here.
   const kept = seenKeys;
   const names = new Map(roster.map((r) => [r.id, r.fullName]));
   const removals: PlannedRemoval[] = [...stored.values()]
-    .filter((r) => r.source === source.kind && r.sourceRef === source.ref && !kept.has(r.rowKey))
+    .filter((r) => r.source === source.kind && !kept.has(r.rowKey))
     .sort((a, b) => a.gradedAt.getTime() - b.gradedAt.getTime() || a.rowKey.localeCompare(b.rowKey))
     .map((r) => ({ rowKey: r.rowKey, studentName: names.get(r.studentId) ?? `student #${r.studentId}`, gradedAt: r.gradedAt.getTime() }));
   counts.remove = removals.length;
@@ -297,7 +309,7 @@ export function writePlan(tx: Pick<Db, "insert" | "update" | "delete">, plan: Re
   }
   for (const r of plan.removals) {
     tx.delete(sheetGradings)
-      .where(and(eq(sheetGradings.taskId, plan.taskId), eq(sheetGradings.rowKey, r.rowKey), eq(sheetGradings.source, plan.source.kind), eq(sheetGradings.sourceRef, plan.source.ref)))
+      .where(and(eq(sheetGradings.taskId, plan.taskId), eq(sheetGradings.rowKey, r.rowKey), eq(sheetGradings.source, plan.source.kind)))
       .run();
     applied.removed += 1;
   }

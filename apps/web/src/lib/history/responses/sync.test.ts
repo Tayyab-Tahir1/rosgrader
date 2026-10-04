@@ -40,7 +40,10 @@ describe("syncing a task's linked responses sheet", () => {
     expect(db.select().from(sheetGradings).all()).toHaveLength(4);
     const status = db.select().from(sheetSyncs).where(eq(sheetSyncs.taskId, w.t1.id)).get();
     expect(status).toMatchObject({ ok: true, error: null, counts: expect.objectContaining({ unmatchedStudent: 1, created: 4 }) });
-    expect(status?.unmatched).toEqual([{ key: expect.any(String), row: 6, reason: "student", text: "student code “199999”" }]);
+    expect(status?.unmatched).toEqual([
+      { key: expect.any(String), row: 3, reason: "code_no_email", text: "matched Grader Bravo by grader code (no email)" },
+      { key: expect.any(String), row: 6, reason: "student", text: "student code “199999”" },
+    ]);
     const a = db.select().from(auditLog).where(eq(auditLog.action, "history.sync_responses")).get();
     expect(a).toMatchObject({ actorId: w.admin.id, target: `task:${w.t1.id}`, meta: expect.objectContaining({ trigger: "manual", created: 4 }) });
   });
@@ -167,5 +170,24 @@ describe("syncing a task's linked responses sheet", () => {
     const out = await syncTaskFromSheet(db, { readTabs: vi.fn(async () => ({ responses: broken, numeric })) }, { actor: null, trigger: "nightly" }, w.t1.id, night);
     expect(out).toEqual({ ok: false, error: expect.stringContaining("Most rows of the sheet could not be read") });
     expect(db.select().from(sheetGradings).all()).toHaveLength(4);
+  });
+
+  it("lists a code match on a row without an email, attributed, for the admin to check", async () => {
+    await syncTaskFromSheet(db, { readTabs: reader() }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    const status = db.select().from(sheetSyncs).where(eq(sheetSyncs.taskId, w.t1.id)).get();
+    expect(status?.unmatched).toContainEqual({ key: expect.any(String), row: 3, reason: "code_no_email", text: "matched Grader Bravo by grader code (no email)" });
+    expect(db.select().from(sheetGradings).where(eq(sheetGradings.studentId, w.s2.id)).get()?.graderUserId).toBe(w.bravo.id);
+  });
+
+  it("a sync takes over an earlier upload's rows; a row later deleted from the sheet is removed", async () => {
+    const upload = { kind: "upload" as const, ref: "upload" };
+    const all = parseResponsesSheet(syntheticResponsesSheet());
+    applyResponses(db, w.admin, w.t1.id, all, upload, { fingerprint: responsesFingerprint(planResponses(db, w.admin, w.t1.id, all, upload)) });
+    expect(await syncTaskFromSheet(db, { readTabs: reader() }, { actor: null, trigger: "nightly" }, w.t1.id, night)).toMatchObject({ ok: true, applied: { updated: 4 } });
+    const fewer = SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 2);
+    expect(await syncTaskFromSheet(db, { readTabs: reader(fewer) }, { actor: null, trigger: "nightly" }, w.t1.id, night)).toMatchObject({
+      ok: true,
+      applied: { created: 0, updated: 0, unchanged: 3, removed: 1 },
+    });
   });
 });

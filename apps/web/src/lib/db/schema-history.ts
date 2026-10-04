@@ -127,8 +127,11 @@ export interface SheetSyncUnmatched {
   /** The submission's row key (row numbers of the two tabs can collide). */
   key: string;
   row: number;
-  /** "code_only": the grader code is a user's but the row's email is not — listed to confirm, never attributed. */
-  reason: "student" | "grader" | "code_only";
+  /**
+   * "code_only": the grader code is a user's but the row's email is not — listed to confirm, never attributed.
+   * "code_no_email": attributed by the grader code on a row without an email — listed so the admin can check.
+   */
+  reason: "student" | "grader" | "code_only" | "code_no_email";
   text: string;
 }
 

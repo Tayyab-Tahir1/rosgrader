@@ -3,7 +3,7 @@ import type { Db } from "@/lib/db/db";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { pairCounts, priorGradings } from "@/lib/allocation/rotation";
 import { parseResponsesSheet } from "./parse";
-import { applyResponses, planResponses, responsesFingerprint } from "./plan";
+import { applyResponses, planResponses, responsesFingerprint, UPLOAD_REF } from "./plan";
 import { SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
 import { responsesWorld } from "./testing/world";
 
@@ -17,7 +17,7 @@ describe("imported sheet gradings count for rotation (graded this student before
     w = responsesWorld(db);
     const rows = [...SYNTHETIC_SUBMISSIONS, { ...SYNTHETIC_SUBMISSIONS[1], at: "20/03/2026 10:00:00", email: "someone.else@example.test", graderCode: "777777" }];
     const parsed = parseResponsesSheet(syntheticResponsesSheet(rows));
-    const source = { kind: "upload" as const, ref: "c".repeat(64) };
+    const source = { kind: "upload" as const, ref: UPLOAD_REF };
     applyResponses(db, w.admin, w.t1.id, parsed, source, { fingerprint: responsesFingerprint(planResponses(db, w.admin, w.t1.id, parsed, source)) });
   });
 

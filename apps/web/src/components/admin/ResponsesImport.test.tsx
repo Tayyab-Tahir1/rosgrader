@@ -21,11 +21,12 @@ class BrowserLikeFormData extends FormData {
 }
 
 const FP = "b".repeat(64);
-const counts = { rows: 5, matched: 3, unmatchedStudent: 1, unmatchedGrader: 1, codeOnly: 1, duplicates: 1, noGrade: 1, skipped: 0, create: 3, update: 0, unchanged: 0, remove: 2 };
+const counts = { rows: 5, matched: 3, unmatchedStudent: 1, unmatchedGrader: 1, codeOnly: 1, codeNoEmail: 1, duplicates: 1, noGrade: 1, skipped: 0, create: 3, update: 0, unchanged: 0, remove: 2 };
 const samples = {
   unmatchedStudent: ["row 6: student code “199999”"],
   unmatchedGrader: ["row 3: <script>alert(1)</script>"],
   codeOnly: ["row 4: x@example.test — grader code of Grader Bravo, matched by code only — confirm"],
+  codeNoEmail: ["row 5: matched Grader Charlie by grader code (no email) — check"],
   duplicates: [],
   noGrade: [],
   skipped: [],
@@ -64,6 +65,8 @@ describe("ResponsesImport", () => {
     expect(shown).toHaveTextContent("1 unmatched student");
     expect(shown).toHaveTextContent("1 matched by code only");
     expect(shown).toHaveTextContent("2 to remove");
+    expect(shown).toHaveTextContent("1 matched by code (no email)");
+    expect(shown).toHaveTextContent("matched Grader Charlie by grader code (no email)");
     expect(shown).toHaveTextContent("matched by code only — confirm");
     expect(shown).toHaveTextContent("no longer in the sheet");
     expect(shown).toHaveTextContent("<script>alert(1)</script>"); // cell text is shown as text, never markup

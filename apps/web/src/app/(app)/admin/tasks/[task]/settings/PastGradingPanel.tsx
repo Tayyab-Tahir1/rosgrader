@@ -20,6 +20,7 @@ export interface PastGradingStatus {
 function unmatchedText(u: SheetSyncUnmatched): string {
   if (u.reason === "student") return `${u.text} — not imported (no student with that code)`;
   if (u.reason === "code_only") return `${u.text} — kept under the sheet's email, not attributed`;
+  if (u.reason === "code_no_email") return `${u.text} — attributed; check it is right`;
   return `grader “${u.text}” — kept under the sheet's name`;
 }
 
@@ -81,7 +82,7 @@ export function PastGradingPanel({ taskId, readOnly, linked, serviceAccount, sto
         {status && status.unmatched.length > 0 && (
           <details className="rounded-[var(--panel-radius)] border border-rule" open={status.unmatched.length <= 10}>
             <summary className="px-3 py-2 font-medium">
-              Unmatched rows <span className="font-mono text-xs text-ink-3">{status.unmatched.length}</span>
+              Rows to check <span className="font-mono text-xs text-ink-3">{status.unmatched.length}</span>
             </summary>
             <ul className="grid max-h-60 gap-0.5 overflow-y-auto border-t border-rule px-3 py-2 text-xs text-ink-2">
               {status.unmatched.map((u, i) => (

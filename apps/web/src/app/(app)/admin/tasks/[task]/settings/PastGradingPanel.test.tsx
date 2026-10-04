@@ -28,6 +28,7 @@ describe("Task settings → Past grading", () => {
           unmatched: [
             { key: "a", row: 6, reason: "grader", text: "<img src=x onerror=alert(1)>" },
             { key: "b", row: 6, reason: "code_only", text: "x@example.test — grader code of Grader Bravo (matched by code only — confirm)" },
+            { key: "c", row: 7, reason: "code_no_email", text: "matched Grader Charlie by grader code (no email)" },
           ],
         }}
       />,
@@ -36,6 +37,7 @@ describe("Task settings → Past grading", () => {
     expect(screen.getByText(/onerror=alert/)).toBeInTheDocument();
     expect(document.querySelector("img")).toBeNull();
     expect(screen.getByText(/matched by code only — confirm/)).toHaveTextContent("kept under the sheet's email, not attributed");
+    expect(screen.getByText(/by grader code \(no email\)/)).toHaveTextContent("attributed; check it is right");
   });
 
   it("Clear asks for the task's title, and only when something is stored", () => {
