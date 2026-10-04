@@ -1,10 +1,12 @@
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { auditLog, sheetGradings, sheetSyncs, tasks } from "@/lib/db/schema";
 import { SheetsApiError } from "@/lib/google/sheets";
 import { tallinnTime } from "@/lib/notify/grade-by";
 import { memoryDb, testEnv } from "@/test/helpers";
+import { parseResponsesSheet } from "./parse";
+import { applyResponses, planResponses, responsesFingerprint } from "./plan";
 import { syncDueTasks, syncTaskFromSheet } from "./sync";
 import { SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
 import { responsesWorld } from "./testing/world";
@@ -15,6 +17,10 @@ describe("syncing a task's linked responses sheet", () => {
   let db: Db;
   let w: ReturnType<typeof responsesWorld>;
   const night = tallinnTime("2026-09-10", 3, 0);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   beforeEach(() => {
     testEnv();
@@ -34,7 +40,7 @@ describe("syncing a task's linked responses sheet", () => {
     expect(db.select().from(sheetGradings).all()).toHaveLength(4);
     const status = db.select().from(sheetSyncs).where(eq(sheetSyncs.taskId, w.t1.id)).get();
     expect(status).toMatchObject({ ok: true, error: null, counts: expect.objectContaining({ unmatchedStudent: 1, created: 4 }) });
-    expect(status?.unmatched).toEqual([{ row: 6, reason: "student", text: "student code “199999”" }]);
+    expect(status?.unmatched).toEqual([{ key: expect.any(String), row: 6, reason: "student", text: "student code “199999”" }]);
     const a = db.select().from(auditLog).where(eq(auditLog.action, "history.sync_responses")).get();
     expect(a).toMatchObject({ actorId: w.admin.id, target: `task:${w.t1.id}`, meta: expect.objectContaining({ trigger: "manual", created: 4 }) });
   });
@@ -93,5 +99,51 @@ describe("syncing a task's linked responses sheet", () => {
     expect(out).toEqual({ ok: false, error: "The database was busy — the next run retries." });
     expect(db.select().from(sheetSyncs).where(eq(sheetSyncs.taskId, w.t1.id)).get()).toMatchObject({ ok: false });
   });
-});
 
+  it("lists code-only grader matches to confirm, never attributing them", async () => {
+    const rows = SYNTHETIC_SUBMISSIONS.map((r, i) => (i === 1 ? { ...r, email: "someone.else@example.test" } : r));
+    const out = await syncTaskFromSheet(db, { readTabs: reader(rows) }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    expect(out).toMatchObject({ ok: true });
+    const status = db.select().from(sheetSyncs).where(eq(sheetSyncs.taskId, w.t1.id)).get();
+    expect(status?.unmatched).toContainEqual({ key: expect.any(String), row: 3, reason: "code_only", text: "someone.else@example.test — grader code of Grader Bravo (matched by code only — confirm)" });
+    expect(db.select().from(sheetGradings).where(eq(sheetGradings.studentId, w.s2.id)).get()).toMatchObject({ graderUserId: null, graderLabel: "someone.else@example.test" });
+  });
+
+  it("unmatched rows are keyed by submission, not by row number (the two tabs' row numbers collide)", async () => {
+    const tabs = syntheticResponsesSheet([SYNTHETIC_SUBMISSIONS[0], SYNTHETIC_SUBMISSIONS[4]]);
+    const like = (at: string, code: string) => tabs.responses[1].map((c, i) => (i === 0 ? at : i === 3 ? code : c));
+    // responses rows 2–4 all match; the 199999 grading exists only in Numeric, where it is row 4 (after the Weights row)
+    const responses = [tabs.responses[0], tabs.responses[1], like("20/03/2026 10:00:00", "100002"), like("21/03/2026 10:00:00", "100003")];
+    const readTabs = vi.fn(async () => ({ responses, numeric: tabs.numeric }));
+    await syncTaskFromSheet(db, { readTabs }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    const unmatched = db.select().from(sheetSyncs).where(eq(sheetSyncs.taskId, w.t1.id)).get()?.unmatched ?? [];
+    expect(unmatched.map((u) => [u.row, u.text])).toEqual([[4, "student code “199999”"]]);
+  });
+
+  it("removes rows this sheet no longer has — only its own; an empty sheet changes nothing", async () => {
+    await syncTaskFromSheet(db, { readTabs: reader() }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    const upload = { kind: "upload" as const, ref: "upload" };
+    const extra = parseResponsesSheet(syntheticResponsesSheet([{ ...SYNTHETIC_SUBMISSIONS[0], at: "01/03/2026 08:00:00" }]));
+    applyResponses(db, w.admin, w.t1.id, extra, upload, { fingerprint: responsesFingerprint(planResponses(db, w.admin, w.t1.id, extra, upload)) });
+    expect(db.select().from(sheetGradings).all()).toHaveLength(5);
+
+    const fewer = SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 2);
+    expect(await syncTaskFromSheet(db, { readTabs: reader(fewer) }, { actor: null, trigger: "nightly" }, w.t1.id, night)).toMatchObject({ ok: true, applied: { removed: 1 } });
+    expect(db.select().from(sheetGradings).all()).toHaveLength(4); // the upload's row stays
+
+    const empty = await syncTaskFromSheet(db, { readTabs: reader([]) }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    expect(empty).toEqual({ ok: false, error: "The sheet has no responses — nothing was changed." });
+    expect(db.select().from(sheetGradings).all()).toHaveLength(4);
+  });
+
+  it("the failure text names the real error class", async () => {
+    const run = (error: unknown) =>
+      syncTaskFromSheet(db, { readTabs: vi.fn(async () => { throw error; }) }, { actor: null, trigger: "nightly" }, w.t1.id, night);
+    expect(await run(new TypeError("fetch failed"))).toEqual({ ok: false, error: "Google Sheets could not be reached." });
+    expect(await run(Object.assign(new Error("timeout"), { name: "TimeoutError" }))).toEqual({ ok: false, error: "Google Sheets could not be reached." });
+    expect(await run(new SheetsApiError(502, "Unexpected Sheets payload"))).toEqual({ ok: false, error: "Google Sheets refused the request (HTTP 502)." });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await run(new RangeError("boom"))).toEqual({ ok: false, error: "The responses sheet could not be read (unexpected error) — see the server log." });
+    expect(spy).toHaveBeenCalled();
+  });
+});

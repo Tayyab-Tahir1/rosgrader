@@ -6,8 +6,8 @@ import { courses, type SheetSyncUnmatched, sheetSyncs, tasks } from "@/lib/db/sc
 import { SheetsApiError } from "@/lib/google/sheets";
 import { tallinnDay } from "@/lib/notify/grade-by";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
-import { parseResponsesSheet, ResponsesSheetError } from "./parse";
-import { computeResponsesPlan, type ResponsesApplyResult, type ResponsesPlan, writePlan } from "./plan";
+import { type ParsedResponses, parseResponsesSheet, ResponsesSheetError } from "./parse";
+import { computeResponsesPlan, type ResponsesApplyResult, type ResponsesPlan, rowKeyOf, writePlan } from "./plan";
 
 /**
  * The linked responses sheet is the main way in (S26): every task with one is synced once a night (Tallinn) and on
@@ -30,9 +30,17 @@ const NIGHT_START = 1;
 const NIGHT_END = 6;
 const MAX_UNMATCHED = 200;
 const DB_BUSY = "The database was busy — the next run retries.";
+const EMPTY_SHEET = "The sheet has no responses — nothing was changed.";
 const MAX_ERROR = 300;
 
-/** A safe, short reason for the task page: never a raw error from the network stack. */
+const NETWORK_ERRORS = new Set(["AbortError", "TimeoutError"]);
+
+/** A network failure (fetch rejects with TypeError; a timeout aborts), as opposed to a bug or a bad sheet. */
+function isNetworkError(error: unknown): boolean {
+  return error instanceof Error && (NETWORK_ERRORS.has(error.name) || (error instanceof TypeError && /fetch failed|network|socket/i.test(error.message)));
+}
+
+/** A safe, short reason for the task page, by the error's class: never a raw error from the network stack. */
 function failureText(error: unknown): string {
   if (error instanceof SheetsApiError) {
     if (error.status === 403) return "The sheet is not shared with the service account (HTTP 403).";
@@ -40,15 +48,29 @@ function failureText(error: unknown): string {
     if (error.status === 500 && /GOOGLE_SA_JSON/.test(error.message)) return NO_SERVICE_ACCOUNT;
     return `Google Sheets refused the request (HTTP ${error.status}).`;
   }
-  if (error instanceof ResponsesSheetError) return error.message.slice(0, MAX_ERROR);
-  return "Google Sheets could not be reached.";
+  if (error instanceof ResponsesSheetError || error instanceof DomainError) return error.message.slice(0, MAX_ERROR);
+  if (isNetworkError(error)) return "Google Sheets could not be reached.";
+  console.error("[responses] sync: unexpected error reading the sheet", error);
+  return "The responses sheet could not be read (unexpected error) — see the server log.";
 }
 
-function unmatchedOf(plan: ResponsesPlan, parsedRows: { row: number; studentCodeRaw: string }[], matchedRows: Set<number>): SheetSyncUnmatched[] {
+function unmatchedOf(plan: ResponsesPlan, parsed: ParsedResponses): SheetSyncUnmatched[] {
+  const matched = new Set(plan.entries.map((e) => e.rowKey));
   const out: SheetSyncUnmatched[] = [];
-  for (const r of parsedRows) if (!matchedRows.has(r.row)) out.push({ row: r.row, reason: "student", text: `student code “${r.studentCodeRaw || "—"}”` });
-  for (const e of plan.entries) if (e.grader.kind === "label") out.push({ row: e.row, reason: "grader", text: e.grader.label });
-  return out.sort((a, b) => a.row - b.row).slice(0, MAX_UNMATCHED);
+  for (const s of parsed.submissions) {
+    const key = rowKeyOf(s);
+    if (!matched.has(key)) out.push({ key, row: s.row, reason: "student", text: `student code “${s.studentCodeRaw || "—"}”` });
+  }
+  for (const e of plan.entries) {
+    if (e.grader.kind !== "label") continue;
+    const g = e.grader;
+    out.push(
+      g.codeMatch
+        ? { key: e.rowKey, row: e.row, reason: "code_only", text: `${g.label} — grader code of ${g.codeMatch.name} (matched by code only — confirm)` }
+        : { key: e.rowKey, row: e.row, reason: "grader", text: g.label },
+    );
+  }
+  return out.sort((a, b) => a.row - b.row || a.key.localeCompare(b.key)).slice(0, MAX_UNMATCHED);
 }
 
 function recordFailure(db: Db, actor: Actor | null, taskId: number, error: string, trigger: string, now: Date): SyncResult {
@@ -79,6 +101,8 @@ export async function syncTaskFromSheet(
   } catch (error) {
     return recordFailure(db, by.actor, taskId, failureText(error), by.trigger, now);
   }
+  // a sheet that came back empty is far more likely a broken link than a course with no gradings: remove nothing
+  if (parsed.submissions.length === 0) return recordFailure(db, by.actor, taskId, EMPTY_SHEET, by.trigger, now);
   const source = { kind: "sheet" as const, ref: task.sheetId };
   try {
     return db.transaction(
@@ -87,7 +111,7 @@ export async function syncTaskFromSheet(
         const plan = computeResponsesPlan(tx, taskId, parsed, source);
         const applied = writePlan(tx, plan, now);
         const counts = { ...plan.counts, ...applied };
-        const unmatched = unmatchedOf(plan, parsed.submissions, new Set(plan.entries.map((e) => e.row)));
+        const unmatched = unmatchedOf(plan, parsed);
         tx.insert(sheetSyncs)
           .values({ taskId, lastRunAt: now, lastSuccessAt: now, ok: true, error: null, counts, unmatched })
           .onConflictDoUpdate({ target: sheetSyncs.taskId, set: { lastRunAt: now, lastSuccessAt: now, ok: true, error: null, counts, unmatched } })

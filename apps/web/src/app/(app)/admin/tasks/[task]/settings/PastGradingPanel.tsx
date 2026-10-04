@@ -1,8 +1,9 @@
 "use client";
 
-import { RefreshCw, TriangleAlert } from "lucide-react";
+import { RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { useActionState } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type { SheetSyncUnmatched } from "@/lib/db/schema";
 import type { SettingsState } from "./actions";
 
@@ -16,6 +17,12 @@ export interface PastGradingStatus {
   unmatched: SheetSyncUnmatched[];
 }
 
+function unmatchedText(u: SheetSyncUnmatched): string {
+  if (u.reason === "student") return `${u.text} — not imported (no student with that code)`;
+  if (u.reason === "code_only") return `${u.text} — kept under the sheet's email, not attributed`;
+  return `grader “${u.text}” — kept under the sheet's name`;
+}
+
 interface Props {
   taskId: number;
   readOnly: boolean;
@@ -25,11 +32,15 @@ interface Props {
   stored: number;
   status: PastGradingStatus | null;
   syncNow: (p: SettingsState, fd: FormData) => Promise<SettingsState>;
+  clear: (p: SettingsState, fd: FormData) => Promise<SettingsState>;
+  /** The title the admin types to confirm Clear. */
+  taskTitle: string;
 }
 
 /** Task settings → "Past grading": the linked responses sheet's nightly sync, its last result and unmatched rows, and Sync now. */
-export function PastGradingPanel({ taskId, readOnly, linked, serviceAccount, stored, status, syncNow }: Props) {
+export function PastGradingPanel({ taskId, readOnly, linked, serviceAccount, stored, status, syncNow, clear, taskTitle }: Props) {
   const [state, action, pending] = useActionState<SettingsState, FormData>(syncNow, {});
+  const [cleared, clearAction, clearing] = useActionState<SettingsState, FormData>(clear, {});
   const c = status?.counts;
   return (
     <section id="past-grading" className="grid gap-3 border-b border-rule px-5 py-5 lg:grid-cols-[18rem_1fr]" aria-labelledby="past-grading-title">
@@ -72,9 +83,9 @@ export function PastGradingPanel({ taskId, readOnly, linked, serviceAccount, sto
               Unmatched rows <span className="font-mono text-xs text-ink-3">{status.unmatched.length}</span>
             </summary>
             <ul className="grid max-h-60 gap-0.5 overflow-y-auto border-t border-rule px-3 py-2 text-xs text-ink-2">
-              {status.unmatched.map((u) => (
-                <li key={`${u.reason}-${u.row}`}>
-                  Row {u.row}: {u.reason === "student" ? `${u.text} — not imported (no student with that code)` : `grader “${u.text}” — kept under the sheet's name`}
+              {status.unmatched.map((u, i) => (
+                <li key={u.key ?? i}>
+                  Row {u.row}: {unmatchedText(u)}
                 </li>
               ))}
             </ul>
@@ -94,6 +105,34 @@ export function PastGradingPanel({ taskId, readOnly, linked, serviceAccount, sto
         {state.ok && (
           <p role="status" className="text-pass">
             {state.ok}
+          </p>
+        )}
+        {stored > 0 && (
+          <details className="rounded-[var(--panel-radius)] border border-rule" data-testid="clear-past-grading">
+            <summary className="px-3 py-2 font-medium">Clear imported gradings for this task</summary>
+            <form action={clearAction} className="grid gap-2 border-t border-rule px-3 py-2">
+              <input type="hidden" name="taskId" value={taskId} />
+              <p className="text-xs text-ink-2">
+                Removes all {stored} imported gradings of this task (from the sheet and from uploads). The next sync or upload brings back what the sheet
+                still has. Type the task&apos;s title to confirm.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input name="confirm" autoComplete="off" className="w-64" aria-label={`Type ${taskTitle} to confirm`} disabled={readOnly} />
+                <Button type="submit" size="sm" variant="outline" disabled={readOnly || clearing}>
+                  <Trash2 aria-hidden /> {clearing ? "Clearing…" : "Clear imported gradings"}
+                </Button>
+              </div>
+            </form>
+          </details>
+        )}
+        {cleared.error && (
+          <p role="alert" className="text-danger">
+            {cleared.error}
+          </p>
+        )}
+        {cleared.ok && (
+          <p role="status" className="text-pass">
+            {cleared.ok}
           </p>
         )}
       </div>

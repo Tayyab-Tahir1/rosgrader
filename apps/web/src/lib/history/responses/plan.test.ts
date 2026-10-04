@@ -2,15 +2,15 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, courses, sheetGradings } from "@/lib/db/schema";
+import { auditLog, courses, sheetGradings, users } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { parseResponsesSheet } from "./parse";
-import { applyResponses, planResponses, responsesFingerprint } from "./plan";
-import { SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
+import { applyResponses, planResponses, type ResponsesSource, responsesFingerprint } from "./plan";
+import { RESPONSE_CRITERIA, SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
 import { responsesWorld } from "./testing/world";
 
 const parsed = (rows = SYNTHETIC_SUBMISSIONS) => parseResponsesSheet(syntheticResponsesSheet(rows));
-const SOURCE = { kind: "upload" as const, ref: "a".repeat(64) };
+const SOURCE = { kind: "upload" as const, ref: "upload" };
 
 describe("responses sheet → plan → apply", () => {
   let db: Db;
@@ -49,20 +49,20 @@ describe("responses sheet → plan → apply", () => {
   });
 
   it("applies in one audited transaction; re-importing changes nothing; a changed row updates its entry", () => {
-    expect(apply().applied).toEqual({ created: 4, updated: 0, unchanged: 0 });
+    expect(apply().applied).toEqual({ created: 4, updated: 0, unchanged: 0, removed: 0 });
     const rows = db.select().from(sheetGradings).all();
     expect(rows).toHaveLength(4);
     expect(rows.find((r) => r.graderUserId === w.alpha.id && r.studentId === w.s1.id)).toMatchObject({
       grade: 72.5,
       commentTeachers: "Borderline on criterion 4.",
       source: "upload",
-      sourceRef: SOURCE.ref,
+      sourceRef: "upload",
     });
     expect(db.select().from(auditLog).where(eq(auditLog.action, "history.import_responses")).all()).toHaveLength(1);
 
-    expect(apply().applied).toEqual({ created: 0, updated: 0, unchanged: 4 });
+    expect(apply().applied).toEqual({ created: 0, updated: 0, unchanged: 4, removed: 0 });
     const changed = SYNTHETIC_SUBMISSIONS.map((s, i) => (i === 1 ? { ...s, grade: 85 } : s));
-    expect(apply(changed).applied).toEqual({ created: 0, updated: 1, unchanged: 3 });
+    expect(apply(changed).applied).toEqual({ created: 0, updated: 1, unchanged: 3, removed: 0 });
     expect(db.select().from(sheetGradings).where(eq(sheetGradings.studentId, w.s2.id)).get()?.grade).toBe(85);
   });
 
@@ -93,6 +93,105 @@ describe("responses sheet → plan → apply", () => {
 
   it("the plan is plain JSON (fingerprintable) and changes with the source", () => {
     expect(JSON.parse(JSON.stringify(plan()))).toEqual(plan());
-    expect(responsesFingerprint(plan())).not.toBe(responsesFingerprint(planResponses(db, w.admin, w.t1.id, parsed(), { kind: "upload", ref: "b".repeat(64) })));
+    expect(responsesFingerprint(plan())).not.toBe(responsesFingerprint(planResponses(db, w.admin, w.t1.id, parsed(), { kind: "sheet", ref: "1SyntheticResponsesSheetTask1abc" })));
+  });
+
+  it("an unchanged re-import notices a change in any stored field, not only the grade", () => {
+    apply();
+    const teachers = SYNTHETIC_SUBMISSIONS.map((s, i) => (i === 0 ? { ...s, commentTeachers: "Changed note." } : s));
+    expect(apply(teachers).applied).toMatchObject({ updated: 1, unchanged: 3 });
+    const answers = teachers.map((s, i) => (i === 0 ? { ...s, answers: ["No", "No", "No"] as [string, string, string] } : s));
+    expect(apply(answers).applied).toMatchObject({ updated: 1, unchanged: 3 });
+    expect(db.select().from(sheetGradings).where(eq(sheetGradings.graderUserId, w.alpha.id)).all().find((r) => r.studentId === w.s1.id)).toMatchObject({
+      commentTeachers: "Changed note.",
+      answers: expect.objectContaining({ [RESPONSE_CRITERIA[0]]: "No" }),
+    });
+  });
+});
+
+describe("grader codes are a weak key (H1): never trusted against a different email", () => {
+  let db: Db;
+  let w: ReturnType<typeof responsesWorld>;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    w = responsesWorld(db);
+  });
+  const plan = (rows: typeof SYNTHETIC_SUBMISSIONS) => planResponses(db, w.admin, w.t1.id, parsed(rows), SOURCE);
+  const row = SYNTHETIC_SUBMISSIONS[1];
+
+  it("email first: the email's user wins over another user's code", () => {
+    const p = plan([{ ...row, email: "grader.alpha@example.test", graderCode: "900002" }]);
+    expect(p.entries[0].grader).toEqual({ kind: "user", userId: w.alpha.id, name: "Grader Alpha" });
+    expect(p.counts).toMatchObject({ codeOnly: 0, unmatchedGrader: 0 });
+  });
+
+  it("an email nobody has plus someone's code is not attributed: kept as a label and listed to confirm", () => {
+    const p = plan([{ ...row, email: "someone.else@example.test", graderCode: "900002" }]);
+    expect(p.entries[0].grader).toEqual({ kind: "label", label: "someone.else@example.test", codeMatch: { userId: w.bravo.id, name: "Grader Bravo" } });
+    expect(p.counts).toMatchObject({ codeOnly: 1, unmatchedGrader: 0 });
+    expect(p.samples.codeOnly).toEqual([expect.stringContaining("matched by code only — confirm")]);
+  });
+
+  it("only a 6-digit code matches: “IAPM 12” (→ 12) or a 7-digit typo match nobody", () => {
+    db.update(users).set({ graderCode: "12" }).where(eq(users.id, w.charlie.id)).run();
+    const p = plan([
+      { ...row, graderCode: "IAPM 12" },
+      { ...row, at: "06/03/2026 09:01:00", graderCode: "9000021" },
+    ]);
+    expect(p.entries.map((e) => e.grader.kind)).toEqual(["label", "label"]);
+    expect(p.counts).toMatchObject({ unmatchedGrader: 2, codeOnly: 0 });
+  });
+
+  it("a code whose digits two users share matches nobody", () => {
+    db.update(users).set({ graderCode: "IAPM900002" }).where(eq(users.id, w.charlie.id)).run();
+    expect(plan([row]).entries[0].grader).toMatchObject({ kind: "label" });
+  });
+});
+
+describe("the sheet is authoritative for its own rows (H2)", () => {
+  let db: Db;
+  let w: ReturnType<typeof responsesWorld>;
+  beforeEach(() => {
+    testEnv();
+    db = memoryDb();
+    w = responsesWorld(db);
+  });
+  const run = (rows: typeof SYNTHETIC_SUBMISSIONS, source: ResponsesSource = SOURCE) => {
+    const p = planResponses(db, w.admin, w.t1.id, parsed(rows), source);
+    return applyResponses(db, w.admin, w.t1.id, parsed(rows), source, { fingerprint: responsesFingerprint(p) });
+  };
+
+  it("a row deleted from the sheet is removed; a corrected key replaces its old row instead of duplicating it", () => {
+    run(SYNTHETIC_SUBMISSIONS);
+    const fewer = SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 2); // the regrade row is gone
+    const out = run(fewer);
+    expect(out.plan.counts).toMatchObject({ remove: 1 });
+    expect(out.plan.samples.remove).toEqual([expect.stringContaining("Synthetic Student 01")]);
+    expect(out.applied).toMatchObject({ removed: 1, unchanged: 3 });
+    expect(db.select().from(sheetGradings).all()).toHaveLength(3);
+
+    const corrected = fewer.map((s, i) => (i === 0 ? { ...s, at: "05/03/2026 14:31:00" } : s));
+    expect(run(corrected).applied).toMatchObject({ created: 1, removed: 1 });
+    expect(db.select().from(sheetGradings).where(eq(sheetGradings.studentId, w.s1.id)).all()).toHaveLength(1);
+  });
+
+  it("removes only rows of the same source: an upload never removes a linked sheet's rows, nor the other way", () => {
+    const SHEET = { kind: "sheet" as const, ref: "1SyntheticResponsesSheetTask1abc" };
+    run([SYNTHETIC_SUBMISSIONS[0]], SHEET);
+    run([SYNTHETIC_SUBMISSIONS[1]]);
+    expect(run([SYNTHETIC_SUBMISSIONS[1]], { kind: "sheet", ref: "1AnotherSheetIdForTheTask0000" }).plan.counts.remove).toBe(0);
+    expect(db.select().from(sheetGradings).all()).toHaveLength(2);
+    const p = planResponses(db, w.admin, w.t1.id, parsed([SYNTHETIC_SUBMISSIONS[3]]), SHEET);
+    expect(p.counts.remove).toBe(1);
+  });
+
+  it("the removals are part of the dry run's fingerprint", () => {
+    run(SYNTHETIC_SUBMISSIONS);
+    const fewer = SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 2);
+    const before = responsesFingerprint(planResponses(db, w.admin, w.t1.id, parsed(fewer), SOURCE));
+    expect(planResponses(db, w.admin, w.t1.id, parsed(fewer), SOURCE).counts.remove).toBe(1);
+    run(SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 3)); // someone else applied another version meanwhile
+    expect(() => applyResponses(db, w.admin, w.t1.id, parsed(fewer), SOURCE, { fingerprint: before })).toThrow(expect.objectContaining({ code: "stale_dry_run" }));
   });
 });

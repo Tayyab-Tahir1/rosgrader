@@ -11,6 +11,7 @@ import { readWeights, sheetsClientFromEnv } from "@/lib/google/sheets";
 import { weightFor } from "@/lib/google/weights";
 import { recomputeLatePenalties } from "@/lib/grades/adjustments";
 import { updateTaskMapping, updateTaskSettings } from "@/lib/grades/settings";
+import { clearSheetGradings } from "@/lib/history/responses/clear";
 import { syncDepsFromEnv } from "@/lib/history/responses/read-tabs";
 import { syncTaskFromSheet } from "@/lib/history/responses/sync";
 import { setGradeBy } from "@/lib/notify/grade-by";
@@ -145,7 +146,20 @@ export async function syncNowAction(_prev: SettingsState, formData: FormData): P
     revalidatePath(`/admin/tasks/${taskId}/settings`);
     if (!out.ok) return { error: out.error };
     const a = out.applied;
-    return { ok: `Synced: ${a.created} new, ${a.updated} updated, ${a.unchanged} unchanged.` };
+    return { ok: `Synced: ${a.created} new, ${a.updated} updated, ${a.unchanged} unchanged, ${a.removed} removed.` };
+  } catch (error) {
+    return refusal(error);
+  }
+}
+
+/** Task settings → Past grading → "Clear imported gradings": the admin typed the task's title. */
+export async function clearPastGradingAction(_prev: SettingsState, formData: FormData): Promise<SettingsState> {
+  const admin = await requireAdmin();
+  try {
+    const taskId = id(formData.get("taskId"));
+    const { removed } = clearSheetGradings(getDb(), actorOf(admin), taskId, String(formData.get("confirm") ?? ""));
+    revalidatePath(`/admin/tasks/${taskId}/settings`);
+    return { ok: `Removed ${removed} imported gradings.` };
   } catch (error) {
     return refusal(error);
   }

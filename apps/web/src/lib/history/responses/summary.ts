@@ -6,5 +6,5 @@ export interface ResponsesImportSummary {
   counts: ResponsesPlan["counts"];
   samples: ResponsesPlan["samples"];
   fingerprint?: string;
-  applied?: { created: number; updated: number; unchanged: number };
+  applied?: { created: number; updated: number; unchanged: number; removed: number };
 }

@@ -63,13 +63,22 @@ night. `ROSGRADER_RESPONSES_SYNC_SCHEDULE=0` turns the nightly run off (Sync now
 
 **Upload (fallback).** Download the sheet as .xlsx and use **Admin → Import/Export → Import a responses sheet
 (.xlsx)**: pick the task, dry run (counts and samples), then Apply. Apply refuses with "changed since the dry run"
-when anything moved in between (audit `history.import_responses`). Max 10 MB, 5000 rows.
+when anything moved in between (audit `history.import_responses`). Max 10 MB, 5000 rows; files that unpack too large
+or carry oversized merged ranges are refused before they are opened (the grading workbook import uses the same reader).
 
 **Matching — never guessed.** Students by their stored 6-digit code only; a row whose code matches nobody is not
-imported and is listed on the task (and counted on the Import/Export badge). Graders by email, then by their code's
-digits, then by a pending grader's name (their rows move to them when they claim the invite); otherwise the row is
-kept under the sheet's grader email and listed as an unmatched grader. Running again changes nothing; a row edited in
-the sheet updates its entry. When a student was graded more than once on a task, the latest is the result and the
+imported and is listed on the task (and counted on the Import/Export badge). Graders by email; then by an exact
+6-digit grader code, but only on a row without an email (a code that belongs to someone whose email is not the
+row's is listed as "matched by code only — confirm" and never attributed); then by a pending grader's name (their
+rows move to them when they claim the invite); otherwise the row is kept under the sheet's grader email and listed as
+an unmatched grader. Graders see such a grader as "Another grader (not in the app)", never the email. Running again
+changes nothing; a row edited in the sheet updates its entry.
+
+**The sheet is authoritative for its own rows.** A sync removes the rows it imported earlier that the sheet no longer
+has (deleted, or corrected so they became a different submission) — only rows from that same sheet id. An upload
+does the same for the task's earlier uploads; the dry run lists them under "to remove". A sheet that comes back with
+no responses at all changes nothing (it is reported as a failure). **Clear imported gradings for this task** (Task →
+Settings → Past grading, type the task's title) removes all of them, audited as `history.clear_responses`. When a student was graded more than once on a task, the latest is the result and the
 earlier ones show as "earlier grading". Imported gradings by users and pending graders count as "graded this student
 before" for rotation.
 
@@ -77,6 +86,6 @@ before" for rotation.
 students allocated to them now (any task) in the review workspace, and their own under My queue → History — grade,
 answers, the comment to the student and who graded; never the comment to the teachers.
 
-**Good to know.** Rows are never deleted by a sync: a row removed from the sheet, or one whose timestamp, student code
-or grader email was changed, leaves its old entry in place (it then shows as an earlier grading). `sheet_gradings`
-holds comments and grader emails; any future purge or student-erasure path must include it and `sheet_syncs`.
+**Good to know.** Timestamps are read as Tallinn wall clock to the nearest second; a row with an impossible date
+(31/02, before 2000) is skipped with a reason, as is a grade outside 0–1000. `sheet_gradings` holds comments and
+grader emails; any future purge or student-erasure path must include it and `sheet_syncs`.

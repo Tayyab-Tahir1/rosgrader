@@ -10,7 +10,7 @@ import { shortDate, shortDateTime } from "../../../../_lib/view";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { availableSpecs } from "../../../../_lib/specs";
 import { TaskTabs } from "../TaskTabs";
-import { previewFormAction, saveGradeByAction, saveMappingAction, saveSettingsAction, syncNowAction } from "./actions";
+import { previewFormAction, saveGradeByAction, saveMappingAction, saveSettingsAction, syncNowAction, clearPastGradingAction } from "./actions";
 import { PastGradingPanel } from "./PastGradingPanel";
 import { GradeByForm } from "./GradeByForm";
 import { SheetPanel } from "./SheetPanel";
@@ -86,6 +86,8 @@ export default async function TaskSettingsPage({ params }: PageProps<"/admin/tas
           }
         }
         syncNow={syncNowAction}
+        clear={clearPastGradingAction}
+        taskTitle={task.title}
       />
       <GradeByForm
         taskId={taskId}

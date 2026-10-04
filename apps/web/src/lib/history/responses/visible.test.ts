@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
-import { allocations, tasks, users } from "@/lib/db/schema";
+import { allocations, courses, tasks, users } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { parseResponsesSheet } from "./parse";
 import { applyResponses, planResponses, responsesFingerprint } from "./plan";
@@ -62,5 +62,28 @@ describe("who sees imported past gradings", () => {
     ]);
     expect(mine.every((g) => !("commentTeachers" in g))).toBe(true);
     expect(myPastGradings(db, asGrader(w.charlie.id))).toEqual([]);
+  });
+
+  it("another grader's allocation of the student shows nothing to me (alpha holds s1, charlie sees [])", () => {
+    allocate(w.t2.id, w.s1.id, w.alpha.id);
+    expect(pastGradingsOfStudent(db, asGrader(w.charlie.id), w.s1.id)).toEqual([]);
+    expect(pastGradingsOfStudent(db, asGrader(w.alpha.id), w.s1.id)).toHaveLength(2);
+  });
+
+  it("an allocation in an archived course shows nothing", () => {
+    allocate(w.t2.id, w.s1.id, w.charlie.id);
+    db.update(courses).set({ status: "archived" }).where(eq(courses.id, w.courseId)).run();
+    expect(pastGradingsOfStudent(db, asGrader(w.charlie.id), w.s1.id)).toEqual([]);
+  });
+
+  it("graders never see the raw email of a grader who is not in the app; admins do", () => {
+    const parsed = parseResponsesSheet(syntheticResponsesSheet([{ ...SYNTHETIC_SUBMISSIONS[1], at: "20/03/2026 10:00:00", email: "unknown.peer@example.test", graderCode: "" }]));
+    const source = { kind: "upload" as const, ref: "upload-2" };
+    applyResponses(db, w.admin, w.t1.id, parsed, source, { fingerprint: responsesFingerprint(planResponses(db, w.admin, w.t1.id, parsed, source)) });
+    allocate(w.t2.id, w.s2.id, w.charlie.id);
+    const seen = pastGradingsOfStudent(db, asGrader(w.charlie.id), w.s2.id);
+    expect(seen.map((g) => g.graderName)).toEqual(["Another grader (not in the app)", "Grader Bravo"]);
+    expect(JSON.stringify(seen)).not.toContain("unknown.peer");
+    expect(pastGradingsOfStudent(db, w.admin, w.s2.id).map((g) => g.graderName)).toContain("unknown.peer@example.test");
   });
 });

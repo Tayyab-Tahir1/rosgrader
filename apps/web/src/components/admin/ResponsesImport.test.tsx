@@ -21,13 +21,21 @@ class BrowserLikeFormData extends FormData {
 }
 
 const FP = "b".repeat(64);
-const counts = { rows: 5, matched: 3, unmatchedStudent: 1, unmatchedGrader: 1, duplicates: 1, noGrade: 1, skipped: 0, create: 3, update: 0, unchanged: 0 };
-const samples = { unmatchedStudent: ["row 6: student code “199999”"], unmatchedGrader: ["row 3: <script>alert(1)</script>"], duplicates: [], noGrade: [], skipped: [] };
+const counts = { rows: 5, matched: 3, unmatchedStudent: 1, unmatchedGrader: 1, codeOnly: 1, duplicates: 1, noGrade: 1, skipped: 0, create: 3, update: 0, unchanged: 0, remove: 2 };
+const samples = {
+  unmatchedStudent: ["row 6: student code “199999”"],
+  unmatchedGrader: ["row 3: <script>alert(1)</script>"],
+  codeOnly: ["row 4: x@example.test — grader code of Grader Bravo, matched by code only — confirm"],
+  duplicates: [],
+  noGrade: [],
+  skipped: [],
+  remove: ["Synthetic Student 01, graded 2026-03-05 12:30 UTC — no longer in the sheet"],
+};
 const summary = (mode: ResponsesImportSummary["mode"]): ResponsesImportSummary => ({
   mode,
   counts,
   samples,
-  ...(mode === "dry-run" ? { fingerprint: FP } : { applied: { created: 3, updated: 0, unchanged: 0 } }),
+  ...(mode === "dry-run" ? { fingerprint: FP } : { applied: { created: 3, updated: 0, unchanged: 0, removed: 2 } }),
 });
 const TASKS = [
   { id: 11, title: "Task 1" },
@@ -54,6 +62,10 @@ describe("ResponsesImport", () => {
     expect(shown).toHaveTextContent("Dry run — nothing was written.");
     expect(shown).toHaveTextContent("3 matched");
     expect(shown).toHaveTextContent("1 unmatched student");
+    expect(shown).toHaveTextContent("1 matched by code only");
+    expect(shown).toHaveTextContent("2 to remove");
+    expect(shown).toHaveTextContent("matched by code only — confirm");
+    expect(shown).toHaveTextContent("no longer in the sheet");
     expect(shown).toHaveTextContent("<script>alert(1)</script>"); // cell text is shown as text, never markup
     expect(container.querySelector("script")).toBeNull();
     expect(fetch.mock.calls[0][0]).toBe("/admin/import-export/responses");
@@ -61,7 +73,7 @@ describe("ResponsesImport", () => {
     await act(async () => fireEvent.click(apply));
     const sent = fetch.mock.calls.at(-1)![1].body;
     expect([sent.get("mode"), sent.get("taskId"), sent.get("fingerprint")]).toEqual(["apply", "12", FP]);
-    expect(screen.getByTestId("responses-summary")).toHaveTextContent("Applied: 3 new, 0 updated, 0 unchanged");
+    expect(screen.getByTestId("responses-summary")).toHaveTextContent("Applied: 3 new, 0 updated, 0 unchanged, 2 removed");
     expect(apply).toBeDisabled();
   });
 

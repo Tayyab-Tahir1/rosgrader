@@ -37,9 +37,10 @@ export const SYNTHETIC_SUBMISSIONS: SyntheticSubmission[] = [
     commentTeachers: "Borderline on criterion 4.",
     grade: 72.5,
   },
+  // the form did not collect an email on this row: the grader code alone identifies Grader Bravo
   {
     at: "06/03/2026 09:00:00",
-    email: "grader.bravo@example.test",
+    email: "",
     graderCode: "900002IAPM",
     studentCode: "100002",
     answers: ["Yes", "No", "Yes"],

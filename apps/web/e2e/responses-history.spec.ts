@@ -68,10 +68,10 @@ test("1. admin uploads a responses sheet: dry run lists the counts, apply stores
   await expect(summary).toContainText("Dry run — nothing was written.");
   await expect(summary).toContainText("2 matched · 1 unmatched student · 1 unmatched grader");
   await section.getByRole("button", { name: "Apply" }).click();
-  await expect(summary).toContainText("Applied: 2 new, 0 updated, 0 unchanged.");
+  await expect(summary).toContainText("Applied: 2 new, 0 updated, 0 unchanged, 0 removed.");
 
   await section.getByRole("button", { name: "Dry run" }).click();
-  await expect(summary).toContainText("0 to add, 0 to update, 2 unchanged");
+  await expect(summary).toContainText("0 to add, 0 to update, 2 unchanged, 0 to remove");
 
   await admin.goto(`/admin/tasks/${demo.tasks.t1.id}/settings`);
   const panel = admin.getByTestId("past-grading");
@@ -114,4 +114,19 @@ test("3. a grader with the student allocated now sees it while reviewing; the ad
   const admin = await signIn(browser, "admin.bootstrap@example.test");
   await admin.goto(`/review/${alloc!.taskId}/${demo.students[0].id}?view=1`);
   await expect(admin.getByTestId("past-grading-teachers")).toContainText(TEACHERS_NOTE);
+});
+
+test("4. the admin clears the task's imported gradings after typing its title", async ({ browser }) => {
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto(`/admin/tasks/${demo.tasks.t1.id}/settings`);
+  const clear = admin.getByTestId("clear-past-grading");
+  await clear.getByText("Clear imported gradings for this task").click();
+  await clear.getByLabel("Type Task 1 to confirm").fill("Task one");
+  await clear.getByRole("button", { name: "Clear imported gradings" }).click();
+  await expect(admin.getByRole("alert").filter({ hasText: "Type the task's title exactly to confirm. Nothing was removed." })).toBeVisible();
+  await clear.getByLabel("Type Task 1 to confirm").fill("Task 1");
+  await clear.getByRole("button", { name: "Clear imported gradings" }).click();
+  await expect(admin.getByRole("status").filter({ hasText: "Removed 2 imported gradings." })).toBeVisible();
+  await admin.reload();
+  await expect(admin.getByTestId("past-grading")).toContainText("0 past gradings stored for this task.");
 });

@@ -13,6 +13,8 @@ import { allocations, courses, pendingGraders, sheetGradings, students, tasks, u
 type Reader = Pick<Db, "select">;
 
 export const IMPORTED_LABEL = "Imported (responses sheet)";
+/** What a grader sees instead of the sheet's email of a grader who has no account here. */
+export const UNKNOWN_GRADER = "Another grader (not in the app)";
 
 export interface PastGrading {
   id: number;
@@ -31,6 +33,8 @@ export interface PastGrading {
 }
 
 export type AdminPastGrading = PastGrading & { commentTeachers: string | null };
+/** Internal: whether the grader is only the sheet's label (an email), which graders must not see. */
+type Loaded = AdminPastGrading & { labelOnly: boolean };
 
 function isActiveAdmin(db: Reader, actor: Actor): boolean {
   const u = db.select({ role: users.role, active: users.active }).from(users).where(eq(users.id, actor.id)).get();
@@ -66,7 +70,7 @@ function load(db: Reader, where: ReturnType<typeof eq>) {
     const k = `${r.taskId}|${r.studentId}`;
     if (!newest.has(k)) newest.set(k, r.id);
   }
-  return rows.map((r, i): AdminPastGrading => ({
+  return rows.map((r, i): Loaded => ({
     id: r.s.id,
     taskId: r.s.taskId,
     taskTitle: r.taskTitle,
@@ -80,17 +84,19 @@ function load(db: Reader, where: ReturnType<typeof eq>) {
     commentTeachers: r.s.commentTeachers,
     latest: newest.get(pairs[i]) === r.s.id,
     label: IMPORTED_LABEL,
+    labelOnly: r.s.graderUserId === null && r.s.pendingGraderId === null,
   }));
 }
 
-/** The grader's copy: an explicit allow-list of fields, so the teachers' comment can never ride along. */
-const forGrader = (g: AdminPastGrading): PastGrading => ({
+
+/** The grader's copy: an explicit allow-list of fields, so the teachers' comment can never ride along, and no peer's email. */
+const forGrader = (g: Loaded): PastGrading => ({
   id: g.id,
   taskId: g.taskId,
   taskTitle: g.taskTitle,
   studentId: g.studentId,
   studentName: g.studentName,
-  graderName: g.graderName,
+  graderName: g.labelOnly ? UNKNOWN_GRADER : g.graderName,
   gradedAt: g.gradedAt,
   grade: g.grade,
   answers: g.answers,
@@ -98,6 +104,9 @@ const forGrader = (g: AdminPastGrading): PastGrading => ({
   latest: g.latest,
   label: g.label,
 });
+
+/** The admin's copy: the grader's fields plus the sheet's grader email and the teachers' comment. */
+const forAdmin = (g: Loaded): AdminPastGrading => ({ ...forGrader(g), graderName: g.graderName, commentTeachers: g.commentTeachers });
 
 /** Is `studentId` allocated to `userId` now, on a live task of an active course? */
 function allocatedNow(db: Reader, userId: number, studentId: number): boolean {
@@ -112,7 +121,7 @@ function allocatedNow(db: Reader, userId: number, studentId: number): boolean {
 
 /** A student's imported past gradings, as `actor` may see them (empty when they may not). */
 export function pastGradingsOfStudent(db: Reader, actor: Actor, studentId: number): (PastGrading | AdminPastGrading)[] {
-  if (isActiveAdmin(db, actor)) return load(db, eq(sheetGradings.studentId, studentId));
+  if (isActiveAdmin(db, actor)) return load(db, eq(sheetGradings.studentId, studentId)).map(forAdmin);
   if (!isActive(db, actor) || !allocatedNow(db, actor.id, studentId)) return [];
   return load(db, eq(sheetGradings.studentId, studentId)).map(forGrader);
 }

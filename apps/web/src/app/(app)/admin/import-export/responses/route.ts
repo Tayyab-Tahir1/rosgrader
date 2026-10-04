@@ -3,9 +3,8 @@ import { actorOf } from "@/lib/auth/server";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/db";
 import { tasks } from "@/lib/db/schema";
-import { fileSha256 } from "@/lib/excel/fingerprint";
 import { parseResponsesSheet, ResponsesSheetError } from "@/lib/history/responses/parse";
-import { applyResponses, planResponses, responsesFingerprint } from "@/lib/history/responses/plan";
+import { applyResponses, planResponses, responsesFingerprint, UPLOAD_REF } from "@/lib/history/responses/plan";
 import type { ResponsesImportSummary } from "@/lib/history/responses/summary";
 import { MAX_XLSX_BYTES, readResponsesWorkbook } from "@/lib/history/responses/xlsx";
 import { adminFromRequest } from "../../../_lib/admin-route";
@@ -50,7 +49,8 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const parsed = parseResponsesSheet(await readResponsesWorkbook(bytes));
-    const source = { kind: "upload" as const, ref: fileSha256(bytes) };
+    // every upload into a task replaces that task's earlier uploads (never the linked sheet's rows)
+    const source = { kind: "upload" as const, ref: UPLOAD_REF };
     const actor = actorOf(auth.admin);
     if (mode === "apply") {
       const { plan, applied } = applyResponses(db, actor, task.id, parsed, source, { fingerprint: fingerprint as string });

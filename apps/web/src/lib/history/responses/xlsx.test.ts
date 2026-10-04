@@ -3,7 +3,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { parseResponsesSheet } from "./parse";
 import { SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
-import { syntheticResponsesXlsx } from "./testing/xlsx";
+import { googleShapedResponsesXlsx, syntheticResponsesXlsx } from "./testing/xlsx";
 import { readResponsesWorkbook } from "./xlsx";
 
 describe("readResponsesWorkbook (File → Download → Microsoft Excel)", () => {
@@ -36,5 +36,14 @@ describe("readResponsesWorkbook (File → Download → Microsoft Excel)", () => 
     const bomb = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 9 } });
     expect(bomb.byteLength).toBeLessThan(cap / 10);
     await expect(readResponsesWorkbook(bomb, cap)).rejects.toThrow(/too large once unpacked/);
+  });
+
+  it("loads the real export's shape — a table with cell comments, formulas with cached values — to the API's submissions", async () => {
+    const bytes = await googleShapedResponsesXlsx();
+    const parts = Object.keys((await JSZip.loadAsync(bytes)).files);
+    expect(parts).toEqual(expect.arrayContaining(["xl/tables/table1.xml", "xl/comments1.xml"]));
+    expect(parts.some((p) => /vmlDrawing/.test(p))).toBe(true);
+    const fromXlsx = parseResponsesSheet(await readResponsesWorkbook(bytes));
+    expect(fromXlsx.submissions).toEqual(parseResponsesSheet(syntheticResponsesSheet()).submissions);
   });
 });

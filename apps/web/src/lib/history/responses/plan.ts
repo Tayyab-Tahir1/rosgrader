@@ -14,7 +14,9 @@ import type { ParsedResponses, SheetSubmission } from "./parse";
  * Responses sheet → history plan (dry run) → apply, like the S19 workbook import: the plan is plain JSON, the dry
  * run's fingerprint must match at apply time (S22), and apply runs in one IMMEDIATE transaction. Students match by the
  * code the app stores (never by name; a code known only from a package name is not trusted). Graders match by email,
- * then by grader code digits, then by a pending grader of the course; otherwise they stay a label.
+ * then by a 6-digit grader code (only on a row without an email: a code against a different email is listed "to
+ * confirm", never attributed), then by a pending grader of the course; otherwise they stay a label. The sheet is
+ * authoritative for its own rows: rows of the same source that are no longer in it are removed.
  */
 
 type Reader = Pick<Db, "select">;
@@ -22,7 +24,8 @@ type Reader = Pick<Db, "select">;
 export type GraderRef =
   | { kind: "user"; userId: number; name: string }
   | { kind: "pending"; pendingGraderId: number; name: string }
-  | { kind: "label"; label: string };
+  /** Not attributed. `codeMatch`: the row's grader code is this user's, but its email is not theirs — to confirm. */
+  | { kind: "label"; label: string; codeMatch?: { userId: number; name: string } };
 
 export interface PlannedGrading {
   rowKey: string;
@@ -43,8 +46,18 @@ export interface PlannedGrading {
 
 export interface ResponsesSource {
   kind: "sheet" | "upload";
-  /** The linked sheet's id, or the uploaded file's sha256. */
+  /** The linked sheet's id, or UPLOAD_REF: what a run is authoritative for (with the task). */
   ref: string;
+}
+
+/** Every upload into a task replaces the task's earlier uploads (the sheet's rows are the sheet's). */
+export const UPLOAD_REF = "upload";
+
+/** A stored row of the same source that the sheet no longer has. */
+export interface PlannedRemoval {
+  rowKey: string;
+  studentName: string;
+  gradedAt: number;
 }
 
 export interface ResponsesPlan {
@@ -55,21 +68,27 @@ export interface ResponsesPlan {
     matched: number;
     unmatchedStudent: number;
     unmatchedGrader: number;
+    /** Grader code matched a user but the row's email is not theirs: kept as a label, listed to confirm. */
+    codeOnly: number;
     duplicates: number;
     noGrade: number;
     skipped: number;
     create: number;
     update: number;
     unchanged: number;
+    remove: number;
   };
   /** Up to 5 examples per category, as short text. */
-  samples: { unmatchedStudent: string[]; unmatchedGrader: string[]; duplicates: string[]; noGrade: string[]; skipped: string[] };
+  samples: { unmatchedStudent: string[]; unmatchedGrader: string[]; codeOnly: string[]; duplicates: string[]; noGrade: string[]; skipped: string[]; remove: string[] };
   entries: PlannedGrading[];
+  removals: PlannedRemoval[];
 }
 
 const SAMPLES = 5;
 
 export const rowKeyOf = (s: SheetSubmission) => `${s.at}|${s.studentCodeRaw}|${s.graderEmail ?? s.graderCodeRaw}`;
+
+const GRADER_CODE = /^\d{6}$/;
 
 function graderMatcher(db: Reader, courseId: number) {
   const all = db.select({ id: users.id, email: users.email, fullName: users.fullName, graderCode: users.graderCode }).from(users).all();
@@ -77,23 +96,26 @@ function graderMatcher(db: Reader, courseId: number) {
   const byCode = new Map<string, (typeof all)[number][]>();
   for (const u of all) {
     const digits = u.graderCode?.replace(/\D/g, "");
-    if (digits) byCode.set(digits, [...(byCode.get(digits) ?? []), u]);
+    if (digits && GRADER_CODE.test(digits)) byCode.set(digits, [...(byCode.get(digits) ?? []), u]);
   }
   const pending = db.select().from(pendingGraders).where(eq(pendingGraders.courseId, courseId)).all();
   const names = new Map(all.map((u) => [u.id, u.fullName]));
   return (s: SheetSubmission): GraderRef => {
     const email = s.graderEmail ? byEmail.get(s.graderEmail) : undefined;
     if (email) return { kind: "user", userId: email.id, name: email.fullName };
-    const code = s.graderCode ? byCode.get(s.graderCode) : undefined;
-    if (code?.length === 1) return { kind: "user", userId: code[0].id, name: code[0].fullName };
+    // a grader code is typed by hand: only an exact 6-digit code of exactly one user, and only when no email says otherwise
+    const hits = s.graderCode && GRADER_CODE.test(s.graderCode) ? (byCode.get(s.graderCode) ?? []) : [];
+    const byCodeUser = hits.length === 1 ? hits[0] : null;
+    if (byCodeUser && !s.graderEmail) return { kind: "user", userId: byCodeUser.id, name: byCodeUser.fullName };
     // A pending grader has only the workbook's name: compare with the email's local part ("outside.helper@…").
     const local = s.graderEmail ? foldName(s.graderEmail.split("@")[0]) : "";
-    const hits = local ? pending.filter((p) => p.nameKey === local) : [];
-    if (hits.length === 1) {
-      const p = hits[0];
+    const named = local ? pending.filter((p) => p.nameKey === local) : [];
+    if (named.length === 1) {
+      const p = named[0];
       return p.claimedBy ? { kind: "user", userId: p.claimedBy, name: names.get(p.claimedBy) ?? p.excelName } : { kind: "pending", pendingGraderId: p.id, name: p.excelName };
     }
-    return { kind: "label", label: s.graderEmail ?? (s.graderCodeRaw || "unknown grader") };
+    const label = s.graderEmail ?? (s.graderCodeRaw || "unknown grader");
+    return byCodeUser ? { kind: "label", label, codeMatch: { userId: byCodeUser.id, name: byCodeUser.fullName } } : { kind: "label", label };
   };
 }
 
@@ -134,8 +156,29 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
   const matchGrader = graderMatcher(db, task.courseId);
   const stored = new Map(db.select().from(sheetGradings).where(eq(sheetGradings.taskId, taskId)).all().map((r) => [r.rowKey, r]));
 
-  const counts: ResponsesPlan["counts"] = { rows: parsed.submissions.length, matched: 0, unmatchedStudent: 0, unmatchedGrader: 0, duplicates: 0, noGrade: 0, skipped: parsed.skipped.length, create: 0, update: 0, unchanged: 0 };
-  const samples: ResponsesPlan["samples"] = { unmatchedStudent: [], unmatchedGrader: [], duplicates: [], noGrade: [], skipped: parsed.skipped.slice(0, SAMPLES).map((s) => `row ${s.row}: ${s.reason}`) };
+  const counts: ResponsesPlan["counts"] = {
+    rows: parsed.submissions.length,
+    matched: 0,
+    unmatchedStudent: 0,
+    unmatchedGrader: 0,
+    codeOnly: 0,
+    duplicates: 0,
+    noGrade: 0,
+    skipped: parsed.skipped.length,
+    create: 0,
+    update: 0,
+    unchanged: 0,
+    remove: 0,
+  };
+  const samples: ResponsesPlan["samples"] = {
+    unmatchedStudent: [],
+    unmatchedGrader: [],
+    codeOnly: [],
+    duplicates: [],
+    noGrade: [],
+    skipped: parsed.skipped.slice(0, SAMPLES).map((s) => `row ${s.row}: ${s.reason}`),
+    remove: [],
+  };
   const entries: PlannedGrading[] = [];
   const seenKeys = new Set<string>();
   for (const s of parsed.submissions) {
@@ -143,7 +186,10 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
     if (seenKeys.has(key)) continue; // the very same row twice: one entry
     seenKeys.add(key);
     const grader = matchGrader(s);
-    if (grader.kind === "label") {
+    if (grader.kind === "label" && grader.codeMatch) {
+      counts.codeOnly += 1;
+      sample(samples.codeOnly, `row ${s.row}: ${grader.label} — grader code of ${grader.codeMatch.name}, matched by code only — confirm`);
+    } else if (grader.kind === "label") {
       counts.unmatchedGrader += 1;
       sample(samples.unmatchedGrader, `row ${s.row}: ${grader.label}`);
     }
@@ -189,7 +235,16 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
     e.action = !row ? "create" : sameAsStored(e, row) ? "unchanged" : "update";
     counts[e.action] += 1;
   }
-  return { taskId, source, counts, samples, entries };
+  // The sheet is authoritative for the rows it brought: those of the same source it no longer has are removed.
+  const kept = new Set(entries.map((e) => e.rowKey));
+  const names = new Map(roster.map((r) => [r.id, r.fullName]));
+  const removals: PlannedRemoval[] = [...stored.values()]
+    .filter((r) => r.source === source.kind && r.sourceRef === source.ref && !kept.has(r.rowKey))
+    .sort((a, b) => a.gradedAt.getTime() - b.gradedAt.getTime() || a.rowKey.localeCompare(b.rowKey))
+    .map((r) => ({ rowKey: r.rowKey, studentName: names.get(r.studentId) ?? `student #${r.studentId}`, gradedAt: r.gradedAt.getTime() }));
+  counts.remove = removals.length;
+  for (const r of removals) sample(samples.remove, `${r.studentName}, graded ${new Date(r.gradedAt).toISOString().slice(0, 16).replace("T", " ")} UTC — no longer in the sheet`);
+  return { taskId, source, counts, samples, entries, removals };
 }
 
 const byCodeOf = (roster: { id: number; code: string | null }[], id: number) => roster.find((s) => s.id === id)?.code ?? "—";
@@ -206,12 +261,12 @@ export function responsesFingerprint(plan: ResponsesPlan): string {
 
 export interface ResponsesApplyResult {
   plan: ResponsesPlan;
-  applied: { created: number; updated: number; unchanged: number };
+  applied: { created: number; updated: number; unchanged: number; removed: number };
 }
 
-/** Write a plan's entries (inside the caller's transaction): create new rows, update changed ones, skip the rest. */
-export function writePlan(tx: Pick<Db, "insert" | "update">, plan: ResponsesPlan, now: Date): ResponsesApplyResult["applied"] {
-  const applied = { created: 0, updated: 0, unchanged: 0 };
+/** Write a plan (inside the caller's transaction): create new rows, update changed ones, remove the gone ones. */
+export function writePlan(tx: Pick<Db, "insert" | "update" | "delete">, plan: ResponsesPlan, now: Date): ResponsesApplyResult["applied"] {
+  const applied = { created: 0, updated: 0, unchanged: 0, removed: 0 };
   for (const e of plan.entries) {
     if (e.action === "unchanged") {
       applied.unchanged += 1;
@@ -239,6 +294,12 @@ export function writePlan(tx: Pick<Db, "insert" | "update">, plan: ResponsesPlan
       applied.updated += 1;
     }
   }
+  for (const r of plan.removals) {
+    tx.delete(sheetGradings)
+      .where(and(eq(sheetGradings.taskId, plan.taskId), eq(sheetGradings.rowKey, r.rowKey), eq(sheetGradings.source, plan.source.kind), eq(sheetGradings.sourceRef, plan.source.ref)))
+      .run();
+    applied.removed += 1;
+  }
   return applied;
 }
 
@@ -252,9 +313,9 @@ export function applyResponses(
   expected: { fingerprint: string },
   now: Date = new Date(),
 ): ResponsesApplyResult {
-  assertAdmin(db, actor);
   return db.transaction(
     (tx) => {
+      assertAdmin(tx, actor);
       assertTaskWritable(tx, taskId);
       const plan = computeResponsesPlan(tx, taskId, parsed, source);
       if (responsesFingerprint(plan) !== expected.fingerprint) {
