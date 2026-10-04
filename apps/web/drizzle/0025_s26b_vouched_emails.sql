@@ -13,5 +13,5 @@ CREATE TABLE `grader_link_suggestions` (
 --> statement-breakpoint
 CREATE INDEX `grader_link_suggestions_user_idx` ON `grader_link_suggestions` (`user_id`);--> statement-breakpoint
 ALTER TABLE `users` ADD `email_vouched` integer DEFAULT false NOT NULL;--> statement-breakpoint
--- every account before 0025 was matched by its email (v0.14): keep that; new accounts are set at sign-up
-UPDATE `users` SET `email_vouched` = 1;
+-- vouched: a Microsoft account, or one whose used invite was bound (admin-typed) to its email; new accounts are set at sign-up
+UPDATE `users` SET `email_vouched` = 1 WHERE `ms_oid` IS NOT NULL OR EXISTS (SELECT 1 FROM `invites` WHERE `invites`.`used_by` = `users`.`id` AND `invites`.`bound_email` IS NOT NULL AND lower(trim(`invites`.`bound_email`)) = lower(trim(`users`.`email`)));

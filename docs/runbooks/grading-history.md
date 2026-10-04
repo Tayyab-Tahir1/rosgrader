@@ -99,8 +99,11 @@ target.
 **Account emails: vouched or not.** A sheet row matches an account by its email only when that email is *vouched
 for*: the account signed up with Microsoft (the tenant-pinned directory's email), or its email is the one the admin
 typed on the invite. A Moodle profile email (Uni-ID relay and Moodle sign-ins on an invite without an email) is
-editable by its owner, who could set it to another grader's sheet alias — so it never matches by itself. Every account
-that existed before this release counts as vouched. When someone signs in for the first time:
+editable by its owner, who could set it to another grader's sheet alias — so it never matches by itself. The
+bootstrap admin's email is vouched when it is exactly `ROSGRADER_BOOTSTRAP_ADMIN_EMAIL` (the operator typed it). On
+upgrade (migration 0025), only accounts with a Microsoft sign-in, or whose used invite was bound to their email, are
+vouched; link any other account's sheet email with **This is…**. Unvouched changes nothing else: the account signs in
+and works as before, its email just does not match sheet rows by itself. When someone signs in for the first time:
 - vouched: rows kept under exactly their email become theirs (`history.sheet_rows_attached`);
 - not vouched, and rows match: nothing moves; **Grader email links** shows "<name> signed in with an email matching
   N imported rows — link?" with **Link** (links the email to them and attaches the rows:

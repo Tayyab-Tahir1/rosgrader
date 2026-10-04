@@ -75,15 +75,29 @@ describe("migrations", () => {
     ]);
   });
 
-  it("0025 on an existing 0024 database vouches for every account that already existed (they matched by email in v0.14)", () => {
+  it("0025 on an existing 0024 database vouches only Microsoft accounts and those whose used invite was bound to their email", () => {
     const sqlite = new Database(":memory:");
     migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(24) });
-    const insert = sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values (?, 1, ?, ?, ?, ?)");
-    insert.run("admin", "a", "a@example.test", "A", 1_700_000_000_000);
-    insert.run("grader", "g", "g@example.test", "G", 1_700_000_500_000);
+    const insert = sqlite.prepare("insert into users (role, active, username, email, full_name, created_at, ms_oid) values (?, 1, ?, ?, ?, ?, ?)");
+    const id = (username: string, role: string, email: string, msOid: string | null = null) => Number(insert.run(role, username, email, username, 1_700_000_000_000, msOid).lastInsertRowid);
+    const admin = id("moodle-admin", "admin", "admin@example.test");
+    id("ms", "grader", "ms@example.test", "00000001-aaaa-4bbb-8ccc-dddddddddddd");
+    const bound = id("bound", "grader", "Bound@example.test");
+    const elsewhere = id("elsewhere", "grader", "profile@example.test");
+    const unbound = id("unbound", "grader", "unbound@example.test");
+    const invite = sqlite.prepare("insert into invites (token_hash, role, bound_email, created_by, created_at, expires_at, used_by, used_at) values (?, 'grader', ?, ?, 1, 2, ?, 1)");
+    invite.run("h1", " bound@example.test", admin, bound);
+    invite.run("h2", "uni.id@example.test", admin, elsewhere);
+    invite.run("h3", null, admin, unbound);
     migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
-    expect(sqlite.prepare("select email_vouched from users order by id").all()).toEqual([{ email_vouched: 1 }, { email_vouched: 1 }]);
-    insert.run("grader", "n", "n@example.test", "N", 1_800_000_000_000);
+    expect(sqlite.prepare("select username, email_vouched v from users order by id").all()).toEqual([
+      { username: "moodle-admin", v: 0 },
+      { username: "ms", v: 1 },
+      { username: "bound", v: 1 },
+      { username: "elsewhere", v: 0 },
+      { username: "unbound", v: 0 },
+    ]);
+    id("n", "grader", "n@example.test");
     expect(sqlite.prepare("select email_vouched from users where username = 'n'").get()).toEqual({ email_vouched: 0 });
     expect(sqlite.prepare("select count(*) n from grader_link_suggestions").get()).toEqual({ n: 0 });
   });

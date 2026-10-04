@@ -43,6 +43,12 @@ function findByLogin(tx: Tx, logins: readonly string[], moodleUsername: string):
   return name ? tx.select().from(users).where(sql`lower(${users.username}) = ${name}`).get() : undefined;
 }
 
+/** The operator typed this address as the bootstrap admin's (`ROSGRADER_BOOTSTRAP_ADMIN_EMAIL`): vouched, like a bound invite's. */
+export function isBootstrapEmail(email: string): boolean {
+  const configured = process.env.ROSGRADER_BOOTSTRAP_ADMIN_EMAIL;
+  return Boolean(configured) && normalizeEmail(configured!) === normalizeEmail(email);
+}
+
 /** The configured bootstrap admin email is one of `logins` and no admin exists yet. */
 export function isBootstrapCandidate(tx: Pick<Db, "select">, logins: readonly string[]): boolean {
   const configured = process.env.ROSGRADER_BOOTSTRAP_ADMIN_EMAIL;
@@ -95,7 +101,7 @@ function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentit
     tx.update(users).set(fields).where(eq(users.id, existing.id)).run();
     userId = existing.id;
   } else {
-    userId = insertUser(tx, identity, email, "admin", now).id;
+    userId = insertUser(tx, identity, email, "admin", now, undefined, isBootstrapEmail(email)).id;
   }
   audit(tx, { actorId: userId, action: "auth.bootstrap_admin", target: `user:${userId}` }, now);
   return { ok: true, userId, via: "bootstrap" };

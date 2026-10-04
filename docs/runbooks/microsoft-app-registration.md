@@ -68,8 +68,9 @@ into newpc's settings file, never into chat or the repository.
 - **Moodle access is separate** from sign-in: admins connect it in Admin → Moodle connection
   (`docs/runbooks/moodle-connection.md`). Graders never need it.
 - The gate is unchanged: invite-only, bootstrap admin, deactivation and admin governance. An existing ROSGrader user is
-  found by the account's **UPN** (`preferred_username`) equal to their stored email or username, never by the `email`
-  claim; the `email` claim only counts for an invite bound to that address and for the bootstrap admin, where an admin
+  found by the account's **UPN** (`preferred_username`) equal to their stored username first, else their stored email
+  when that email is vouched (S26b: it came from Microsoft or an invite bound to it; or an admin's email is
+  `ROSGRADER_BOOTSTRAP_ADMIN_EMAIL`) — never by the `email` claim; the `email` claim only counts for an invite bound to that address and for the bootstrap admin, where an admin
   chose the address. The first Microsoft sign-in binds the account's Entra object id to the ROSGrader user (audited,
   `auth.ms_bound`); a different Microsoft account for the same email is refused afterwards.
 - Someone who joined through Microsoft and later signs in with the password form (or connects Moodle) must use the
@@ -84,6 +85,12 @@ into newpc's settings file, never into chat or the repository.
   another admin's row has no control (`admin_upn_self_only`), so no admin can sign in as another. Every other active
   admin gets an email (via the outbox, so Safe mode holds it like any mail): "<admin> set the TalTech username of
   <user> to <upn>". ROSGrader keeps no Microsoft access or refresh token, only the identity.
+- **A Moodle-origin user refused on their first Microsoft sign-in.** Their stored email is their Moodle profile email,
+  which they could edit, so it does not link them (it could be set to someone else's UPN). The refusal is audited as
+  `auth.ms_upn_needed` on that user (Admin → Audit), with the account's name and the name Microsoft reports
+  (`microsoftName`). **Check they are the same person first** — the email was set by the account's owner, who could
+  have used someone else's UPN. Then set their TalTech username (UPN) in Admin → Users (above); their next Microsoft
+  sign-in links by the UPN. Uni-ID sign-in keeps working meanwhile.
 
 ## When sign-in with Microsoft fails
 | Message on the sign-in page | Meaning / what to do |
@@ -93,7 +100,7 @@ into newpc's settings file, never into chat or the repository.
 | "That sign-in took too long or was started in another tab" | The 10-minute flow cookie expired or did not match; start again. |
 | "Microsoft's answer couldn't be verified" | ID token signature, audience, nonce or expiry failed. Check the server clock and `MS_CLIENT_ID`. |
 | "Microsoft didn't complete the sign-in" | Token exchange refused: usually an expired or wrong `MS_CLIENT_SECRET` (see below). |
-| "You're signed in, but not invited" | Not an active user, invite or the bootstrap admin. Send an invite (bound to their UPN or email). An existing user whose stored email is not their UPN: set their **TalTech username (UPN)** in Admin → Users. |
+| "You're signed in, but not invited" | Not an active user, invite or the bootstrap admin. Send an invite (bound to their UPN or email). An existing user whose stored email is not their UPN, or a Moodle-origin user (`auth.ms_upn_needed` in Admin → Audit): set their **TalTech username (UPN)** in Admin → Users. |
 
 Turning password sign-in off (Admin → Settings → Sign-in options) hides the Uni-ID password form and refuses relay
 attempts. The manual token sign-in stays as the escape hatch; switch it off separately if it is on.

@@ -4,7 +4,7 @@ import type { Db } from "@/lib/db/db";
 import { auditLog, invites, users } from "@/lib/db/schema";
 import { BOOTSTRAP_EMAIL, insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { createInvite } from "../invites";
-import { setActive } from "../users";
+import { setActive, setUserUpn } from "../users";
 import { admitMicrosoftIdentity } from "./gate";
 import type { MicrosoftIdentity } from "./oidc";
 
@@ -69,6 +69,47 @@ describe("admitMicrosoftIdentity (the invite-only gate for Microsoft sign-in)", 
     // the same account still matches by its username (a Moodle account whose username is the UPN)
     insertUser(db, "grader", { email: "profile@example.test", username: "own.upn@example.test", emailVouched: false });
     expect(admitMicrosoftIdentity(db, ms({ upn: "own.upn@example.test" }), null)).toMatchObject({ ok: true, via: "existing" });
+  });
+
+  it("an unvouched Moodle account whose email is the UPN: refused, but the admin sees how to fix it; setting the UPN lets them in", () => {
+    const admin = insertUser(db, "admin", { adminSince: new Date(1000) });
+    const user = insertUser(db, "grader", { email: "moodle.grader@example.test", username: "mgrader", fullName: "Moodle Grader", emailVouched: false });
+    const id = ms({ upn: "Moodle.Grader@example.test", email: "moodle.grader@example.test" });
+    expect(admitMicrosoftIdentity(db, id, null)).toEqual({ ok: false, reason: "not_invited" });
+    expect(db.select().from(auditLog).all().find((a) => a.action === "auth.ms_upn_needed")).toMatchObject({
+      actorId: null,
+      target: `user:${user.id}`,
+      meta: {
+        upn: "moodle.grader@example.test",
+        name: "Moodle Grader",
+        microsoftName: id.name,
+        hint: "Check that this user really is moodle.grader@example.test (compare the names) before setting their TalTech username (UPN) in Admin → Users — the email was set by the account's owner.",
+      },
+    });
+    setUserUpn(db, { id: admin.id, role: "admin" }, user.id, "moodle.grader@example.test", "moodle.grader@example.test");
+    expect(admitMicrosoftIdentity(db, id, null)).toEqual({ ok: true, userId: user.id, via: "existing" });
+  });
+
+  it("the bootstrap-address exception: the username match wins, and a non-admin holding that email never links", () => {
+    const boot = insertUser(db, "admin", { email: "boot.profile@example.test", username: BOOTSTRAP_EMAIL, emailVouched: false, adminSince: new Date(1000) });
+    insertUser(db, "grader", { email: BOOTSTRAP_EMAIL, username: "squatter", emailVouched: false });
+    expect(admitMicrosoftIdentity(db, ms({ upn: BOOTSTRAP_EMAIL }), null)).toEqual({ ok: true, userId: boot.id, via: "existing" });
+    const other = memoryDb();
+    insertUser(other, "admin", { email: "real.admin@example.test", adminSince: new Date(1000) });
+    const squatter = insertUser(other, "grader", { email: BOOTSTRAP_EMAIL, username: "squatter2", emailVouched: false });
+    expect(admitMicrosoftIdentity(other, ms({ upn: BOOTSTRAP_EMAIL }), null)).toEqual({ ok: false, reason: "not_invited" });
+    expect(other.select().from(users).where(eq(users.id, squatter.id)).get()?.msOid).toBeNull();
+  });
+
+  it("no such note for a UPN nobody has", () => {
+    insertUser(db, "admin", { adminSince: new Date(1000) });
+    admitMicrosoftIdentity(db, ms({ upn: "stranger@example.test" }), null);
+    expect(db.select().from(auditLog).all().find((a) => a.action === "auth.ms_upn_needed")).toBeUndefined();
+  });
+
+  it("an unvouched account whose email is the configured bootstrap address (operator-typed) still links by it", () => {
+    const boot = insertUser(db, "admin", { email: BOOTSTRAP_EMAIL, username: "moodle.short", emailVouched: false, adminSince: new Date(1000) });
+    expect(admitMicrosoftIdentity(db, ms({ upn: BOOTSTRAP_EMAIL.toUpperCase() }), null)).toEqual({ ok: true, userId: boot.id, via: "existing" });
   });
 
   it("matches an existing user by stored email = UPN, binds the object id (audited), then by the object id first", () => {

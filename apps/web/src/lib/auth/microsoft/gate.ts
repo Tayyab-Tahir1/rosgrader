@@ -3,7 +3,7 @@ import { audit } from "@/lib/audit";
 import type { Db } from "@/lib/db/db";
 import { auditLog, type Role, type User, users } from "@/lib/db/schema";
 import { normalizeEmail } from "../authorize";
-import { checkInvite, claimInvite, isBootstrapCandidate, type Tx } from "../gate";
+import { checkInvite, claimInvite, isBootstrapCandidate, isBootstrapEmail, type Tx } from "../gate";
 import type { AdmitResult, RefusalReason } from "../types";
 import type { MicrosoftIdentity } from "./oidc";
 
@@ -44,6 +44,25 @@ function refuseTaken(tx: Pick<Db, "insert">, ctx: Context, inviteId?: number): A
   return { ok: false, reason: "identity_mismatch" };
 }
 
+/**
+ * S26b: no account matched, but an unvouched (Moodle-origin) one has the UPN as its email — not linked, since that
+ * email was chosen by its owner. Tell the admin how to let them in: set that user's UPN (Admin → Users). Audited.
+ */
+function noteUpnNeeded(tx: Tx, ctx: Context, refused: AdmitResult): AdmitResult {
+  const upn = normalizeEmail(ctx.identity.upn);
+  const owner = tx
+    .select({ id: users.id, fullName: users.fullName })
+    .from(users)
+    .where(and(sql`lower(${users.email}) = ${upn}`, eq(users.emailVouched, false)))
+    .get();
+  if (owner) {
+    // the owner chose that email: it may be someone else's UPN, so the admin compares names before setting it
+    const hint = `Check that this user really is ${upn} (compare the names) before setting their TalTech username (UPN) in Admin → Users — the email was set by the account's owner.`;
+    audit(tx, { actorId: null, action: "auth.ms_upn_needed", target: `user:${owner.id}`, meta: { upn, name: owner.fullName, microsoftName: ctx.identity.name, hint } }, ctx.now);
+  }
+  return refused;
+}
+
 function admitted(tx: Tx, ctx: Context, userId: number, via: "bootstrap" | "existing" | "invite"): AdmitResult {
   audit(tx, { actorId: userId, action: "login.microsoft", target: `user:${userId}`, meta: { result: "success", via, ...note(ctx) } }, ctx.now);
   return { ok: true, userId, via };
@@ -52,18 +71,18 @@ function admitted(tx: Tx, ctx: Context, userId: number, via: "bootstrap" | "exis
 /**
  * The user whose bound object id this is, else one whose stored email or username is the UPN. Never the `email` claim:
  * it is not verified for linking (it only counts where an admin chose the address — invites and the bootstrap admin).
- * The stored email links only when vouched: a Moodle profile email is chosen by its owner, who could set it to someone
- * else's UPN and have that person's Microsoft sign-in land in their account (S26b).
+ * The username first; the stored email links only when vouched, or for an admin whose email is the operator's
+ * bootstrap address: a Moodle profile email is chosen by its owner, who could set it to someone else's UPN and have that
+ * person's Microsoft sign-in land in their account (S26b).
  */
 function findUser(tx: Tx, ctx: Context): User | undefined {
   const bound = tx.select().from(users).where(eq(users.msOid, ctx.identity.oid)).get();
   if (bound) return bound;
   const upn = normalizeEmail(ctx.identity.upn);
-  return tx
-    .select()
-    .from(users)
-    .where(or(and(sql`lower(${users.email}) = ${upn}`, eq(users.emailVouched, true)), sql`lower(${users.username}) = ${upn}`))
-    .get();
+  const byUsername = tx.select().from(users).where(sql`lower(${users.username}) = ${upn}`).get();
+  if (byUsername) return byUsername;
+  const trusted = isBootstrapEmail(upn) ? or(eq(users.emailVouched, true), eq(users.role, "admin")) : eq(users.emailVouched, true);
+  return tx.select().from(users).where(and(sql`lower(${users.email}) = ${upn}`, trusted)).get();
 }
 
 /** Was the username this sign-in linked by set by an admin (Admin → Users), not by the user's own sign-ins? */
@@ -129,10 +148,11 @@ function decide(tx: Tx, ctx: Context, inviteToken: string | null): AdmitResult {
     touch(tx, ctx, existing);
     return admitted(tx, ctx, existing.id, "existing");
   }
-  if (!inviteToken) return refuse(tx, ctx, "not_invited");
+  // refusals below: no account matched, so an unvouched owner of the UPN gets an admin-visible note (S26b)
+  if (!inviteToken) return noteUpnNeeded(tx, ctx, refuse(tx, ctx, "not_invited"));
   const checked = checkInvite(tx, inviteToken, ctx.logins, ctx.now);
-  if (!checked.ok) return refuse(tx, ctx, checked.reason, checked.inviteId);
-  if (takenBy(tx, ctx)) return refuseTaken(tx, ctx, checked.invite.id);
+  if (!checked.ok) return noteUpnNeeded(tx, ctx, refuse(tx, ctx, checked.reason, checked.inviteId));
+  if (takenBy(tx, ctx)) return noteUpnNeeded(tx, ctx, refuseTaken(tx, ctx, checked.invite.id));
   const user = insertUser(tx, ctx, checked.invite.role, checked.invite.createdBy);
   claimInvite(tx, checked.invite, user.id, ctx.now);
   return admitted(tx, ctx, user.id, "invite");
