@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.14.3 — 2026-10-04
+
+### Features
+
+- a Submissions tab per task, first in the task tabs
+
+### Fixes
+
+- keep long task titles inside their history card
+
 ## v0.14.2 — 2026-10-04
 
 ### Features
