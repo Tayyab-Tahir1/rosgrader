@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import type { PreviewState } from "./types";
+import { repeatSummary } from "@/lib/allocation/rotation-level";
 
 const TITLES = {
   distribute: "Distribute",
@@ -90,9 +91,12 @@ export function DistributeButton({
                   ))}
                 </ul>
               </div>
-              <p className={cn("flex items-center gap-1.5 text-[0.8125rem]", p.repeats > 0 ? "text-rotation" : "text-ink-2")}>
+              <p
+                className={cn("flex items-center gap-1.5 text-[0.8125rem]", p.repeatsByLevel.strong > 0 ? "text-fail" : p.repeats > 0 ? "text-rotation" : "text-ink-2")}
+                data-testid="preview-repeats"
+              >
                 <History className="size-4" aria-hidden />
-                {p.repeats === 0 ? "No repeat grader–student pairs." : `${p.repeats} repeat pair${p.repeats > 1 ? "s" : ""} could not be avoided (marked below).`}
+                {repeatSummary(p.repeatsByLevel)}
               </p>
               {p.unassigned.length > 0 && (
                 <p className="text-[0.8125rem] text-warn">Could not place: {p.unassigned.join(", ")} (no allowed grader).</p>
@@ -111,7 +115,11 @@ export function DistributeButton({
                         <Td className="font-medium">{a.student}</Td>
                         <Td>
                           {a.grader}
-                          {a.repeat && <span className="ml-2 text-xs text-rotation">graded before</span>}
+                          {a.level && (
+                            <span className={cn("ml-2 text-xs", a.level === "strong" ? "text-fail" : a.level === "medium" ? "text-rotation" : "text-ink-3")}>
+                              {a.level} repeat
+                            </span>
+                          )}
                         </Td>
                       </tr>
                     ))}

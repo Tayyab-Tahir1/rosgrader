@@ -3,12 +3,13 @@ import { EyeOff, History, Hourglass, Inbox, RefreshCw, Undo2 } from "lucide-reac
 import type { Metadata } from "next";
 import Link from "next/link";
 import { type QueueRowView, QueueTable } from "@/components/queue/QueueTable";
+import { importedView } from "@/components/status/ImportedChip";
 import { PageHeader } from "@/components/shell/AppShell";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { Kbd } from "@/components/ui/kbd";
 import { loadTask } from "@/lib/allocation/access";
 import { arrangeQueue, loadQueue, type QueueFilter, type QueueRow } from "@/lib/allocation/queue";
-import { gradedBy, taskListLabel } from "@/lib/allocation/rotation";
+import { closestDistance, gradedBy, needsRotationConfirm, rotationLevel, rotationPhrase } from "@/lib/allocation/rotation";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { allocations } from "@/lib/db/schema";
@@ -32,6 +33,7 @@ const FILTERS: { key: QueueFilter; label: string }[] = [
 
 function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId: number, badge: CopyBadge | undefined): QueueRowView {
   const pct = (n: number) => `${Math.round(n * 100)}%`;
+  const closest = closestDistance(row.mine);
   return {
     studentId: row.studentId,
     name: row.name,
@@ -54,13 +56,15 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
     copyGroup: badge
       ? { size: badge.size, strong: badge.strong, members: [...badge.members.map((m) => m.name), ...(badge.hidden > 0 ? [`${badge.hidden} more in the group`] : [])] }
       : null,
-    rotationLabel: row.mine.length > 0 ? `You graded in ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
-    rotationShort: row.mine.length > 0 ? `You: ${taskListLabel(row.mine.map((m) => m.taskTitle))}` : null,
+    rotationLabel: closest !== null ? `You graded them ${rotationPhrase(closest)}` : null,
+    rotationShort: closest !== null ? `You: ${closest === 1 ? "previous task" : rotationPhrase(closest)}` : null,
+    rotationLevel: closest !== null ? rotationLevel(closest) : null,
     mine: rotationEntries(row.mine, row.studentId, (p) => gradedBy(p, viewerId)),
     others: rotationEntries(row.others, row.studentId, () => false, { private: true }),
-    needsConfirm: row.mine.length > 0 && !confirmed.has(row.studentId) && row.state !== "graded",
+    needsConfirm: needsRotationConfirm(closest) && !confirmed.has(row.studentId) && row.state !== "graded",
     canDrop: row.canDrop,
     review: row.review ? { kind: row.review.kind, note: row.review.note, editedBy: row.review.editedBy, changed: row.review.changedAfterApproval } : null,
+    imported: row.imported ? importedView(row.imported, shortDateTime) : null,
     href: `/review/${taskId}/${row.studentId}`,
   };
 }

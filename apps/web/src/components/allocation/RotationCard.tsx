@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import type { RotationLevel } from "@/lib/allocation/rotation-level";
 
 export interface RotationEntryView {
   taskId: number;
@@ -30,6 +31,7 @@ export function RotationCard({
   others,
   compact = false,
   testId,
+  level = "medium",
 }: {
   /** Chip text, e.g. "You graded in Task 1, 2". */
   label: string;
@@ -40,6 +42,8 @@ export function RotationCard({
   others: RotationEntryView[];
   compact?: boolean;
   testId?: string;
+  /** S27: strong (previous task) red, medium amber, light (three back) a neutral note. */
+  level?: RotationLevel;
 }) {
   const [open, setOpen] = useState(false);
   const [autoFocus, setAutoFocus] = useState(false);
@@ -58,6 +62,7 @@ export function RotationCard({
       <PopoverPrimitive.Trigger
         type="button"
         data-testid={testId}
+        data-level={level}
         aria-controls={open ? contentId : undefined}
         onPointerEnter={(e) => e.pointerType === "mouse" && schedule(true, 150)}
         onPointerLeave={(e) => e.pointerType === "mouse" && schedule(false, 200)}
@@ -77,7 +82,10 @@ export function RotationCard({
           if (e.key === "Enter" || e.key === " ") e.stopPropagation();
         }}
         className={cn(
-          "inline-flex h-[var(--chip-h)] max-w-full items-center gap-1 rounded-[var(--chip-radius)] border border-current/25 bg-rotation-bg px-1.5 text-xs font-medium whitespace-nowrap text-rotation transition-colors hover:border-current/60",
+          "inline-flex h-[var(--chip-h)] max-w-full items-center gap-1 rounded-[var(--chip-radius)] border border-current/25 px-1.5 text-xs font-medium whitespace-nowrap transition-colors hover:border-current/60",
+          level === "strong" && "bg-fail-bg text-fail",
+          level === "medium" && "bg-rotation-bg text-rotation",
+          level === "light" && "border-dashed bg-sunken text-ink-2",
           compact && "px-1",
         )}
       >

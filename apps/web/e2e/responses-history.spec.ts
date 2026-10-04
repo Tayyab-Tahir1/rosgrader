@@ -1,7 +1,7 @@
 import { and, eq, ne } from "drizzle-orm";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
-import { allocations, students } from "@/lib/db/schema";
+import { allocations, grades, students, submissions } from "@/lib/db/schema";
 import { syntheticResponsesXlsx } from "@/lib/history/responses/testing/xlsx";
 import { closeContexts, newContext } from "./support/contexts";
 import { e2eDb, seedCourse } from "./support/seed";
@@ -144,6 +144,45 @@ test("2b. admins see every grader's past grading per task and per grader, and th
   // sorting by grade, low to high
   await admin.getByRole("columnheader", { name: /Grade/ }).getByRole("link").click();
   await expect(admin.getByTestId("history-row").first()).toContainText(demo.students[1].fullName);
+});
+
+test("2b. an imported grading counts as graded in the holder's queue and the overview; a resubmission makes it to do again", async ({ browser }) => {
+  const db = e2eDb();
+  const t1 = demo.tasks.t1.id;
+  const student = demo.students[0];
+  let held = db.select({ graderId: allocations.graderId }).from(allocations).where(and(eq(allocations.taskId, t1), eq(allocations.studentId, student.id))).get();
+  if (!held) {
+    db.insert(allocations).values({ taskId: t1, studentId: student.id, graderId: demo.graders[0].id, assignedAt: new Date() }).run();
+    held = { graderId: demo.graders[0].id };
+  }
+  // the demo grades all of Task 1 in the app: without that grade the import is what counts (restored at the end)
+  db.update(grades).set({ isCurrent: false }).where(and(eq(grades.taskId, t1), eq(grades.studentId, student.id))).run();
+  // submitted before the sheet's grading (5 March), so the import completes it
+  const before = new Date("2026-03-01T10:00:00Z");
+  db.update(submissions).set({ timemodified: before }).where(and(eq(submissions.taskId, t1), eq(submissions.studentId, student.id))).run();
+  const holder = [demo.admin, ...demo.graders].find((g) => g.id === held!.graderId)!;
+  const page = await signIn(browser, holder.email);
+  await page.goto(`/queue/${t1}`);
+  const row = page.getByTestId("queue-row").filter({ hasText: student.fullName });
+  await expect(row.getByTestId("imported-chip")).toContainText("72.5 · imported");
+  await expect(row.getByTestId("imported-chip")).toHaveAttribute("title", /Graded on the responses sheet by Grader Alpha on .* — not an app grade/);
+
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto("/admin/overview");
+  await expect(admin.getByTestId("imported-sheet").first()).toBeVisible();
+
+  // a resubmission after the imported grade: to do again
+  db.update(submissions).set({ timemodified: new Date("2026-03-20T10:00:00Z") }).where(and(eq(submissions.taskId, t1), eq(submissions.studentId, student.id))).run();
+  await page.reload();
+  await expect(row.getByTestId("resubmitted-chip")).toBeVisible();
+  await expect(row.getByTestId("imported-chip")).toHaveCount(0);
+  db.update(submissions).set({ timemodified: before }).where(and(eq(submissions.taskId, t1), eq(submissions.studentId, student.id))).run();
+
+  // an app grade wins over the import
+  db.update(grades).set({ isCurrent: true }).where(and(eq(grades.taskId, t1), eq(grades.studentId, student.id))).run();
+  await page.reload();
+  await expect(row.getByTestId("imported-chip")).toHaveCount(0);
+  await expect(row.getByTestId("resubmitted-chip")).toHaveCount(0);
 });
 
 test("3. a grader with the student allocated now sees it while reviewing; the admin also sees the teachers' note", async ({ browser }) => {

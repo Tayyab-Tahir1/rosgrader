@@ -9,6 +9,8 @@ import { cn } from "@/lib/utils";
 import { ReassignDialog, type ReassignTarget } from "./ReassignDialog";
 import { RotationCard } from "./RotationCard";
 import type { BoardGraderView, BoardRowView, PoolEntryView, ReassignState } from "./types";
+import { ImportedChip } from "@/components/status/ImportedChip";
+import { rotationLevel } from "@/lib/allocation/rotation-level";
 
 const STATE = {
   "to-do": { status: "submitted", label: "To do" },
@@ -159,7 +161,13 @@ export function AllocationBoard({
                 </td>
                 <td className="border-b border-rule px-3 font-mono text-ink-2">{r.code}</td>
                 <td className="border-b border-rule px-3">
-                  <StatusChip status={STATE[r.state].status} label={STATE[r.state].label} />
+                  {r.gradedOnSheet ? (
+                    <ImportedChip
+                      view={{ label: "Already graded on the sheet", title: "Graded on the responses sheet (imported) — no need to grade it again here", resubmitted: false }}
+                    />
+                  ) : (
+                    <StatusChip status={STATE[r.state].status} label={STATE[r.state].label} />
+                  )}
                 </td>
                 {graders.map((g) => {
                   const assigned = r.graderId === g.id;
@@ -181,6 +189,7 @@ export function AllocationBoard({
                         {label && (
                           <RotationCard
                             label={`Graded in ${label}`}
+                            level={rotationLevel(r.rotation.pairs[g.id] ?? 0) ?? "light"}
                             heading={`${g.name} graded ${r.name} before`}
                             mine={r.rotation.byGrader[g.id] ?? []}
                             others={Object.entries(r.rotation.byGrader)

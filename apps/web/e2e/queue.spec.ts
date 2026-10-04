@@ -34,7 +34,9 @@ test("the queue warns about students graded before: summary, highlighted rows la
   // rotation rows are the last three and carry the highlight + chip
   for (const i of [5, 6, 7]) {
     await expect(rows.nth(i)).toHaveAttribute("data-rotation", "true");
-    await expect(rows.nth(i).getByTestId("rotation-chip")).toContainText("You graded in Task 1");
+    // Task 1 is the previous task: a strong repeat (S27)
+    await expect(rows.nth(i).getByTestId("rotation-chip")).toContainText("You graded them in the previous task");
+    await expect(rows.nth(i).getByTestId("rotation-chip")).toHaveAttribute("data-level", "strong");
   }
   await expect(rows.nth(0)).not.toHaveAttribute("data-rotation", "true");
   // similarity is flagged with neutral wording

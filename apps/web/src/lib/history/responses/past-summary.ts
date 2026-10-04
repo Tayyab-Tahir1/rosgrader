@@ -62,7 +62,8 @@ export interface PastGradingSummary {
   rows: { items: PastGradingRow[]; total: number; page: number; pageSize: number };
 }
 
-export type PastSort = "date" | "grade" | "student" | "task";
+export const SORTS = ["date", "grade", "student", "task"] as const;
+export type PastSort = (typeof SORTS)[number];
 
 export interface PastGradingQuery {
   scope: "mine" | "all";
@@ -168,11 +169,13 @@ export function pastGradingSummary(db: Reader, actor: Actor, query: PastGradingQ
   const filtered = rows.filter(
     (r) => (query.taskId === undefined || r.taskId === query.taskId) && (needle === "" || r.studentName.toLowerCase().includes(needle) || (r.studentCode ?? "").includes(needle)),
   );
-  const sort = query.sort ?? "date";
-  const ordered = [...filtered].sort(sorter(sort, query.dir ?? (sort === "date" ? "desc" : "asc")));
-  const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(query.pageSize ?? DEFAULT_PAGE_SIZE)));
+  const sort: PastSort = query.sort && SORTS.includes(query.sort) ? query.sort : "date";
+  const dir = query.dir === "asc" || query.dir === "desc" ? query.dir : sort === "date" ? "desc" : "asc";
+  const ordered = [...filtered].sort(sorter(sort, dir));
+  const whole = (n: number | undefined, fallback: number) => (n !== undefined && Number.isFinite(n) ? Math.floor(n) : fallback);
+  const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, whole(query.pageSize, DEFAULT_PAGE_SIZE)));
   const pages = Math.max(1, Math.ceil(ordered.length / pageSize));
-  const page = Math.min(pages, Math.max(1, Math.floor(query.page ?? 1)));
+  const page = Math.min(pages, Math.max(1, whole(query.page, 1)));
   return {
     totals,
     tasks: perTask,

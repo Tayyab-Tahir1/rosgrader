@@ -10,6 +10,7 @@ import { adminRemovalProposals, allocations, grades, tasks, users } from "@/lib/
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { emailEnabled, setEmailPref } from "@/lib/notify/prefs";
 import { enqueueMail } from "./outbox";
+import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Proposals live 7 days; look a little beyond that so an expiry is still announced. */
@@ -102,9 +103,11 @@ export function remindGraders(db: Db, actor: Actor, taskId: number, now: Date = 
           .all()
           .map((g) => g.studentId),
       );
+      // S27: graded on the responses sheet (not resubmitted since) is done too
+      const imported = importedDoneKeys(tx, [taskId]);
       const left = new Map<number, number>();
       for (const a of tx.select().from(allocations).where(eq(allocations.taskId, taskId)).all()) {
-        if (!done.has(a.studentId)) left.set(a.graderId, (left.get(a.graderId) ?? 0) + 1);
+        if (!done.has(a.studentId) && !imported.has(importedKey(taskId, a.studentId))) left.set(a.graderId, (left.get(a.graderId) ?? 0) + 1);
       }
       for (const g of graders) {
         const remaining = left.get(g.id) ?? 0;
