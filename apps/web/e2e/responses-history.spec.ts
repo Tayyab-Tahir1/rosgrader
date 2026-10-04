@@ -105,9 +105,11 @@ test("2. the grader who graded sees a summary under My queue → History, and th
   // no card per student on My queue any more
   await expect(history).not.toContainText(demo.students[0].fullName);
 
-  await history.getByRole("link", { name: "View all past grading" }).click();
-  // the first visit compiles the page under next dev: slow on CI runners
-  await expect(alpha).toHaveURL(/\/queue\/history$/, { timeout: 45_000 });
+  // the links are plain next/link; following them by URL keeps the test off client-navigation timing on CI
+  const all = history.getByRole("link", { name: "View all past grading" });
+  await expect(all).toHaveAttribute("href", "/queue/history");
+  await expect(card.getByRole("link", { name: "See the gradings: Task 1" })).toHaveAttribute("href", `/queue/history?task=${demo.tasks.t1.id}`);
+  await alpha.goto("/queue/history");
   const table = alpha.getByRole("table", { name: "Past grading" });
   await expect(alpha.getByTestId("history-row")).toHaveCount(1);
   await expect(table.getByRole("link", { name: demo.students[0].fullName })).toHaveAttribute("href", `/review/${demo.tasks.t1.id}/${demo.students[0].id}?view=1`);
@@ -130,20 +132,24 @@ test("2. the grader who graded sees a summary under My queue → History, and th
   }
 });
 
-test("2b. admins see every grader's past grading per task and per grader, and the full table", async ({ browser }) => {
+test("2c. admins see every grader's past grading per task and per grader, and the full table", async ({ browser }) => {
   const admin = await signIn(browser, "admin.bootstrap@example.test");
   await admin.goto("/admin/import-export");
-  await admin.getByRole("navigation", { name: "Import/Export sections" }).getByRole("link", { name: "Past grading" }).click();
+  await expect(admin.getByRole("navigation", { name: "Import/Export sections" }).getByRole("link", { name: "Past grading" })).toHaveAttribute("href", "/admin/import-export/history");
+  await admin.goto("/admin/import-export/history");
   const summary = admin.getByTestId("admin-history");
-  await expect(summary.getByRole("list", { name: "Totals" })).toContainText("Gradings2", { timeout: 45_000 });
+  await expect(summary.getByRole("list", { name: "Totals" })).toContainText("Gradings2");
   await expect(summary.getByTestId("history-task")).toContainText("avg63.75");
   await expect(summary.getByTestId("grader-bar").first()).toBeVisible();
-  await summary.getByRole("link", { name: "View all past grading" }).click();
-  await expect(admin).toHaveURL(/\/queue\/history\?scope=all$/, { timeout: 45_000 });
+  await expect(summary.getByRole("link", { name: "View all past grading" })).toHaveAttribute("href", "/queue/history?scope=all");
+  await admin.goto("/queue/history?scope=all");
   await expect(admin.getByTestId("history-row")).toHaveCount(2);
   await expect(admin.getByRole("columnheader", { name: "Grader" })).toBeVisible();
   // sorting by grade, low to high
-  await admin.getByRole("columnheader", { name: /Grade/ }).getByRole("link").click();
+  const byGrade = admin.getByRole("columnheader", { name: "Grade", exact: true }).getByRole("link");
+  await expect(byGrade).toHaveAttribute("href", "/queue/history?scope=all&sort=grade");
+  await admin.goto("/queue/history?scope=all&sort=grade");
+  await expect(admin.getByRole("columnheader", { name: "Grade", exact: true })).toHaveAttribute("aria-sort", "ascending");
   await expect(admin.getByTestId("history-row").first()).toContainText(demo.students[1].fullName);
 });
 
