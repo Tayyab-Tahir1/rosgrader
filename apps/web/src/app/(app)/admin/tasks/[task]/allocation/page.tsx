@@ -3,37 +3,18 @@ import type { Metadata } from "next";
 import { AllocationBoard, GraderLoads } from "@/components/allocation/AllocationBoard";
 import { DistributeButton } from "@/components/allocation/DistributeButton";
 import { RemindGradersButton } from "@/components/allocation/RemindGradersButton";
-import type { BoardGraderView, StudentRotation } from "@/components/allocation/types";
 import { PageHeader } from "@/components/shell/AppShell";
 import { loadBoard } from "@/lib/allocation/board";
-import { gradedBy, type PriorGrading, unjoinedHistory } from "@/lib/allocation/rotation";
-import { taskListLabel } from "@/lib/allocation/rotation";
+import { unjoinedHistory } from "@/lib/allocation/rotation";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
-import { relative, rotationEntries, shortDate, shortDateTime } from "../../../../_lib/view";
+import { relative, shortDate, shortDateTime } from "../../../../_lib/view";
+import { graderViews, rotationOf } from "../_lib/board-view";
 import { TaskTabs } from "../TaskTabs";
 import { applyAction, previewAction, reassignAction, remindGradersAction } from "./actions";
 
 export const metadata: Metadata = { title: "Allocation" };
-
-function initials(name: string): string {
-  const parts = name.split(/\s+/).filter(Boolean);
-  return ((parts[0]?.[0] ?? "") + (parts.length > 1 ? parts[parts.length - 1][0] : (parts[0]?.[1] ?? ""))).toUpperCase();
-}
-
-function rotationOf(prior: PriorGrading[], studentId: number): StudentRotation {
-  const pairs: Record<number, number> = {};
-  const byGrader: StudentRotation["byGrader"] = {};
-  const labels: Record<number, string> = {};
-  for (const p of prior) if (p.by === "user") pairs[p.graderId] = Math.min(pairs[p.graderId] ?? Infinity, p.distance);
-  for (const graderId of Object.keys(pairs).map(Number)) {
-    const mine = prior.filter((p) => gradedBy(p, graderId));
-    byGrader[graderId] = rotationEntries(mine, studentId, () => true);
-    labels[graderId] = taskListLabel(mine.map((m) => m.taskTitle));
-  }
-  return { pairs, byGrader, labels };
-}
 
 export default async function AllocationPage({ params }: PageProps<"/admin/tasks/[task]/allocation">) {
   const admin = await requireAdmin();
@@ -45,16 +26,7 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
     notFoundOn(error);
   }
   const readOnly = board.task.archived || board.task.removed;
-  const graders: BoardGraderView[] = board.graders.map((g) => ({
-    id: g.id,
-    name: g.name,
-    initials: initials(g.name),
-    isAdmin: g.role === "admin",
-    isMe: g.id === admin.id,
-    load: g.load,
-    graded: g.graded,
-    target: g.target,
-  }));
+  const graders = graderViews(board, admin.id);
   const dropped = board.pool.filter((p) => p.kind !== "new").length;
   const fresh = board.pool.length - dropped;
   const unjoined = unjoinedHistory(getDb(), board.task.courseId, board.pool.map((p) => p.studentId));
