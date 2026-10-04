@@ -33,6 +33,7 @@ test("every admin screen renders for admins without console errors, and none for
   const routes: [string, string][] = [
     ["/admin/overview", "Course overview"],
     ["/admin/allocation", "Allocation"],
+    [`/admin/tasks/${t2}/submissions`, "Submissions · Task 2"],
     [`/admin/tasks/${t2}/allocation`, "Allocation · Task 2"],
     ["/admin/tasks", "Tasks & courses"],
     [`/admin/tasks/${t2}/settings`, "Settings · Task 2"],

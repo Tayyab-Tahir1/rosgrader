@@ -134,7 +134,7 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
           {o.tasks.map((t) => (
             <Link
               key={t.task.id}
-              href={`/admin/tasks/${t.task.id}/allocation`}
+              href={`/admin/tasks/${t.task.id}/submissions`}
               className="max-w-80 min-w-48 flex-1 border-r border-rule px-4 py-3 transition-colors hover:bg-sunken/60"
             >
               <div className="flex items-baseline justify-between">

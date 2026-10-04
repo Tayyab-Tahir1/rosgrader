@@ -3,8 +3,9 @@ import { cn } from "@/lib/utils";
 
 /** Dense, grid-aligned table primitives used across admin and queue screens. */
 export function Table({ className, ...props }: React.ComponentProps<"table">) {
+  // relative: absolutely positioned descendants (sr-only labels) stay inside the scroll box instead of widening the page
   return (
-    <div className="w-full overflow-x-auto">
+    <div className="relative w-full overflow-x-auto">
       <table className={cn("w-full border-collapse text-[0.8125rem] tabular-nums", className)} {...props} />
     </div>
   );
