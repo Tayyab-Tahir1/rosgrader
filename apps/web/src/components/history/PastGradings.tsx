@@ -6,29 +6,34 @@ export type ShownPastGrading = PastGrading & { commentTeachers?: string | null; 
 const points = (g: number | null) => (g === null ? "no grade" : `${Number.isInteger(g) ? g : g.toFixed(2)} points`);
 
 /**
- * Imported past gradings (S26), read-only: grade, answers, the comment to the student and who graded; the comment to
- * the teachers only when the caller passed it (admins). Every sheet cell is rendered as React text, never as markup.
+ * Imported past gradings (S26) on the student's review page, read-only: one line with the grade, date, grader and task,
+ * then the comment to the student (and the teachers' comment only when the caller passed it: admins), with the answers
+ * collapsed. Every sheet cell is rendered as React text, never as markup.
  */
-export function PastGradings({ items, showStudent = false, heading = "Past gradings" }: { items: ShownPastGrading[]; showStudent?: boolean; heading?: string }) {
+export function PastGradings({ items }: { items: ShownPastGrading[] }) {
   if (items.length === 0) return null;
   return (
     <section aria-labelledby="past-gradings-title" className="border-t border-rule px-4 py-3" data-testid="past-gradings">
       <h2 id="past-gradings-title" className="mb-2 text-[0.8125rem] font-semibold">
-        {heading} <span className="font-mono text-xs text-ink-3">{items.length}</span>
+        Past gradings <span className="font-mono text-xs text-ink-3">{items.length}</span>
       </h2>
       <ul className="grid gap-2">
         {items.map((g) => {
           const answers = Object.entries(g.answers);
           return (
             <li key={g.id} className="grid gap-1 rounded-[var(--panel-radius)] border border-rule bg-sunken px-3 py-2 text-[0.8125rem]">
-              <p className="flex flex-wrap items-baseline gap-x-2">
-                <strong className="font-medium">{points(g.grade)}</strong>
+              <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5" data-testid="past-grading-head">
+                <strong className="font-mono font-semibold tabular-nums">{points(g.grade)}</strong>
                 <span className="text-ink-2">
-                  {showStudent ? `${g.studentName} · ` : ""}
-                  {g.taskTitle} · by {g.graderName} · {g.when}
+                  {" · "}
+                  {g.when} · {g.graderName} · {g.taskTitle}
                 </span>
-                <span className="text-xs text-ink-3">
-                  {g.label}
+                <span className="sr-only"> · </span>
+                <span
+                  title={g.label}
+                  className="ml-auto inline-flex h-[var(--chip-h)] items-center rounded-[var(--chip-radius)] border border-rule bg-surface px-1.5 text-xs text-ink-3"
+                >
+                  Imported
                   {g.latest ? "" : " · earlier grading"}
                 </span>
               </p>

@@ -8,7 +8,7 @@ import { e2eDb, seedCourse } from "./support/seed";
 
 /**
  * S26 on a synthetic course and a synthetic responses sheet (.xlsx): the admin uploads it into Task 1 (dry run, then
- * apply); the grader who graded sees it under My queue → History; a grader with the student allocated now sees it in
+ * apply); the grader who graded sees it under My queue → History (a summary) and /queue/history; a grader with the student allocated now sees it in
  * the review workspace without the comment to the teachers; the admin's task settings show the stored count.
  */
 test.describe.configure({ mode: "serial" });
@@ -91,14 +91,59 @@ test("1. admin uploads a responses sheet: dry run lists the counts, apply stores
   await expect(admin.getByTestId("grader-links")).toHaveCount(0);
 });
 
-test("2. the grader who graded sees it under My queue → History", async ({ browser }) => {
+test("2. the grader who graded sees a summary under My queue → History, and the row on Past grading — only their own", async ({ browser }) => {
   const alpha = await signIn(browser, "grader.alpha@example.test");
   await alpha.goto("/queue");
-  const history = alpha.getByTestId("past-gradings");
+  const history = alpha.getByTestId("my-history");
   await expect(history).toContainText("History · My past grading");
-  await expect(history).toContainText(`${demo.students[0].fullName} · Task 1 · by Grader Alpha`);
-  await expect(history).toContainText("72.50 points");
-  await expect(history).not.toContainText(TEACHERS_NOTE);
+  await expect(history.getByRole("list", { name: "Totals" })).toContainText("Gradings1");
+  const card = history.getByTestId("history-task");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("Task 1");
+  await expect(card).toContainText("avg72.5");
+  await expect(card.getByRole("img", { name: /^Task 1: grade distribution of 1 grading/ })).toBeVisible();
+  // no card per student on My queue any more
+  await expect(history).not.toContainText(demo.students[0].fullName);
+
+  await history.getByRole("link", { name: "View all past grading" }).click();
+  await expect(alpha).toHaveURL(/\/queue\/history$/);
+  const table = alpha.getByRole("table", { name: "Past grading" });
+  await expect(alpha.getByTestId("history-row")).toHaveCount(1);
+  await expect(table.getByRole("link", { name: demo.students[0].fullName })).toHaveAttribute("href", `/review/${demo.tasks.t1.id}/${demo.students[0].id}?view=1`);
+  await expect(table).toContainText("72.5");
+  await expect(table).not.toContainText(TEACHERS_NOTE);
+
+  // a grader asking for everyone's still gets only their own
+  await alpha.goto("/queue/history?scope=all");
+  await expect(alpha.getByTestId("history-row")).toHaveCount(1);
+  await expect(alpha.getByRole("combobox", { name: "Whose grading" })).toHaveCount(0);
+  await expect(alpha.getByRole("columnheader", { name: "Grader" })).toHaveCount(0);
+  await alpha.goto("/admin/import-export/history");
+  await expect(alpha).not.toHaveURL(/\/admin\//);
+
+  // 320 px: the summary and the table fit without scrolling sideways
+  await alpha.setViewportSize({ width: 320, height: 800 });
+  for (const url of ["/queue", "/queue/history"]) {
+    await alpha.goto(url);
+    expect(await alpha.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), url).toBe(true);
+  }
+});
+
+test("2b. admins see every grader's past grading per task and per grader, and the full table", async ({ browser }) => {
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto("/admin/import-export");
+  await admin.getByRole("navigation", { name: "Import/Export sections" }).getByRole("link", { name: "Past grading" }).click();
+  const summary = admin.getByTestId("admin-history");
+  await expect(summary.getByRole("list", { name: "Totals" })).toContainText("Gradings2");
+  await expect(summary.getByTestId("history-task")).toContainText("avg63.75");
+  await expect(summary.getByTestId("grader-bar").first()).toBeVisible();
+  await summary.getByRole("link", { name: "View all past grading" }).click();
+  await expect(admin).toHaveURL(/\/queue\/history\?scope=all$/);
+  await expect(admin.getByTestId("history-row")).toHaveCount(2);
+  await expect(admin.getByRole("columnheader", { name: "Grader" })).toBeVisible();
+  // sorting by grade, low to high
+  await admin.getByRole("columnheader", { name: /Grade/ }).getByRole("link").click();
+  await expect(admin.getByTestId("history-row").first()).toContainText(demo.students[1].fullName);
 });
 
 test("3. a grader with the student allocated now sees it while reviewing; the admin also sees the teachers' note", async ({ browser }) => {
@@ -118,7 +163,7 @@ test("3. a grader with the student allocated now sees it while reviewing; the ad
   await expect(past.or(openAnyway)).toBeVisible();
   if (await openAnyway.isVisible()) await openAnyway.click();
   await expect(past).toContainText("72.50 points");
-  await expect(past).toContainText("Imported (responses sheet)");
+  await expect(past.getByTitle("Imported (responses sheet)").first()).toContainText("Imported");
   await expect(past).toContainText("To the student: Synthetic comment to the student.");
   await expect(past).not.toContainText(TEACHERS_NOTE);
 

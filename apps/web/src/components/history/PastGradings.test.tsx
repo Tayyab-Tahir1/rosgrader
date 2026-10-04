@@ -23,12 +23,15 @@ const g = (over: Partial<ShownPastGrading> = {}): ShownPastGrading => ({
 });
 
 describe("PastGradings", () => {
-  it("shows grade, grader, label, earlier grading and the answers as plain text", () => {
+  it("one line with grade, date and grader; then the comment; the answers collapsed and as plain text", () => {
     const { container } = render(<PastGradings items={[g()]} />);
     const list = screen.getByTestId("past-gradings");
-    expect(list).toHaveTextContent("72.50 points");
-    expect(list).toHaveTextContent("Task 1 · by Grader Alpha · 12 Mar 10:00");
-    expect(list).toHaveTextContent("Imported (responses sheet) · earlier grading");
+    const head = screen.getByTestId("past-grading-head");
+    expect(head).toHaveTextContent("72.50 points · 12 Mar 10:00 · Grader Alpha · Task 1");
+    expect(head).toHaveTextContent("Imported · earlier grading");
+    expect(head.querySelector("[title]")).toHaveAttribute("title", "Imported (responses sheet)");
+    expect(head.nextElementSibling).toHaveTextContent("To the student: Good structure.");
+    expect(container.querySelector("details")).not.toHaveAttribute("open");
     expect(list).toHaveTextContent("To the student: Good structure.");
     expect(list).toHaveTextContent("<script>alert(1)</script>");
     expect(container.querySelector("script, b")).toBeNull();

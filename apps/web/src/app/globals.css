@@ -97,6 +97,8 @@
   --focus: var(--p-ultramarine-600);
   --danger: var(--p-red-700);
   --overlay: rgb(15 18 21 / 0.45);
+  /* chart marks (S27b): one series, validated with the dataviz checks against --surface */
+  --chart-bar: var(--p-ultramarine-600);
 
   --status-pass: var(--p-green-700);
   --status-pass-bg: var(--p-green-100);
@@ -150,6 +152,7 @@
   --focus: var(--p-ultramarine-300);
   --danger: var(--p-red-300);
   --overlay: rgb(0 0 0 / 0.6);
+  --chart-bar: #7182ff;
 
   --status-pass: var(--p-green-300);
   --status-pass-bg: var(--p-green-900);
@@ -220,6 +223,7 @@
   --color-focus: var(--focus);
   --color-danger: var(--danger);
   --color-overlay: var(--overlay);
+  --color-chart-bar: var(--chart-bar);
 
   --color-pass: var(--status-pass);
   --color-pass-bg: var(--status-pass-bg);
