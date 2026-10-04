@@ -235,4 +235,13 @@ describe("the sheet is authoritative for its own rows (H2)", () => {
     run(SYNTHETIC_SUBMISSIONS.filter((_, i) => i !== 3)); // someone else applied another version meanwhile
     expect(() => applyResponses(db, w.admin, w.t1.id, parsed(fewer), SOURCE, { fingerprint: before })).toThrow(expect.objectContaining({ code: "stale_dry_run" }));
   });
+
+  it("a sheet without a grade column: one warning in the plan, no per-row “without a grade”", () => {
+    const tabs = syntheticResponsesSheet();
+    const numeric = tabs.numeric.map((r, i) => (i === 0 ? [...r.slice(0, -1), "Remarks"] : [...r.slice(0, -1), ""]));
+    const p = planResponses(db, w.admin, w.t1.id, parseResponsesSheet({ responses: tabs.responses, numeric }), SOURCE);
+    expect(p.warnings).toEqual(["No grade column found in the Numeric tab"]);
+    expect(p.counts.noGrade).toBe(0);
+    expect(p.samples.noGrade).toEqual([]);
+  });
 });

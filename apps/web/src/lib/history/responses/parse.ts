@@ -39,7 +39,13 @@ export interface SheetSubmission {
 export interface ParsedResponses {
   submissions: SheetSubmission[];
   skipped: { row: number; reason: string }[];
+  /** Sheet-level problems, said once (e.g. no grade column), instead of one line per row. */
+  warnings: string[];
+  /** False when the Numeric tab is missing or has no column with grades: rows then carry no grade, by design. */
+  gradeColumn: boolean;
 }
+
+export const NO_GRADE_COLUMN = "No grade column found in the Numeric tab";
 
 export const MAX_SHEET_ROWS = 5000;
 const MAX_COLUMNS = 200;
@@ -130,13 +136,20 @@ function findColumns(header: string[], numeric: boolean): Columns | null {
   if (stamp < 0 || studentCode < 0) return null;
   const commentStudent = at(/^comments? to (the )?student/);
   const commentTeachers = at(/^comments? to (the )?teachers?/);
-  let grade = numeric ? at(/^(grade|note|hinne)$/) : -1;
-  if (numeric && grade < 0) grade = header.length - 1;
+  // "Total " (Task 1), "Grade" (Task 3.1)…; otherwise the last header that is not empty (an .xlsx export has styled
+  // empty columns after it)
+  let grade = numeric ? at(/^(total|grade|grades|points|score|note|hinne)$/) : -1;
+  if (numeric && grade < 0) grade = header.findLastIndex((h) => h.trim() !== "");
   const meta = new Set([stamp, email, graderCode, studentCode, commentStudent, commentTeachers, grade]);
   const answers = numeric
     ? []
     : header.flatMap((h, index) => (meta.has(index) || !h.trim() ? [] : [{ index, header: clip(h.trim(), MAX_HEADER) }])).slice(0, MAX_COLUMNS);
   return { stamp, email, graderCode, studentCode, commentStudent, commentTeachers, grade, answers };
+}
+
+/** A row with no timestamp, codes or email: a formula row after the data (or a blank one), not a submission. */
+function isIdentityBlank(row: unknown[], cols: Columns): boolean {
+  return [cols.stamp, cols.email, cols.graderCode, cols.studentCode].every((i) => i < 0 || text(row[i]) === "");
 }
 
 function cell(row: unknown[], index: number, max: number): string {
@@ -189,7 +202,7 @@ export function parseResponsesSheet(tabs: { responses: unknown[][]; numeric: unk
   const byTime = new Map<string, SheetSubmission[]>();
 
   tabs.responses.slice(1).forEach((row, i) => {
-    if (!Array.isArray(row) || row.every((c) => text(c) === "")) return;
+    if (!Array.isArray(row) || isIdentityBlank(row, cols)) return;
     const at = sheetTimestamp(row[cols.stamp]);
     if (at === null) return void skipped.push({ row: i + 2, reason: "no readable timestamp" });
     const s = base(row, cols, at, i + 2);
@@ -206,15 +219,18 @@ export function parseResponsesSheet(tabs: { responses: unknown[][]; numeric: unk
   });
 
   const numeric = tabs.numeric;
+  const warnings: string[] = [];
+  let sawGrade = false;
   if (numeric && numeric.length > 0) {
     if (numeric.length - 1 > MAX_SHEET_ROWS + 1) throw new ResponsesSheetError(`The Numeric tab has more than ${MAX_SHEET_ROWS} rows.`);
     const ncols = findColumns((numeric[0] ?? []).map(text), true);
     if (!ncols) throw new ResponsesSheetError("The Numeric tab has no Timestamp and “Code of the student to grade” columns.");
     numeric.slice(1).forEach((row, i) => {
-      if (!Array.isArray(row) || /^weights?$/i.test(text(row[0])) || row.every((c) => text(c) === "")) return;
+      if (!Array.isArray(row) || /^weights?$/i.test(text(row[0])) || isIdentityBlank(row, ncols)) return;
       const at = sheetTimestamp(row[ncols.stamp]);
       if (at === null) return void skipped.push({ row: i + 2, reason: "Numeric tab: no readable timestamp" });
       let grade = parseNumber(row[ncols.grade]);
+      if (grade !== null) sawGrade = true;
       if (grade !== null && (grade < 0 || grade > MAX_GRADE)) {
         skipped.push({ row: i + 2, reason: "Numeric tab: grade out of range" });
         grade = null;
@@ -235,5 +251,7 @@ export function parseResponsesSheet(tabs: { responses: unknown[][]; numeric: unk
       byKey.set(key(at, s.studentCodeRaw, graderOf(s)), s);
     });
   }
-  return { submissions: submissions.sort((a, b) => a.at - b.at || a.row - b.row), skipped };
+  // a Numeric tab whose grade column holds no number at all: one warning, not one "without a grade" per row
+  if (numeric && numeric.length > 1 && !sawGrade && submissions.length > 0) warnings.push(NO_GRADE_COLUMN);
+  return { submissions: submissions.sort((a, b) => a.at - b.at || a.row - b.row), skipped, warnings, gradeColumn: sawGrade };
 }

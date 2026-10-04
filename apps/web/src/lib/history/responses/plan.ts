@@ -85,6 +85,8 @@ export interface ResponsesPlan {
   samples: { unmatchedStudent: string[]; unmatchedGrader: string[]; codeOnly: string[]; codeNoEmail: string[]; duplicates: string[]; noGrade: string[]; skipped: string[]; remove: string[] };
   entries: PlannedGrading[];
   removals: PlannedRemoval[];
+  /** Sheet-level problems from the parser, said once. */
+  warnings: string[];
 }
 
 const SAMPLES = 5;
@@ -204,7 +206,7 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
       counts.unmatchedGrader += 1;
       sample(samples.unmatchedGrader, `row ${s.row}: ${grader.label}`);
     }
-    if (s.grade === null) {
+    if (s.grade === null && parsed.gradeColumn) {
       counts.noGrade += 1;
       sample(samples.noGrade, `row ${s.row}: student ${s.studentCodeRaw || "—"}`);
     }
@@ -257,7 +259,7 @@ export function computeResponsesPlan(db: Reader, taskId: number, parsed: ParsedR
     .map((r) => ({ rowKey: r.rowKey, studentName: names.get(r.studentId) ?? `student #${r.studentId}`, gradedAt: r.gradedAt.getTime() }));
   counts.remove = removals.length;
   for (const r of removals) sample(samples.remove, `${r.studentName}, graded ${new Date(r.gradedAt).toISOString().slice(0, 16).replace("T", " ")} UTC — no longer in the sheet`);
-  return { taskId, source, counts, samples, entries, removals };
+  return { taskId, source, counts, samples, entries, removals, warnings: parsed.warnings };
 }
 
 const byCodeOf = (roster: { id: number; code: string | null }[], id: number) => roster.find((s) => s.id === id)?.code ?? "—";
