@@ -479,3 +479,11 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - Tag `v0.14.3` pushed. newpc updated from v0.14.2: DB level 26 → 26, pre-update backup taken, v0.14.0 pruned.
 - Live: all units active, public `/healthz` 200, safe mode still forced. The user was emailed.
 - **Next**: a go-live readiness check, then wait for the user's explicit "go live now".
+
+## 2026-10-05 — ROSGrader goes live
+- The user said "go live now".
+- Before switching: `rosgrader status` green; backup `manual-20261005-002238`; 0 test grades; nothing in the mail outbox.
+- **Server**: `ROSGRADER_SAFE_MODE=0` set in `~/.config/rosgrader/env` (the previous file kept as `env.pre-live-20261005`), and `rosgrader-web` restarted healthy.
+- **App**: the admin used Admin → Settings → Go live…, with "Discard all test grades" ticked. Audit `safety.go_live`: 0 discarded, 0 mails suppressed. Post-switch backup `manual-20261005-002921`.
+- Known limitation at go-live: no Google service account, so sheet appends are unavailable; .xlsx imports still work.
+- Released as v1.0.0.
