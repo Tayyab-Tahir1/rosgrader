@@ -6,9 +6,11 @@ import { importGradingWorkbook } from "@/lib/excel/import";
 import { applyImport, planImport } from "@/lib/excel/plan";
 import { summarise } from "@/lib/excel/summary";
 import { adminFromRequest } from "../../../_lib/admin-route";
+import { BodyTooLarge, readCappedForm } from "../../../_lib/capped-form";
 import { currentCourse } from "../../../_lib/context";
 
 const MAX_BYTES = 10 * 1024 * 1024;
+const MAX_BODY_BYTES = MAX_BYTES + 64 * 1024;
 const noStore = { "cache-control": "no-store" };
 const FINGERPRINT = /^[a-f0-9]{64}$/;
 
@@ -22,13 +24,14 @@ export async function POST(request: Request): Promise<Response> {
   const auth = await adminFromRequest(request);
   if ("response" in auth) return auth.response;
   const length = Number(request.headers.get("content-length") ?? 0);
-  if (length > MAX_BYTES + 64 * 1024) return Response.json({ error: "The workbook is larger than 10 MB" }, { status: 413, headers: noStore });
+  if (length > MAX_BODY_BYTES) return Response.json({ error: "The workbook is larger than 10 MB" }, { status: 413, headers: noStore });
   const course = await currentCourse();
   if (!course) return Response.json({ error: "Add a course first" }, { status: 400, headers: noStore });
   let form: FormData;
   try {
-    form = await request.formData();
-  } catch {
+    form = await readCappedForm(request, MAX_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) return Response.json({ error: "The workbook is larger than 10 MB" }, { status: 413, headers: noStore });
     return Response.json({ error: "Upload an .xlsx file" }, { status: 400, headers: noStore });
   }
   const file = form.get("file");

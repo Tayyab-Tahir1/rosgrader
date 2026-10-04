@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { tallinnTime } from "@/lib/notify/grade-by";
-import { parseResponsesSheet, ResponsesSheetError, sheetTimestamp } from "./parse";
+import { parseResponsesSheet, pickResponseTabs, ResponsesSheetError, sheetTimestamp } from "./parse";
 import { RESPONSE_CRITERIA, SYNTHETIC_SUBMISSIONS, syntheticResponsesSheet } from "./testing/fixture";
 
 describe("sheetTimestamp", () => {
@@ -13,12 +13,64 @@ describe("sheetTimestamp", () => {
     expect(sheetTimestamp(new Date(Date.UTC(2026, 2, 5, 14, 30, 5)))).toBe(tallinnTime("2026-03-05", 14, 30, 5).getTime());
   });
 
+  it("reads a Sheets serial number (UNFORMATTED_VALUE / SERIAL_NUMBER) the same way", () => {
+    // 46086 = 2026-03-05 in the 1899-12-30 epoch; 14:30:05 = 52205 s
+    expect(sheetTimestamp(46086 + 52205 / 86400)).toBe(tallinnTime("2026-03-05", 14, 30, 5).getTime());
+  });
+
+  it("rounds to the nearest second identically on both paths (14:30:05.6 → :06)", () => {
+    const expected = tallinnTime("2026-03-05", 14, 30, 6).getTime();
+    expect(sheetTimestamp(new Date(Date.UTC(2026, 2, 5, 14, 30, 5, 600)))).toBe(expected);
+    expect(sheetTimestamp(46086 + 52205.6 / 86400)).toBe(expected);
+  });
+
+  it("an impossible or out-of-range date is null, never an error (31/02, 1999, 1899)", () => {
+    expect(sheetTimestamp("31/02/2026 10:00:00")).toBeNull();
+    expect(sheetTimestamp("05/03/1999 10:00:00")).toBeNull();
+    expect(sheetTimestamp(new Date(Date.UTC(1899, 11, 31, 10, 0, 0)))).toBeNull();
+    expect(sheetTimestamp(new Date(Date.UTC(1999, 2, 5, 10, 0, 0)))).toBeNull();
+    expect(sheetTimestamp(1)).toBeNull(); // serial 1 = 1899-12-31
+  });
+
   it("rejects anything else", () => {
     for (const bad of ["", "2026-03-05", "32/01/2026 10:00:00", "05/13/2026 10:00:00", 42, null]) expect(sheetTimestamp(bad)).toBeNull();
   });
 });
 
+describe("pickResponseTabs (the same rule for the Sheets API and the upload)", () => {
+  it("Numeric by name; the responses tab by its English or localised name, else the first other tab", () => {
+    expect(pickResponseTabs(["Form responses 1", "Numeric"])).toEqual({ responses: "Form responses 1", numeric: "Numeric" });
+    expect(pickResponseTabs(["Numeric", "Réponses au formulaire 1"])).toEqual({ responses: "Réponses au formulaire 1", numeric: "Numeric" });
+    expect(pickResponseTabs(["Vormi vastused 1"])).toEqual({ responses: "Vormi vastused 1", numeric: null });
+    expect(pickResponseTabs(["Sheet1", " numeric "])).toEqual({ responses: "Sheet1", numeric: " numeric " });
+    expect(pickResponseTabs(["Numeric"])).toEqual({ responses: null, numeric: "Numeric" });
+  });
+});
+
 describe("parseResponsesSheet", () => {
+  it("one bad timestamp skips that row with a reason; the rest still import", () => {
+    const tabs = syntheticResponsesSheet();
+    const rows = tabs.responses.map((r, i) => (i === 2 ? ["31/02/2026 10:00:00", ...r.slice(1)] : r));
+    const out = parseResponsesSheet({ responses: rows, numeric: tabs.numeric });
+    expect(out.submissions.length).toBeGreaterThanOrEqual(SYNTHETIC_SUBMISSIONS.length - 1);
+    expect(out.skipped).toContainEqual({ row: 3, reason: "no readable timestamp" });
+  });
+
+  it("pairs a Numeric row whose timestamp is one second off (rounding on the other path)", () => {
+    const tabs = syntheticResponsesSheet([SYNTHETIC_SUBMISSIONS[0]]);
+    const numeric = tabs.numeric.map((r) => (r[0] === "05/03/2026 14:30:05" ? ["05/03/2026 14:30:06", ...r.slice(1)] : r));
+    const { submissions } = parseResponsesSheet({ responses: tabs.responses, numeric });
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0]).toMatchObject({ grade: 72.5, commentTeachers: "Borderline on criterion 4." });
+  });
+
+  it("a grade outside 0–1000 is skipped with a reason, the grading kept without it", () => {
+    const tabs = syntheticResponsesSheet([{ ...SYNTHETIC_SUBMISSIONS[0], grade: 1e9 }, { ...SYNTHETIC_SUBMISSIONS[1], grade: -5 }]);
+    const out = parseResponsesSheet(tabs);
+    expect(out.submissions.map((s) => s.grade)).toEqual([null, null]);
+    expect(out.skipped.map((s) => s.reason)).toEqual(["Numeric tab: grade out of range", "Numeric tab: grade out of range"]);
+  });
+
   it("pairs each responses row with its Numeric row by timestamp + student code", () => {
     const { submissions } = parseResponsesSheet(syntheticResponsesSheet());
     expect(submissions).toHaveLength(SYNTHETIC_SUBMISSIONS.length);

@@ -4,6 +4,7 @@ import type { Db } from "@/lib/db/db";
 import { auditLog, gradingMarks } from "@/lib/db/schema";
 import { addOrUpdateCourseFromMoodle } from "@/lib/moodle/courses";
 import { createFakeMoodle, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
+import { chunkedRequest } from "@/test/chunked-request";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 
 const m = vi.hoisted(() => ({ db: null as Db | null, admin: null as { id: number; role: "admin" } | null, course: null as { id: number } | null }));
@@ -97,5 +98,11 @@ describe("POST /admin/import-export/xlsx and the dry-run fingerprint", () => {
     expect(quiet).toHaveBeenCalled();
     spy.mockRestore();
     quiet.mockRestore();
+  });
+
+  it("caps the body it reads without a content-length (chunked): 413", async () => {
+    const { request, pulled } = chunkedRequest("http://localhost/admin/import-export/xlsx", 20);
+    expect((await POST(request)).status).toBe(413);
+    expect(pulled()).toBeLessThan(20);
   });
 });

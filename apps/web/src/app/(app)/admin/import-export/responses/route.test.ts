@@ -3,6 +3,7 @@ import type { Db } from "@/lib/db/db";
 import { courses, sheetGradings, tasks } from "@/lib/db/schema";
 import { syntheticResponsesXlsx } from "@/lib/history/responses/testing/xlsx";
 import { responsesWorld } from "@/lib/history/responses/testing/world";
+import { chunkedRequest } from "@/test/chunked-request";
 import { memoryDb, testEnv } from "@/test/helpers";
 
 const m = vi.hoisted(() => ({ db: null as Db | null, admin: null as { id: number; role: "admin" } | null, course: null as { id: number } | null }));
@@ -64,25 +65,10 @@ describe("POST /admin/import-export/responses", () => {
   });
 
   it("caps the body it reads even without a content-length (chunked upload): 413, nothing parsed", async () => {
-    const chunk = new Uint8Array(1024 * 1024);
-    let sent = 0;
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        sent += 1;
-        if (sent > 20) controller.close();
-        else controller.enqueue(chunk);
-      },
-    });
-    const req = new Request("http://localhost/admin/import-export/responses", {
-      method: "POST",
-      body,
-      headers: { "content-type": "multipart/form-data; boundary=x" },
-      duplex: "half",
-    } as RequestInit);
-    expect(req.headers.get("content-length")).toBeNull();
-    const res = await POST(req);
-    expect(res.status).toBe(413);
-    expect(sent).toBeLessThan(20);
+    const { request, pulled } = chunkedRequest("http://localhost/admin/import-export/responses", 20);
+    expect((await POST(request)).status).toBe(413);
+    expect(pulled()).toBeLessThan(20);
   });
+
 });
 

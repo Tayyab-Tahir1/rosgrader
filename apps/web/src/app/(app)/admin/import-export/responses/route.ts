@@ -9,6 +9,7 @@ import { applyResponses, planResponses, responsesFingerprint } from "@/lib/histo
 import type { ResponsesImportSummary } from "@/lib/history/responses/summary";
 import { MAX_XLSX_BYTES, readResponsesWorkbook } from "@/lib/history/responses/xlsx";
 import { adminFromRequest } from "../../../_lib/admin-route";
+import { BodyTooLarge, readCappedForm } from "../../../_lib/capped-form";
 import { currentCourse } from "../../../_lib/context";
 
 const noStore = { "cache-control": "no-store" };
@@ -17,33 +18,6 @@ const FINGERPRINT = /^[a-f0-9]{64}$/;
 const fail = (error: string, status: number) => Response.json({ error }, { status, headers: noStore });
 /** The whole multipart body may carry the file plus a few small fields. */
 const MAX_BODY_BYTES = MAX_XLSX_BYTES + 64 * 1024;
-
-class BodyTooLarge extends Error {}
-
-/** The form, read with a byte cap whatever the headers say (a chunked body has no content-length). */
-async function cappedForm(request: Request): Promise<FormData> {
-  const reader = request.body?.getReader();
-  if (!reader) throw new TypeError("no body");
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BODY_BYTES) {
-      await reader.cancel();
-      throw new BodyTooLarge();
-    }
-    chunks.push(value);
-  }
-  const body = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    body.set(c, at);
-    at += c.byteLength;
-  }
-  return new Response(body, { headers: { "content-type": request.headers.get("content-type") ?? "" } }).formData();
-}
 
 /**
  * Import a Google Forms responses sheet downloaded as .xlsx into a task of the current course, as history (S26 upload
@@ -58,7 +32,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!course) return fail("Add a course first", 400);
   let form: FormData;
   try {
-    form = await cappedForm(request);
+    form = await readCappedForm(request, MAX_BODY_BYTES);
   } catch (error) {
     if (error instanceof BodyTooLarge) return fail("The file is larger than 10 MB", 413);
     return fail("Upload an .xlsx file", 400);

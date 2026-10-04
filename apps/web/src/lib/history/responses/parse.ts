@@ -58,25 +58,56 @@ function text(cell: unknown): string {
   return "";
 }
 
-const STAMP = /^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{2}):(\d{2})$/;
+const STAMP = /^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/;
+/** Sheets serial day 0 (1899-12-30) as epoch ms: serial 25569 is 1970-01-01. */
+const SERIAL_EPOCH_DAYS = 25569;
+const DAY_MS = 86_400_000;
+const MIN_YEAR = 2000;
+const MAX_YEAR = 2100;
 
-/** A sheet timestamp as epoch ms: "dd/MM/yyyy HH:mm:ss" text, or an .xlsx date cell (wall clock stored as UTC). */
+/** The wall clock in a cell as UTC epoch ms, rounded to the nearest second, or null. */
+function wallClockMs(cell: unknown): number | null {
+  if (cell instanceof Date) return Number.isNaN(cell.getTime()) ? null : cell.getTime();
+  // the Sheets API with UNFORMATTED_VALUE + SERIAL_NUMBER: days since 1899-12-30 (the same wall clock as the .xlsx cell)
+  if (typeof cell === "number") return Number.isFinite(cell) ? (cell - SERIAL_EPOCH_DAYS) * DAY_MS : null;
+  const m = STAMP.exec(text(cell));
+  if (!m) return null;
+  const [d, mo, y, h, mi, sec] = m.slice(1, 7).map(Number);
+  const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || sec > 59) return null;
+  const wall = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
+  // 31/02 rolls over into March: refuse dates that do not exist
+  return new Date(wall).getUTCDate() === d ? wall : null;
+}
+
+/**
+ * A sheet timestamp as epoch ms: "dd/MM/yyyy HH:mm:ss" text, an .xlsx date cell (wall clock stored as UTC) or a Sheets
+ * serial number — all rounded to the nearest second the same way, read as Tallinn wall clock. Null for anything
+ * unreadable or outside 2000–2100; never throws (one bad cell must not stop the import).
+ */
 export function sheetTimestamp(cell: unknown): number | null {
-  let parts: number[];
-  if (cell instanceof Date) {
-    if (Number.isNaN(cell.getTime())) return null;
-    parts = [cell.getUTCDate(), cell.getUTCMonth() + 1, cell.getUTCFullYear(), cell.getUTCHours(), cell.getUTCMinutes(), cell.getUTCSeconds()];
-  } else {
-    const m = STAMP.exec(text(cell));
-    if (!m) return null;
-    parts = m.slice(1).map(Number);
+  const raw = wallClockMs(cell);
+  if (raw === null) return null;
+  const w = new Date(Math.round(raw / 1000) * 1000);
+  const y = w.getUTCFullYear();
+  if (y < MIN_YEAR || y > MAX_YEAR) return null;
+  const day = `${y}-${String(w.getUTCMonth() + 1).padStart(2, "0")}-${String(w.getUTCDate()).padStart(2, "0")}`;
+  try {
+    const at = tallinnTime(day, w.getUTCHours(), w.getUTCMinutes(), w.getUTCSeconds()).getTime();
+    return Number.isNaN(at) ? null : at;
+  } catch {
+    return null;
   }
-  const [d, mo, y, h, mi, s] = parts;
-  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
-  const day = `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-  const at = tallinnTime(day, h, mi, s);
-  // 31/02 rolls over into March: refuse dates that do not exist.
-  return Number.isNaN(at.getTime()) || new Date(Date.UTC(y, mo - 1, d)).getUTCDate() !== d ? null : at.getTime();
+}
+
+const NUMERIC_TAB = /^numeric$/i;
+const RESPONSES_TAB_NAME = /form responses|réponses|vastused|antworten|respuestas/i;
+
+/** Which tabs to read, by title: the same rule for the Sheets API and the .xlsx upload. */
+export function pickResponseTabs(titles: string[]): { responses: string | null; numeric: string | null } {
+  const numeric = titles.find((t) => NUMERIC_TAB.test(t.trim())) ?? null;
+  const others = titles.filter((t) => t !== numeric);
+  return { responses: others.find((t) => RESPONSES_TAB_NAME.test(t)) ?? others[0] ?? null, numeric };
 }
 
 interface Columns {
@@ -132,6 +163,9 @@ function base(row: unknown[], cols: Columns, at: number, rowNumber: number): She
 }
 
 const key = (at: number, studentCodeRaw: string) => `${at}|${studentCodeRaw}`;
+const MAX_GRADE = 1000;
+/** The two tabs may round the same instant a second apart (text vs serial): pair within ±1 s. */
+const PAIR_TOLERANCE_MS = [0, -1000, 1000];
 
 /** Both tabs → submissions. The Numeric tab is optional (no grades without it). */
 export function parseResponsesSheet(tabs: { responses: unknown[][]; numeric: unknown[][] | null }): ParsedResponses {
@@ -167,9 +201,13 @@ export function parseResponsesSheet(tabs: { responses: unknown[][]; numeric: unk
       if (!Array.isArray(row) || /^weights?$/i.test(text(row[0])) || row.every((c) => text(c) === "")) return;
       const at = sheetTimestamp(row[ncols.stamp]);
       if (at === null) return void skipped.push({ row: i + 2, reason: "Numeric tab: no readable timestamp" });
-      const grade = parseNumber(row[ncols.grade]);
+      let grade = parseNumber(row[ncols.grade]);
+      if (grade !== null && (grade < 0 || grade > MAX_GRADE)) {
+        skipped.push({ row: i + 2, reason: "Numeric tab: grade out of range" });
+        grade = null;
+      }
       const studentCodeRaw = cell(row, ncols.studentCode, MAX_FIELD);
-      const match = byKey.get(key(at, studentCodeRaw));
+      const match = PAIR_TOLERANCE_MS.map((d) => byKey.get(key(at + d, studentCodeRaw))).find((m) => m !== undefined);
       if (match) {
         match.grade = grade;
         return;

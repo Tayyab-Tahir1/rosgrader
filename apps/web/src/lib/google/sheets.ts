@@ -25,6 +25,9 @@ export const RESPONSES_TAB = "Form responses 1";
 export const WEIGHTS_TAB = "Numeric";
 
 const valuesSchema = z.looseObject({ values: z.array(z.array(z.unknown())).optional().default([]) });
+const titlesSchema = z.looseObject({
+  sheets: z.array(z.looseObject({ properties: z.looseObject({ title: z.string() }) })).optional().default([]),
+});
 const appendSchema = z.looseObject({
   updates: z.looseObject({ updatedRange: z.string(), updatedRows: z.number().optional() }),
 });
@@ -80,9 +83,20 @@ export class SheetsClient {
     return parsed.data;
   }
 
-  async getValues(sheetId: string, range: string): Promise<unknown[][]> {
-    const data = await this.request(sheetId, `/values/${encodeURIComponent(range)}`, { method: "GET" }, valuesSchema);
+  /**
+   * A range's values. `unformatted`: numbers as numbers and dates as serial numbers (days since 1899-12-30), the same
+   * wall clock an .xlsx download stores — instead of the text the sheet's locale shows.
+   */
+  async getValues(sheetId: string, range: string, opts: { unformatted?: boolean } = {}): Promise<unknown[][]> {
+    const query = opts.unformatted ? "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER" : "";
+    const data = await this.request(sheetId, `/values/${encodeURIComponent(range)}${query}`, { method: "GET" }, valuesSchema);
     return data.values;
+  }
+
+  /** The spreadsheet's tab titles, in order. */
+  async getTabTitles(sheetId: string): Promise<string[]> {
+    const data = await this.request(sheetId, "?fields=sheets.properties.title", { method: "GET" }, titlesSchema);
+    return data.sheets.map((t) => t.properties.title);
   }
 
   /** Append one row (USER_ENTERED so dates and numbers behave like form submissions). Never retried: a retry could duplicate the row. */

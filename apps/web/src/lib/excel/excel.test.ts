@@ -269,3 +269,19 @@ describe("import into a course (dry run → apply)", () => {
     expect(db.select().from(submissions).all().length).toBeGreaterThan(0);
   });
 });
+
+describe("importGradingWorkbook goes through the hardened reader", () => {
+  it("refuses a tiny workbook with a huge merged range before ExcelJS expands it", async () => {
+    const JSZip = (await import("jszip")).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Task1");
+    ws.addRow(["Name"]);
+    ws.mergeCells("A3:B3");
+    const zip = await JSZip.loadAsync(new Uint8Array(await wb.xlsx.writeBuffer()));
+    const name = "xl/worksheets/sheet1.xml";
+    zip.file(name, (await zip.file(name)!.async("string")).replace(/<mergeCell ref="[^"]+"\/>/, '<mergeCell ref="A1:Z200000"/>'));
+    const bomb = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    await expect(importGradingWorkbook(bomb)).rejects.toThrow(WorkbookError);
+    await expect(importGradingWorkbook(bomb)).rejects.toThrow(/merged range/);
+  });
+});
