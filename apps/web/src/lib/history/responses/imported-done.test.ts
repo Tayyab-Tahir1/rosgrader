@@ -67,6 +67,15 @@ describe("importedGradings: the latest imported grading per task and student", (
     expect(map.size).toBe(4);
   });
 
+  it("a grading dated after its import counts from the import: a later resubmission still makes it to do again", () => {
+    const importedAt = new Date(TEST_EPOCH.getTime() + 10 * HOUR);
+    db.insert(sheetGradings)
+      .values({ taskId, studentId: s[0].id, graderUserId: grader, graderLabel: "x", gradedAt: new Date(importedAt.getTime() + 1000 * HOUR), grade: 90, answers: {}, source: "sheet", sourceRef: "r", rowKey: "future", importedAt, updatedAt: importedAt })
+      .run();
+    makeSubmission(db, taskId, s[0].id, { at: new Date(importedAt.getTime() + HOUR) });
+    expect(importedGradings(db, [taskId]).get(importedKey(taskId, s[0].id))).toMatchObject({ resubmitted: true, gradedAt: importedAt });
+  });
+
   it("no tasks, no rows", () => {
     expect(importedGradings(db, []).size).toBe(0);
     expect(importedGradings(db, [taskId]).size).toBe(0);

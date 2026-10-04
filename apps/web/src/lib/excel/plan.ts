@@ -310,9 +310,11 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pi
           const h = holders.get(c);
           return h && h.id !== student.id ? h : undefined;
         };
+        // a name matched only tolerantly never takes a code from anyone (not even a package-name holder): it may be
+        // the wrong person, and the code would then credit their responses-sheet rows to this student
         const blocked = (c: string) => {
           const h = other(c);
-          return h !== undefined && h.codeSource !== "package";
+          return h !== undefined && (found.tolerant || h.codeSource !== "package");
         };
         const next = previewStudentCode(cur, { excel: code }, blocked);
         if (next.changed) {

@@ -115,6 +115,11 @@ describe("pastGradingSummary (S27): who sees what, per-task stats, the paginated
     expect(mine().rows.items.find((r) => r.grade === 40)).toMatchObject({ latest: false });
   });
 
+  it("unknown sort or a non-number page falls back to the defaults", () => {
+    expect(mine({ sort: "bogus" as never }).rows.items.map((r) => r.grade)).toEqual([95, 60, 80, 40]);
+    expect(mine({ page: Number.NaN, pageSize: Number.NaN }).rows).toMatchObject({ page: 1, pageSize: 25, total: 4 });
+  });
+
   it("an inactive grader gets nothing", () => {
     const ghost = makeUser(db, "grader", "Ghost", "ghost@example.test");
     db.update(users).set({ active: false }).where(eq(users.id, ghost.id)).run();

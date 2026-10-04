@@ -56,6 +56,18 @@ describe("workbook student names: tolerant fallback", () => {
     expect(summarise(p, "dry-run").tolerant).toEqual(p.tolerantMatches.map((t) => ({ sheet: t.sheet, row: t.row, name: t.name, student: t.student })));
   });
 
+  it("a tolerant match never takes a code another student holds (even only through a package name); a free code is fine", () => {
+    const tamm = student("Mari-Liis", "Tamm");
+    const holder = db.insert(students).values({ fullName: "Other Person", firstName: "Other", lastName: "Person", code: "900777", codeSource: "package", createdAt: TEST_EPOCH }).returning().get();
+    const taken = plan({ ...row("Tamm", "Mari-Liis"), packageNumber: "900777" });
+    expect(taken.tolerantMatches).toHaveLength(1);
+    expect(taken.codeReclaims).toEqual([]);
+    expect(taken.codeChanges.find((c) => c.student.studentId === tamm.id)?.to ?? null).not.toBe("900777");
+    expect(holder.code).toBe("900777");
+    const free = plan({ ...row("Tamm", "Mari-Liis"), packageNumber: "900778" });
+    expect(free.codeChanges.find((c) => c.student.studentId === tamm.id)).toMatchObject({ to: "900778" });
+  });
+
   it("an exact match is not flagged", () => {
     student("Jürgen", "Müller");
     const p = plan(row("Jurgen", "Muller"));

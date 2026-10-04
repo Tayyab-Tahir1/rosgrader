@@ -49,13 +49,16 @@ export function importedGradings(db: Reader, taskIds: readonly number[]): Map<st
     const key = importedKey(s.taskId, s.studentId);
     if (out.has(key)) continue;
     const at = modified.get(key);
+    // a sheet's timestamp is typed data: one dated after its import counts from the import, so a future date can
+    // never hide a later resubmission
+    const gradedAt = s.gradedAt.getTime() > s.importedAt.getTime() ? s.importedAt : s.gradedAt;
     out.set(key, {
       taskId: s.taskId,
       studentId: s.studentId,
       grade: s.grade,
-      gradedAt: s.gradedAt,
+      gradedAt,
       graderName: userName ?? pendingName ?? UNKNOWN_GRADER,
-      resubmitted: !!at && at.getTime() > s.gradedAt.getTime(),
+      resubmitted: !!at && at.getTime() > gradedAt.getTime(),
     });
   }
   return out;
