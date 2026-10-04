@@ -25,6 +25,18 @@ export function loadTask(db: Reader, taskId: number): Task & { courseStatus: "ac
   return { ...row.task, courseStatus: row.courseStatus };
 }
 
+/**
+ * S27d: allocations change only on a task that can still be graded — not removed from Moodle, course not archived.
+ * Every allocation mutation (distribute, reassign, drop) calls this inside its transaction.
+ */
+export function assertTaskAssignable(db: Reader, taskId: number): Task & { courseId: number; courseStatus: "active" | "archived" } {
+  const task = loadTask(db, taskId);
+  if (task.courseId === null) throw new DomainError("task_not_found", "Task not found");
+  if (task.courseStatus === "archived") throw new DomainError("course_archived", "The course is archived; its allocations can no longer change");
+  if (task.removedAt !== null) throw new DomainError("task_removed", "This assignment was removed from Moodle; its allocations can no longer change");
+  return { ...task, courseId: task.courseId };
+}
+
 export type StudentAccess =
   /** Admins see every student. */
   | { via: "admin"; user: User }

@@ -279,6 +279,11 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pi
       plan.unknownTaskSheets.push(sheet.sheetName);
       continue;
     }
+    // S27d: a task removed from Moodle takes no allocation changes; its marks and codes still import
+    const removed = task.removedAt !== null;
+    if (removed && sheet.rows.some((r) => r.grader !== "")) {
+      plan.warnings.push(`${sheet.sheetName}: the task was removed from Moodle, so its grader assignments were not imported.`);
+    }
     sheet.rows.forEach((row, i) => {
       const code = codeOfPackage(row.packageNumber);
       const found = findStudent(ctx, row, code);
@@ -329,7 +334,7 @@ function computePlan(db: Reader, courseId: number, wb: GradingWorkbook, opts: Pi
         }
       }
 
-      if (row.grader !== "") {
+      if (row.grader !== "" && !removed) {
         let g = graderCache.get(row.grader);
         if (!g) {
           g = matchGrader(ctx, row.grader);
