@@ -4,7 +4,8 @@
  *   previous task go last, ties by fewer students this course, then id (rotates the +1 across tasks);
  * - students are then assigned within those capacities minimising the repeat penalty, exactly (min-cost flow; the
  *   numbers are tiny: ~70 students × ~10 graders). S27: a repeat costs 3 / 2 / 1 for the previous task / two / three
- *   back, and a previous-task repeat is avoided whenever any fair assignment exists.
+ *   back (×10 in the flow) plus a 500 surcharge on a previous-task repeat, so one previous-task repeat (530) is taken
+ *   only when every fair alternative adds at least as much repeat cost — e.g. 27+ two-back or 53+ three-back repeats.
  */
 import { type RotationLevel, rotationLevel } from "./rotation-level";
 
@@ -77,7 +78,7 @@ function capacities(graders: readonly PlanGrader[], targets: Map<number, number>
 /** Overflow beyond the fair target is allowed but costs more than any repeat pair, rising with the final load. */
 const OVERFLOW_COST = 1000;
 const OVERFLOW_STEP = 50;
-/** Repeat penalty per level (×10 in the flow), and what makes a previous-task repeat lose to any other fair choice. */
+/** Repeat penalty per level (×10 in the flow); the surcharge makes a previous-task repeat cost 530, i.e. ~26 two-back repeats. */
 const PENALTY: Record<RotationLevel, number> = { strong: 3, medium: 2, light: 1 };
 const STRONG_SURCHARGE = 500;
 
