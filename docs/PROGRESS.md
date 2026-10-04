@@ -458,3 +458,12 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **Review (Opus)**: f77d147 had a MEDIUM: graders' own past feedback was unreachable for students they are no longer allocated to. It was fixed in 5fa20c2, and the re-review was clean.
 - **Evidence (supervisor, merged with main)**: deploy 247 · lint/typecheck · 1922 tests ✓ (clock runs green apart from the known RescoreDialog load flake) · build ✓ · e2e 138 + 8.
 - **Note**: GitHub Actions refused to start jobs from about 17:56 UTC ("recent account payments have failed"). #36 and #40 were merged on local verification alone, and the user was told about the billing issue.
+
+## 2026-10-04 — v0.14.2 released and live on newpc
+- Tag `v0.14.2` pushed. newpc updated from v0.14.1: DB level 26 → 26, pre-update backup taken, v0.13.0 pruned.
+- Live:
+  - all units active, public `/healthz` 200;
+  - safe mode still forced;
+  - read-only counts of imported gradings: Task 1 has 51 students (44 rows with a grade), Task 2 has 52, Task 3.1 has 50.
+- The user was emailed the release notes, the 261931 re-import step, the GitHub billing issue, and the approval S28a needs.
+- **Pending**: S28a Submissions tab (PR #37) for v0.14.3, then the go-live readiness check.
