@@ -517,3 +517,4 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - Any provider that refuses max_tokens or a non-default temperature gets one corrected resend per setting (at most 2).
   - A key test passes on an empty answer that came back with HTTP 200 (a reasoning model).
 - **Evidence**: 7 new tests; AI suites 140 ✓; full unit suite 1967 ✓; lint (0 warnings) and typecheck clean. e2e skipped for speed at the user's request.
+- **v1.0.3 live on newpc** (2026-10-05), healthy, still live. The user was emailed.
