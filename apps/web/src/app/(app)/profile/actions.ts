@@ -1,9 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { actorOf, requireUser } from "@/lib/auth/server";
+import { MISMATCH } from "@/components/auth/form-state";
+import type { TwoStepState } from "@/components/auth/TwoStepCard";
+import { changePassword, createPassword, hasPassword } from "@/lib/auth/password/accounts";
+import { actorOf, currentSessionToken, requireUser } from "@/lib/auth/server";
+import { beginTwoStepSetup, confirmTwoStepSetup, disableTwoStep } from "@/lib/auth/totp/store";
 import { DomainError } from "@/lib/auth/types";
-import { setGraderCode } from "@/lib/auth/users";
+import { setGraderCode, updateFullName } from "@/lib/auth/users";
+import { kickMailWorker } from "@/lib/mail/worker";
 import { getDb } from "@/lib/db/db";
 import { AiProviderError, candidateModels, presetOf, resolveBaseUrl } from "@/lib/ai/providers";
 import { testAiKey } from "@/lib/ai/suggest";
@@ -42,6 +47,86 @@ export async function saveNotificationPrefs(_prev: ProfileState, formData: FormD
   }
   revalidatePath("/profile");
   return { saved: true };
+}
+
+// ---- Name, password and two-step (S33) ----
+
+/** Profile → Name: the name the app shows; the layout re-renders so the shell shows it at once. */
+export async function saveFullName(_prev: ProfileState, formData: FormData): Promise<ProfileState> {
+  const user = await requireUser();
+  try {
+    updateFullName(getDb(), actorOf(user), String(formData.get("fullName") ?? ""));
+  } catch (error) {
+    if (error instanceof DomainError) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/", "layout");
+  return { saved: true };
+}
+
+export interface PasswordState extends ProfileState {
+  /** The password was created (not changed): the page re-renders as "Change password" right after. */
+  created?: boolean;
+}
+
+/** Create password (no current one needed) or Change password (current one; other sessions end). Mails a security notice. */
+export async function savePassword(_prev: PasswordState, formData: FormData): Promise<PasswordState> {
+  const user = await requireUser();
+  const next = String(formData.get("password") ?? "");
+  if (next !== String(formData.get("confirm") ?? "")) return { error: MISMATCH };
+  const db = getDb();
+  const created = !hasPassword(db, user.id);
+  try {
+    if (!created) {
+      await changePassword(db, actorOf(user), { current: String(formData.get("current") ?? ""), next, keepSessionToken: await currentSessionToken() });
+    } else {
+      // keep this session: creating the password signs out the others
+      await createPassword(db, actorOf(user), next, undefined, await currentSessionToken());
+    }
+  } catch (error) {
+    if (error instanceof DomainError) return { error: error.message };
+    throw error;
+  }
+  kickMailWorker();
+  revalidatePath("/", "layout");
+  return { saved: true, created };
+}
+
+const CODE_REFUSED = {
+  wrong_code: "That code didn't work. Type the newest code from your authenticator app.",
+  no_setup: "This set-up has expired. Start again with Set up.",
+  rate_limited: "Too many wrong codes. Wait a few minutes, then start again.",
+} as const;
+
+/** The TwoStepCard's one action (Profile and /welcome), by `intent`: begin | confirm | disable | cancel. */
+export async function twoStepAction(_prev: TwoStepState, formData: FormData): Promise<TwoStepState> {
+  const user = await requireUser();
+  const db = getDb();
+  const password = String(formData.get("password") ?? "") || undefined;
+  try {
+    switch (formData.get("intent")) {
+      case "begin":
+        return { phase: "setup", setup: await beginTwoStepSetup(db, actorOf(user), { password }) };
+      case "confirm": {
+        const result = confirmTwoStepSetup(db, actorOf(user), String(formData.get("code") ?? "").replace(/\s/g, "").slice(0, 8));
+        if (!result.ok) return result.reason === "no_setup" ? { phase: "idle", error: CODE_REFUSED.no_setup } : { phase: "setup", error: CODE_REFUSED[result.reason] };
+        kickMailWorker();
+        // not on /welcome: it re-renders without the offer (two-step is on now) before "done" can show
+        if (formData.get("mode") === "manage") revalidatePath("/profile");
+        return { phase: "done" };
+      }
+      case "disable":
+        await disableTwoStep(db, actorOf(user), password ?? "");
+        kickMailWorker();
+        revalidatePath("/profile");
+        return { phase: "off" };
+      default:
+        return { phase: "idle" };
+    }
+  } catch (error) {
+    if (error instanceof DomainError) return { phase: "idle", error: error.message, askPassword: error.code === "password_required" || error.code === "wrong_password" };
+    throw error;
+  }
 }
 
 // ---- AI assistant (bring-your-own key) ----

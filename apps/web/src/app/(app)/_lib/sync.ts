@@ -2,6 +2,7 @@ import "server-only";
 import type { User } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/db";
 import { type MoodleAccess, markAccessExpired, markAccessOk } from "@/lib/moodle/access/connections";
+import { kickMailWorker } from "@/lib/mail/worker";
 import { serviceAccess, serviceAccessState } from "@/lib/moodle/access/service";
 import { moodleClientFromEnv } from "@/lib/moodle/client";
 import { MoodleAuthError } from "@/lib/moodle/errors";
@@ -47,9 +48,9 @@ export async function syncIfStale(viewer: User, courseId: number): Promise<SyncN
   }
 }
 
-/** Moodle refused this access: stop using it (audited) until its admin reconnects. Admin notifications come with S12. */
+/** Moodle refused this access: stop using it (audited) until its admin reconnects. The lib raises the admin alerts (S33): send their mail now. */
 export function expireAccess(access: MoodleAccess): void {
-  markAccessExpired(getDb(), access.userId);
+  if (markAccessExpired(getDb(), access.userId)) kickMailWorker();
 }
 
 /** Human copy for Moodle failures in admin actions. */

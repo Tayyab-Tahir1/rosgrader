@@ -5,6 +5,7 @@ import { baseUrl } from "@/lib/auth/invites";
 import { safeNext } from "@/lib/auth/redirect";
 import { getCurrentUser } from "@/lib/auth/server";
 import { signInOptions } from "@/lib/auth/signin-options";
+import { taltechSignInEnabled } from "@/lib/auth/taltech";
 import { attemptCookieDeletion, attemptCookieName, attemptCookieOptions, openAttempt, type PendingAttempt, sealAttempt } from "@/lib/auth/uniid/attempt-cookie";
 import { BodyTooLargeError, readJsonLimited } from "@/lib/auth/uniid/body";
 import { clientKey, startLimiter } from "@/lib/auth/uniid/client-limit";
@@ -20,7 +21,7 @@ import { type UniIdProgress, UniIdRelayProvider } from "@/lib/auth/uniid/relay-p
 import { startUniIdAttempt } from "@/lib/auth/uniid/start";
 import type { RelayClientView } from "@/lib/auth/uniid/view";
 import { getDb } from "@/lib/db/db";
-import { saveConnection } from "@/lib/moodle/access/connections";
+import { connectUnbound, saveConnection } from "@/lib/moodle/access/connections";
 import { CONNECT_ERRORS, connectErrorMessage } from "@/lib/moodle/access/messages";
 
 const noStore = { "cache-control": "no-store" };
@@ -52,11 +53,19 @@ async function settleAfter(started: number): Promise<void> {
   if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
 }
 
-/** Connecting Moodle (Admin → Moodle connection): a signed-in admin, typing one of their own logins. */
-async function connectFor(): Promise<{ userId: number; logins: string[] } | null> {
+/** People sign in with a password (S33): the relay serves only Admin → Moodle connection unless the operator's emergency flag is on. */
+function signInDisabled(): Response {
+  return Response.json({ error: "disabled" }, { status: 404, headers: noStore });
+}
+
+/**
+ * Connecting Moodle (Admin → Moodle connection): a signed-in admin, typing one of their own logins — or, while no Moodle
+ * account is bound to them yet, any Moodle account (saveConnection decides whether it is free to bind).
+ */
+async function connectFor(): Promise<{ userId: number; logins: string[]; unbound: boolean } | null> {
   const user = await getCurrentUser();
   if (!user || user.role !== "admin") return null;
-  return { userId: user.id, logins: [...new Set([user.email, user.username].map((v) => v.trim().toLowerCase()))] };
+  return { userId: user.id, logins: [...new Set([user.email, user.username].map((v) => v.trim().toLowerCase()))], unbound: connectUnbound(user) };
 }
 
 /**
@@ -78,6 +87,7 @@ export async function POST(request: Request) {
     if (error instanceof BodyTooLargeError) return failed("body_too_large", 413);
     throw error;
   }
+  if (body?.purpose !== "connect" && !taltechSignInEnabled()) return signInDisabled();
   const email = typeof body?.email === "string" ? body.email : "";
   const password = typeof body?.password === "string" ? body.password : "";
   if (!email.trim() || !password) return failed("invalid", 400);
@@ -126,7 +136,7 @@ async function finishConnect(pending: PendingAttempt, resolved: ResolvedIdentity
   const user = await getCurrentUser();
   if (!user || user.id !== pending.userId) return failed("expired");
   const saved = saveConnection(getDb(), user.id, resolved, "relay");
-  if (saved.ok) return view({ state: "done", redirect: "/admin/moodle?connected=relay" });
+  if (saved.ok) return view({ state: "done", redirect: `/admin/moodle?connected=relay${saved.sameToken ? "&same=1" : ""}` });
   return view({ state: "failed", code: saved.reason, message: connectErrorMessage(saved.reason, user) });
 }
 
@@ -137,6 +147,10 @@ export async function GET(request: Request) {
   const store = await cookies();
   const pending = openAttempt(store.get(attemptCookieName())?.value);
   if (!pending) return view({ state: "idle" });
+  if (pending.purpose !== "connect" && !taltechSignInEnabled()) {
+    store.delete(attemptCookieDeletion());
+    return signInDisabled();
+  }
   if (!pollLimiter.take(pending.attemptId)) return Response.json({ error: "slow_down" }, { status: 429, headers: { ...noStore, "retry-after": "1" } });
   const seen = new URL(request.url).searchParams.get("step");
   const seenStep = seen !== null && /^\d{1,9}$/.test(seen) ? Number(seen) : undefined;

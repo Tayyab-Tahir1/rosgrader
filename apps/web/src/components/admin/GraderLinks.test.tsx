@@ -44,7 +44,7 @@ describe("GraderLinks", () => {
   it("offers each sign-in suggestion with Link and Dismiss, sending the decision", async () => {
     const resolve = act({ ok: "Linked." });
     render(<GraderLinks disabled={false} remove={act({})} resolve={resolve} links={[]} suggestions={[{ id: 7, email: "c.alias@example.test", user: "Grader Charlie", username: "chalie", rows: 2 }]} />);
-    expect(screen.getByRole("list", { name: "Suggested links" })).toHaveTextContent("Grader Charlie (Moodle username chalie) signed in with a self-set Moodle email matching 2 imported rows (c.alias@example.test) — link?");
+    expect(screen.getByRole("list", { name: "Suggested links" })).toHaveTextContent("Grader Charlie (Moodle username chalie) has a self-set Moodle email matching 2 imported rows (c.alias@example.test) — link?");
     expect(screen.getByRole("button", { name: "Dismiss c.alias@example.test" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Link c.alias@example.test to Grader Charlie" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Linked.");

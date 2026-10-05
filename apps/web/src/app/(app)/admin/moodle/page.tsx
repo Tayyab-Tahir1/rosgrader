@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { CircleCheck, CircleAlert, Unplug } from "lucide-react";
 import type { Metadata } from "next";
+import { ConnectionHealthList, SyncStoppedPanel, syncStopped } from "@/components/admin/MoodleHealth";
 import { Section } from "@/components/admin/UserTables";
 import { PageHeader } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
@@ -9,13 +10,15 @@ import { loginMode, moodleUrl } from "@/lib/auth/uniid/config";
 import { launchUrl, newPassport, signPassport } from "@/lib/auth/uniid/launch-token";
 import { getDb } from "@/lib/db/db";
 import { users } from "@/lib/db/schema";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatTallinnDate as formatDate, tallinnDateInputValue } from "@/lib/format";
 import { connectionView } from "@/lib/moodle/access/connections";
 import { serviceAccess } from "@/lib/moodle/access/service";
+import { connectionHealth } from "@/lib/moodle/access/watch";
 import { RelayLogin } from "../../../login/RelayLogin";
 import { courseLabel, listCourses } from "../../_lib/context";
 import { disconnectAction } from "./actions";
 import { PasteConnect } from "./PasteConnect";
+import { ValidUntilForm } from "./ValidUntilForm";
 
 export const metadata: Metadata = { title: "Moodle connection" };
 
@@ -32,9 +35,12 @@ function Status({ ok, children }: { ok: boolean; children: React.ReactNode }) {
 
 export default async function MoodleConnectionPage({ searchParams }: PageProps<"/admin/moodle">) {
   const me = await requireAdmin();
-  const { connected, disconnected } = await searchParams;
+  const { connected, disconnected, same } = await searchParams;
   const db = getDb();
   const connection = connectionView(db, me.id);
+  const now = new Date();
+  const health = connectionHealth(db, now);
+  const mine = health.connections.find((c) => c.userId === me.id);
   const working = connection?.status === "ok";
   const courses = listCourses().filter((c) => c.status === "active");
   const usedBy = courses.map((course) => {
@@ -58,11 +64,18 @@ export default async function MoodleConnectionPage({ searchParams }: PageProps<"
           Moodle connected.
         </p>
       )}
+      {same === "1" && mine && (
+        <p role="status" data-testid="moodle-same-token" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-warn/50 bg-warn-bg px-3 py-2 text-[0.8125rem]">
+          Moodle gave back your existing key — it still expires around {formatDate(mine.expiresBy)}. To get a fresh 12 weeks: in Moodle open
+          Preferences → Security keys, reset the key next to “Moodle mobile web service”, then connect again.
+        </p>
+      )}
       {disconnected === "1" && (
         <p role="status" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-rule bg-sunken px-3 py-2 text-[0.8125rem] text-ink-2">
           Your Moodle access was removed from ROSGrader.
         </p>
       )}
+      {syncStopped(health) && <SyncStoppedPanel />}
       <Section title="Your Moodle access" description="Stored encrypted; never shown, logged or shared with graders. It must be your own Moodle account.">
         <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]" data-testid="moodle-connection">
           {connection ? (
@@ -77,6 +90,14 @@ export default async function MoodleConnectionPage({ searchParams }: PageProps<"
                 <dd>{formatDateTime(connection.connectedAt)}</dd>
                 <dt className="text-ink-3">Last success</dt>
                 <dd data-testid="moodle-last-ok">{connection.lastOkAt ? formatDateTime(connection.lastOkAt) : "—"}</dd>
+                {mine && (
+                  <>
+                    <dt className="text-ink-3">Moodle key</dt>
+                    <dd data-testid="moodle-key-expiry">
+                      Valid until {formatDate(mine.expiresBy)} ({mine.estimated ? "estimated" : "as shown in Moodle"}) · reconnect by {formatDate(mine.reconnectBy)}
+                    </dd>
+                  </>
+                )}
                 <dt className="text-ink-3">Capabilities</dt>
                 <dd data-testid="moodle-capabilities">
                   {connection.capabilities ? (
@@ -91,6 +112,12 @@ export default async function MoodleConnectionPage({ searchParams }: PageProps<"
                   )}
                 </dd>
               </dl>
+              {mine && <ValidUntilForm current={tallinnDateInputValue(mine.expiresBy)} estimated={mine.estimated} />}
+              <p className="max-w-xl text-xs text-ink-3">
+                Moodle reuses a key that still works, so reconnecting alone doesn&apos;t extend it. For a fresh key: in Moodle open Preferences →
+                Security keys, reset the key next to “Moodle mobile web service”, then connect again. Resetting it also signs the Moodle phone
+                app out.
+              </p>
               <form action={disconnectAction}>
                 <Button type="submit" variant="destructive" size="sm">
                   <Unplug aria-hidden /> Disconnect
@@ -102,7 +129,10 @@ export default async function MoodleConnectionPage({ searchParams }: PageProps<"
           )}
         </div>
       </Section>
-      <Section title="Courses" description="Which admin's access each course uses for sync and downloads. Graders without it see “Waiting for an admin to connect Moodle”.">
+      <Section title="Admin connections" description="Moodle keys stop working after a while. Reconnect before the date shown; ROSGrader also checks them every few hours and emails the admins when one stops.">
+        <ConnectionHealthList connections={health.connections} now={now} />
+      </Section>
+      <Section title="Courses" description="Which admin's access each course uses for sync and downloads. Without it, graders see “Moodle sync is paused until an admin reconnects”.">
         <ul className="grid gap-1.5 px-5 pb-5 text-[0.8125rem]" data-testid="moodle-course-access">
           {usedBy.length === 0 && <li className="text-ink-2">No active course yet.</li>}
           {usedBy.map(({ course, name, mine }) => (
@@ -113,7 +143,7 @@ export default async function MoodleConnectionPage({ searchParams }: PageProps<"
           ))}
         </ul>
       </Section>
-      <Section title={connection ? "Reconnect" : "Connect my Moodle access"} description="Either way, the Moodle account must be yours: its username or email must be the one your ROSGrader account uses.">
+      <Section title={connection ? "Reconnect" : "Connect my Moodle access"} description="Either way, the Moodle account must be yours. The first Moodle account you connect is linked to you; later reconnects must use the same one.">
         <div className="grid gap-6 px-5 pb-6 lg:grid-cols-2">
           {loginMode() === "relay" && (
             <div className="grid content-start gap-2">

@@ -1,6 +1,7 @@
-import { Ban, MailPlus, ShieldCheck, UserRound, UserRoundCheck, UserRoundX, Vote } from "lucide-react";
+import { Ban, KeyRound, MailPlus, ShieldCheck, ShieldOff, Trash2, UserRound, UserRoundCheck, UserRoundX, Vote } from "lucide-react";
 import type { Metadata } from "next";
 import { InviteFlow } from "@/components/admin/InviteFlow";
+import { MovePasswordsCard } from "@/components/admin/MovePasswordsCard";
 import { ProposalList } from "@/components/governance/ProposalList";
 import { InvitesTable, Section, UsersTable, type UserRow } from "@/components/admin/UserTables";
 import { PageHeader } from "@/components/shell/AppShell";
@@ -9,9 +10,11 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { seniorAdminId } from "@/lib/auth/admin-rules";
 import { listProposals } from "@/lib/auth/governance";
-import { availablePendingGraders, claimedExcelNames, listInvites } from "@/lib/auth/invites";
+import { availablePendingGraders, claimedExcelNames, listInvites, pendingInviteSummary } from "@/lib/auth/invites";
+import { signInStatus, usersWithoutPassword } from "@/lib/auth/password/accounts";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { microsoftEnabled } from "@/lib/auth/microsoft/config";
+import { taltechSignInEnabled } from "@/lib/auth/taltech";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { listUsers, type UserView } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
@@ -20,10 +23,16 @@ import { formatDateTime } from "@/lib/format";
 import {
   cancelProposalAction,
   changeRoleAction,
+  clearInvitesAction,
   createInviteAction,
+  deleteInviteAction,
   proposeRemovalAction,
   resendInviteAction,
+  resendPendingInvitesAction,
+  resetTwoStepAction,
   revokeInviteAction,
+  sendPasswordLinkAction,
+  sendSetupLinksAction,
   setActiveAction,
   setGraderCodeAction,
   setUpnAction,
@@ -41,8 +50,38 @@ interface GovernanceContext {
   openTargets: Set<number>;
   /** Each user's stored username and whether a Microsoft account is linked yet (S14). */
   microsoft: Map<number, { username: string; bound: boolean }>;
-  /** Sign in with Microsoft is configured; until then there is no UPN to set. */
+  /** Sign in with Microsoft is configured and the TalTech sign-in flag is on; until then there is no UPN to set. */
   microsoftOn: boolean;
+}
+
+/**
+ * S33: email a set-up/reset link (never shown here), and reset someone else's two-step after a lost phone. Any admin
+ * resets a grader's; another admin's only the senior admin (the lib decides and says so).
+ */
+function SignInActions({ row, g }: { row: UserRow; g: GovernanceContext }) {
+  if (!row.active) return null;
+  const self = row.key === g.selfId;
+  return (
+    <>
+      {!self && (
+        <form action={sendPasswordLinkAction}>
+          <input type="hidden" name="userId" value={row.key} />
+          <Button size="xs" variant="ghost" title={`Email ${row.email} a link to ${row.signIn?.password ? "choose a new" : "create a"} password`}>
+            <KeyRound aria-hidden /> Send password link
+          </Button>
+        </form>
+      )}
+      {/* another admin's two-step: only the senior admin may reset it (the lib refuses the rest) */}
+      {!self && row.signIn?.twoStep && (row.role !== "admin" || g.seniorId === g.selfId) && (
+        <form action={resetTwoStepAction}>
+          <input type="hidden" name="userId" value={row.key} />
+          <Button size="xs" variant="ghost">
+            <ShieldOff aria-hidden /> Reset two-step
+          </Button>
+        </form>
+      )}
+    </>
+  );
 }
 
 /**
@@ -108,6 +147,7 @@ function UserActions({ row, g }: { row: UserRow; g: GovernanceContext }) {
   return (
     <div className="inline-flex flex-wrap justify-end gap-1">
       <UpnForm row={row} g={g} />
+      <SignInActions row={row} g={g} />
       <form action={setGraderCodeAction} className="inline-flex gap-1">
         <input type="hidden" name="userId" value={row.key} />
         <Input name="graderCode" defaultValue={row.code ?? ""} aria-label={`Grader code for ${row.name}`} required maxLength={32} className="h-6 w-16 px-1.5 font-mono text-xs" />
@@ -173,7 +213,7 @@ function UserActions({ row, g }: { row: UserRow; g: GovernanceContext }) {
 
 const ERRORS: Record<string, string> = {
   last_admin: "The last active admin can't be demoted or deactivated. Promote someone else first.",
-  invite_used: "That invite was already used, so it can't be revoked.",
+  invite_used: "That invite was already used, so it can't be revoked or deleted.",
   not_found: "That user or invite no longer exists.",
   code_taken: "That grader code is already used by someone else.",
   invalid_code: "Grader codes use 1–32 letters, digits, - or _.",
@@ -186,7 +226,12 @@ const ERRORS: Record<string, string> = {
   not_eligible: "Only admins who were already admins when the proposal opened can vote on it.",
   not_proposer: "Only the admin who made a proposal can cancel it.",
   not_admin: "Only active admins can be proposed for removal.",
-  email_required: "Enter the invitee's email address to send an emailed invitation (or choose “I'll send the link myself”).",
+  email_required: "Enter the person's email address. They sign in with it.",
+  not_allowed: "Only the senior admin (admin the longest) can reset another admin's two-step.",
+  self: "Use Profile → Sign-in & security to change your own two-step.",
+  invite_active: "That invite is still pending. Revoke it first, then delete it.",
+  not_enabled: "Two-step isn't on for that user, so there is nothing to reset.",
+  not_active: "That user is deactivated. Reactivate them first.",
   invalid_email: "That doesn't look like an email address.",
   already_a_user: "That person already has an account.",
   invite_revoked: "That invite was revoked. Create a new one instead.",
@@ -200,7 +245,8 @@ const ERRORS: Record<string, string> = {
 
 function CapabilityNotes({ users }: { users: UserView[] }) {
   const lacking = users.filter((u) => u.active && (u.moodleCapabilities?.missing.length ?? 0) > 0);
-  const unknown = users.filter((u) => u.active && !u.moodleCapabilities).length;
+  // only admins connect Moodle (S33): graders who sign in with a password never have a token to check
+  const unknown = users.filter((u) => u.active && u.role === "admin" && !u.moodleCapabilities).length;
   return (
     <div className="px-5 pb-5 text-[0.8125rem]">
       {lacking.length === 0 ? (
@@ -215,29 +261,31 @@ function CapabilityNotes({ users }: { users: UserView[] }) {
           ))}
         </ul>
       )}
-      {unknown > 0 && <p className="mt-1 text-xs text-ink-3">{unknown} active user(s) haven&apos;t signed in with Uni-ID yet, so their access is unknown.</p>}
+      {unknown > 0 && <p className="mt-1 text-xs text-ink-3">{unknown} active admin(s) haven&apos;t connected Moodle yet, so their access is unknown.</p>}
     </div>
   );
 }
 
 export default async function UsersPage({ searchParams }: PageProps<"/admin/users">) {
   const admin = await requireAdmin();
-  const { error, resent } = await searchParams;
+  const { error, resent, resentall, linked, twostep, setup } = await searchParams;
   const errorText = typeof error === "string" ? (ERRORS[error] ?? "That change couldn't be made.") : null;
   const db = getDb();
   const users = listUsers(db, actorOf(admin));
   const invites = listInvites(db, actorOf(admin));
   const proposals = listProposals(db, actorOf(admin));
   const activeAdmins = users.filter((u) => u.role === "admin" && u.active).length;
+  const taltech = taltechSignInEnabled();
   const governance: GovernanceContext = {
     selfId: admin.id,
     activeAdmins,
     seniorId: seniorAdminId(db),
     openTargets: new Set(proposals.filter((p) => p.status === "open").map((p) => p.targetId)),
     microsoft: new Map(users.map((u) => [u.id, { username: u.username, bound: u.msBound }])),
-    microsoftOn: microsoftEnabled(),
+    microsoftOn: microsoftEnabled() && taltech,
   };
   const manualLogin = manualLoginEnabled(db);
+  const signIn = signInStatus(db, users.map((u) => u.id));
   const course = await currentCourse();
   const pendingGraders = course ? availablePendingGraders(db, actorOf(admin), course.id).map((p) => ({ id: p.id, excelName: p.excelName })) : [];
   const excelNames = claimedExcelNames(db);
@@ -250,7 +298,16 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
     lastLogin: formatDateTime(u.lastLoginAt),
     code: u.graderCode,
     excelNames: excelNames.get(u.id),
+    signIn: signIn.get(u.id) ?? { password: false, twoStep: false },
   }));
+  const finishedInvites = invites.filter((i) => i.status === "revoked" || i.status === "expired").length;
+  const notices = [
+    resent === "1" && "Invitation sent again with a new link; the previous link no longer works.",
+    typeof resentall === "string" && /^\d{1,5}$/.test(resentall) && `${resentall} pending invitation(s) sent again with the new instructions; their previous links no longer work.`,
+    linked === "1" && "Password link emailed. It goes to the account's own email address.",
+    twostep === "reset" && "Two-step reset. They sign in with their password and can set it up again in Profile.",
+    typeof setup === "string" && /^\d{1,5}$/.test(setup) && `Set-up links emailed to ${setup} ${setup === "1" ? "person" : "people"}.`,
+  ].filter((n): n is string => typeof n === "string");
   return (
     <>
       <PageHeader
@@ -258,16 +315,22 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
         description="Only invited people can use ROSGrader. Pick the role first, then send the one-time link."
         actions={<InviteFlow action={createInviteAction} pendingGraders={pendingGraders} />}
       />
-      {resent === "1" && (
-        <p role="status" data-testid="invite-resent" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-pass/40 bg-pass-bg px-3 py-2 text-[0.8125rem] text-pass">
-          Invitation sent again with a new link; the previous link no longer works.
+      {notices.map((text) => (
+        <p key={text} role="status" data-testid="invite-resent" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-pass/40 bg-pass-bg px-3 py-2 text-[0.8125rem] text-pass">
+          {text}
         </p>
-      )}
+      ))}
       {errorText && (
         <p role="alert" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-fail/40 bg-fail-bg px-3 py-2 text-[0.8125rem] text-fail">
           {errorText}
         </p>
       )}
+      <MovePasswordsCard
+        withoutPassword={usersWithoutPassword(db, admin.id)}
+        pending={pendingInviteSummary(db)}
+        sendSetupLinks={sendSetupLinksAction}
+        resendInvites={resendPendingInvitesAction}
+      />
       <Section title="Users" description={`${rows.filter((r) => r.active).length} active · ${activeAdmins} admin${activeAdmins === 1 ? "" : "s"}`}>
         <UsersTable rows={rows} actions={(row) => <UserActions row={row} g={governance} />} />
       </Section>
@@ -279,21 +342,35 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
           <ProposalList proposals={proposals} vote={voteAction} cancel={cancelProposalAction} />
         </Section>
       </div>
-      <Section title="Moodle access" description="Web-service functions each user's Moodle token offers, checked at their last Uni-ID sign-in.">
+      <Section title="Moodle access" description="Web-service functions each user's Moodle token offers, from the last check of their Moodle access.">
         <CapabilityNotes users={users} />
       </Section>
-      <Section title="Sign-in options" description="Fallback for when the Uni-ID relay can't get through Microsoft's sign-in pages.">
-        <form action={setManualLoginAction} className="flex flex-wrap items-center gap-3 px-5 pb-5 text-[0.8125rem]">
-          <input type="hidden" name="enabled" value={manualLogin ? "0" : "1"} />
-          <span data-testid="manual-login-status">
-            Manual sign-in with a Moodle token link is <strong>{manualLogin ? "on" : "off"}</strong>.
-          </span>
-          <Button size="xs" variant="outline">
-            {manualLogin ? "Turn off" : "Turn on"}
-          </Button>
-        </form>
-      </Section>
-      <Section title="Invites" description="Links are single-use; only a hash is stored, so a lost link can't be shown again.">
+      {taltech && (
+        <Section title="Sign-in options" description="Fallback for when the Uni-ID relay can't get through Microsoft's sign-in pages.">
+          <form action={setManualLoginAction} className="flex flex-wrap items-center gap-3 px-5 pb-5 text-[0.8125rem]">
+            <input type="hidden" name="enabled" value={manualLogin ? "0" : "1"} />
+            <span data-testid="manual-login-status">
+              Manual sign-in with a Moodle token link is <strong>{manualLogin ? "on" : "off"}</strong>.
+            </span>
+            <Button size="xs" variant="outline">
+              {manualLogin ? "Turn off" : "Turn on"}
+            </Button>
+          </form>
+        </Section>
+      )}
+      <Section
+        title="Invites"
+        description="Links are single-use; only a hash is stored, so a lost link can't be shown again."
+        actions={
+          finishedInvites > 0 ? (
+            <form action={clearInvitesAction}>
+              <Button size="xs" variant="outline">
+                <Trash2 aria-hidden /> Clear revoked &amp; expired ({finishedInvites})
+              </Button>
+            </form>
+          ) : undefined
+        }
+      >
         <InvitesTable
           rows={invites.map((i) => ({
             key: i.id,
@@ -306,9 +383,9 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
             usedBy: i.usedByName,
           }))}
           actions={(row) =>
-            row.status === "pending" || row.status === "expired" ? (
+            row.status === "pending" || row.status === "expired" || row.status === "revoked" ? (
               <div className="inline-flex gap-1">
-                {row.boundEmail && (
+                {row.boundEmail && row.status !== "revoked" && (
                   <form action={resendInviteAction}>
                     <input type="hidden" name="inviteId" value={row.key} />
                     <Button size="xs" variant="outline">
@@ -321,6 +398,14 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/user
                     <input type="hidden" name="inviteId" value={row.key} />
                     <Button size="xs" variant="destructive">
                       <Ban aria-hidden /> Revoke
+                    </Button>
+                  </form>
+                )}
+                {row.status !== "pending" && (
+                  <form action={deleteInviteAction}>
+                    <input type="hidden" name="inviteId" value={row.key} />
+                    <Button size="xs" variant="ghost">
+                      <Trash2 aria-hidden /> Delete
                     </Button>
                   </form>
                 )}

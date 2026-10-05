@@ -10,7 +10,9 @@ import { resolveManualToken } from "@/lib/auth/uniid/manual";
 import { loginErrorMessage } from "@/lib/auth/uniid/messages";
 import { resolveMoodleIdentity } from "@/lib/auth/uniid/moodle-identity";
 import { getDb } from "@/lib/db/db";
-import { disconnectMoodle, saveConnection } from "@/lib/moodle/access/connections";
+import { parseTallinnDateEnd } from "@/lib/format";
+import { DomainError } from "@/lib/auth/types";
+import { disconnectMoodle, saveConnection, setTokenValidUntil } from "@/lib/moodle/access/connections";
 import { connectErrorMessage } from "@/lib/moodle/access/messages";
 
 export interface PasteState {
@@ -46,7 +48,7 @@ export async function connectByPasteAction(_prev: PasteState, formData: FormData
   const saved = saveConnection(getDb(), admin.id, checked.resolved, "paste");
   if (!saved.ok) return { error: connectErrorMessage(saved.reason, admin) };
   revalidatePath("/", "layout");
-  redirect("/admin/moodle?connected=paste");
+  redirect(`/admin/moodle?connected=paste${saved.sameToken ? "&same=1" : ""}`);
 }
 
 export async function disconnectAction(): Promise<void> {
@@ -54,4 +56,26 @@ export async function disconnectAction(): Promise<void> {
   disconnectMoodle(getDb(), actorOf(admin));
   revalidatePath("/", "layout");
   redirect("/admin/moodle?disconnected=1");
+}
+
+export interface ValidUntilState {
+  error?: string;
+  saved?: boolean;
+}
+
+/** The expiry date Moodle shows for this admin's key (Preferences → Security keys); empty goes back to the estimate. */
+export async function setValidUntilAction(_prev: ValidUntilState, formData: FormData): Promise<ValidUntilState> {
+  const admin = await requireAdmin();
+  const raw = formData.get("intent") === "estimate" ? "" : String(formData.get("validUntil") ?? "").trim();
+  // the end of that day in Tallinn: Moodle shows the date the key stops working
+  const validUntil = raw ? parseTallinnDateEnd(raw) : null;
+  if (raw && !validUntil) return { error: "Enter the date as Moodle shows it." };
+  try {
+    setTokenValidUntil(getDb(), actorOf(admin), validUntil);
+  } catch (error) {
+    if (error instanceof DomainError) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/", "layout");
+  return { saved: true };
 }

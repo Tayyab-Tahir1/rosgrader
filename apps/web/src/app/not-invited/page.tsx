@@ -16,7 +16,7 @@ const COPY: Record<RefusalReason, { title: string; body: string }> = {
   invite_revoked: { title: "This invitation was withdrawn", body: "Ask an admin for a new invitation link." },
   email_mismatch: {
     title: "This invitation is for a different account",
-    body: "The link was issued for another TalTech email. Sign in with that account, or ask an admin for a link for yours.",
+    body: "The link was issued for another email address. Sign in with that account, or ask an admin for a link for yours.",
   },
   deactivated: { title: "Your access has been turned off", body: "An admin deactivated your account. Contact an admin if this is unexpected." },
   identity_mismatch: {
