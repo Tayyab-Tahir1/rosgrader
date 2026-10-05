@@ -7,6 +7,7 @@ import { createInvite } from "./invites";
 import { createSession } from "./session";
 import {
   cancelProposal,
+  dismissAdminAdditions,
   listProposals,
   recentAdminAdditions,
   openProposalsForBanner,
@@ -313,5 +314,45 @@ describe("fix round 1 — item 3: governance can't be bypassed by adding admins"
     ]);
     expect(recentAdminAdditions(db, a, later(8 * 86_400_000))).toEqual([]);
     expect(recentAdminAdditions(db, { id: g.id, role: "grader" }, later(2000))).toEqual([]);
+  });
+});
+
+describe("dismissing the admin-additions banner (S32)", () => {
+  it("hides what this admin has seen, only for them; anything added later still shows", () => {
+    const [a, b] = admins(2);
+    createInvite(db, a, { role: "admin" }, later(1000));
+    createInvite(db, a, { role: "admin" }, later(2000));
+    const seen = recentAdminAdditions(db, a, later(3000));
+    expect(seen).toHaveLength(2);
+    dismissAdminAdditions(db, a, Math.max(...seen.map((x) => x.id)), later(3000));
+    expect(recentAdminAdditions(db, a, later(4000))).toEqual([]);
+    expect(recentAdminAdditions(db, b, later(4000))).toHaveLength(2);
+    createInvite(db, b, { role: "admin" }, later(5000));
+    expect(recentAdminAdditions(db, a, later(6000)).map((x) => x.text)).toEqual([expect.stringMatching(/created an admin invite/)]);
+  });
+
+  it("hides only up to the newest addition the admin was shown; one logged since then stays", () => {
+    const [a, b] = admins(2);
+    createInvite(db, a, { role: "admin" }, later(1000));
+    const shown = recentAdminAdditions(db, a, later(2000))[0].id;
+    // b adds an admin invite after the banner was rendered for a, before a clicks Dismiss
+    createInvite(db, b, { role: "admin" }, later(3000));
+    dismissAdminAdditions(db, a, shown, later(4000));
+    expect(recentAdminAdditions(db, a, later(4000)).map((x) => x.id)).not.toContain(shown);
+    expect(recentAdminAdditions(db, a, later(4000))).toHaveLength(1);
+    // a later dismissal with an older id never brings the hidden ones back
+    const newest = recentAdminAdditions(db, a, later(4000))[0].id;
+    dismissAdminAdditions(db, a, newest, later(4000));
+    dismissAdminAdditions(db, a, shown, later(4000));
+    expect(recentAdminAdditions(db, a, later(4000))).toEqual([]);
+  });
+
+  it("refuses graders and malformed ids", () => {
+    const [a] = admins(1);
+    const g = insertUser(db, "grader");
+    createInvite(db, a, { role: "admin" }, later(1000));
+    expect(() => dismissAdminAdditions(db, { id: g.id, role: "grader" }, 1, later(2000))).toThrow();
+    for (const bad of [0, -1, Number.NaN, 1.5]) expect(() => dismissAdminAdditions(db, a, bad, later(2000))).toThrow(DomainError);
+    expect(recentAdminAdditions(db, a, later(2000))).toHaveLength(1);
   });
 });

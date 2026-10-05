@@ -33,6 +33,11 @@ test("removing an admin needs a proposal; the banner reaches every admin and a s
   // Adding admins is a single-admin action, but every admin sees it in the banner.
   await expect(senior.getByTestId("admin-additions")).toContainText("Gov Admin Three joined as admin through an invite");
   await expect(senior.getByTestId("admin-additions")).toContainText("Admin Bootstrap created an admin invite");
+  // S32: each admin may dismiss what they have seen; it stays hidden after a reload.
+  await senior.getByTestId("admin-additions-dismiss").click();
+  await expect(senior.getByTestId("admin-additions")).toHaveCount(0);
+  await senior.reload();
+  await expect(senior.getByTestId("admin-additions")).toHaveCount(0);
   const target = senior.getByTestId("user-row-gov.admin.three@example.test");
   await expect(target.getByRole("button", { name: "Deactivate" })).toHaveCount(0);
   await target.getByRole("combobox").selectOption("demote");
