@@ -43,7 +43,7 @@ test("outbox with a suppressed mail", async ({ browser }) => {
   const admin = await signIn(browser, "admin.bootstrap@example.test");
   await admin.goto("/admin/users");
   await admin.getByRole("button", { name: "Invite" }).click();
-  await admin.getByLabel(/Their TalTech email/).fill("someone.real@example.test");
+  await admin.getByLabel(/Their email/).fill("someone.real@example.test");
   await admin.screenshot({ path: path.join(OUT, "s5-invite-dialog.png") });
   await admin.getByRole("button", { name: /Send .* invitation/ }).click();
   await expect(admin.getByTestId("invite-emailed")).toBeVisible();

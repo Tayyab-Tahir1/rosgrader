@@ -3,6 +3,7 @@ import ExcelJS from "exceljs";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { TASK_COLUMNS } from "@/lib/excel/types";
+import { acceptInvite, skipWelcome } from "./support/accounts";
 import { closeContexts, newContext } from "./support/contexts";
 import { eq } from "drizzle-orm";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
@@ -110,13 +111,15 @@ test("2. Students shows the codes with their source, filters and the inline edit
 
 let link = "";
 
-test("3. invite as “Dimitris” and redeem through dev login", async ({ browser }) => {
+test("3. invite as “Dimitris” and accept with a name and password", async ({ browser }) => {
   const admin = await signIn(browser, "admin.bootstrap@example.test");
   await admin.goto("/admin/users");
   // Sign in with Microsoft is not configured in this run: no UPN to set
   await expect(admin.getByRole("button", { name: "Set UPN" })).toHaveCount(0);
   await admin.getByRole("button", { name: "Invite" }).click();
   await admin.getByRole("radio", { name: /send the link myself/ }).check();
+  // S33: every invite is for an email; they accept with their name and a password
+  await admin.getByLabel(/Their email/).fill("dimitris.excel@example.test");
   await admin.getByLabel(/This person is/).selectOption({ label: "Dimitris" });
   await capture(admin, "invite-form");
   await admin.getByRole("button", { name: "Create grader invite link" }).click();
@@ -125,9 +128,10 @@ test("3. invite as “Dimitris” and redeem through dev login", async ({ browse
 
   const page = await (await newContext(browser)).newPage();
   await page.goto(link);
-  await page.getByRole("link", { name: /Continue to sign in/ }).click();
-  await page.getByLabel("Or type any email").fill("dimitris.excel@example.test");
-  await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
+  // the accept form starts with the workbook name the admin picked
+  await expect(page.getByLabel("Full name")).toHaveValue("Dimitris");
+  await acceptInvite(page, link, { name: "Dimitris Excel" });
+  await skipWelcome(page);
   await expect(page).toHaveURL(/\/queue$/);
 });
 

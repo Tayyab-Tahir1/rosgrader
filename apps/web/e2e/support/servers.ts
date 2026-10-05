@@ -8,9 +8,10 @@ import { devices, type PlaywrightTestConfig } from "@playwright/test";
 const env = (name: string): string => process.env[name] ?? "";
 
 /**
- * Shared by the two e2e configs, which run one after the other (`npm run test:e2e`): playwright.config.ts (Sign in
- * with Microsoft not configured, as in production) and playwright.microsoft.config.ts (configured, against the
- * loopback fake Entra). Same ports, never at the same time.
+ * Shared by the e2e configs, which run one after the other (`npm run test:e2e`): playwright.config.ts (password
+ * sign-in only, as in production), playwright.microsoft.config.ts (TalTech sign-in flag on, Sign in with Microsoft
+ * configured against the loopback fake Entra) and playwright.legacy.config.ts (flag on, Microsoft not configured: the
+ * Uni-ID relay sign-in). Same ports, never at the same time.
  */
 export const PORT = Number(process.env.E2E_PORT ?? 3200);
 export const BASE_URL = `http://localhost:${PORT}`;
@@ -40,8 +41,15 @@ export const FAKE_MS = {
 } as const;
 process.env.E2E_AI_LOG ??= path.join(process.env.E2E_DATA_DIR, "fake-ai-last-request.json");
 
-/** Specs that need Sign in with Microsoft configured; only playwright.microsoft.config.ts runs them. */
+/** Specs that need Sign in with Microsoft configured; only playwright.microsoft.config.ts runs them (TalTech sign-in flag on). */
 export const MICROSOFT_SPECS = ["**/microsoft.spec.ts", "**/screenshots-s14.spec.ts"];
+/** The old Uni-ID relay sign-in for people (S33: the operator's emergency flag); only playwright.legacy.config.ts runs them. */
+export const RELAY_SIGNIN_SPECS = ["**/relay.spec.ts", "**/choose-method.spec.ts"];
+/** Everything that needs ROSGRADER_TALTECH_SIGNIN=1: the main run mirrors production and leaves these out. */
+export const LEGACY_SIGNIN_SPECS = [...MICROSOFT_SPECS, ...RELAY_SIGNIN_SPECS];
+
+/** S33 e2e addresses that receive (dev-captured) mail in safe mode: invites, password links, security notices. */
+export const PASSWORD_SPEC_MAIL = ["new.person@gmail.example.test", "forgot.person@example.test", "nopass.grader@example.test", "change.person@example.test"];
 
 /** Everything but the server list and which specs run. */
 export const BASE_CONFIG: PlaywrightTestConfig = {
@@ -64,10 +72,11 @@ export const BASE_CONFIG: PlaywrightTestConfig = {
 };
 
 /**
- * The servers both configs start. `microsoft`: the fake Entra plus the MS_* env on the dev server. Each config run
- * gets its own temp DATA_DIR (a fresh database), set above when the config is loaded.
+ * The servers every config starts. `microsoft`: the fake Entra plus the MS_* env on the dev server. `taltech`: the
+ * operator's emergency flag that brings back the TalTech (Uni-ID) sign-in for people (S33; off in production). Each
+ * config run gets its own temp DATA_DIR (a fresh database), set above when the config is loaded.
  */
-export function e2eServers({ microsoft }: { microsoft: boolean }): NonNullable<PlaywrightTestConfig["webServer"]> {
+export function e2eServers({ microsoft, taltech = microsoft }: { microsoft: boolean; taltech?: boolean }): NonNullable<PlaywrightTestConfig["webServer"]> {
   return [
     {
       // Needs `npm ci` in services/relay. Loopback only, synthetic accounts only.
@@ -134,6 +143,7 @@ export function e2eServers({ microsoft }: { microsoft: boolean }): NonNullable<P
               MS_AUTHORITY: `http://127.0.0.1:${FAKE_OIDC_PORT}/${FAKE_MS.tenant}/v2.0`,
             }
           : {}),
+        ...(taltech ? { ROSGRADER_TALTECH_SIGNIN: "1" } : {}),
         // in-memory responses sheet (app/(app)/_lib/sheets.ts), never in production
         // the "custom" AI provider may point at the loopback fake (an admin opt-in, like the HPC server)
         ROSGRADER_AI_ALLOWED_HOSTS: "127.0.0.1",
@@ -154,12 +164,14 @@ export function e2eServers({ microsoft }: { microsoft: boolean }): NonNullable<P
         // no 04:00 cleanup in the middle of a run: specs start it themselves ("Run cleanup now")
         ROSGRADER_RETENTION_SCHEDULE: "0",
         ROSGRADER_RESPONSES_SYNC_SCHEDULE: "0",
+        // no background Moodle connection checks either (S33): specs never wait on the watch
+        ROSGRADER_MOODLE_WATCH_SCHEDULE: "0",
         // Safe mode (S5): "0" leaves the decision to the admin setting, which starts as safe — so the whole suite runs
         // in safe mode (grades are test grades) with only the synthetic sandbox targets allowlisted.
         ROSGRADER_SAFE_MODE: "0",
         ROSGRADER_SAFE_SHEET_IDS: "1SyntheticResponsesSheet0123456789",
         ROSGRADER_SAFE_MOODLE_COURSES: "",
-        ROSGRADER_SAFE_MAIL_TO: ["emailed.grader", "resent.grader", "grader.bravo", "grader.charlie"].map((n) => `${n}@example.test`).join(","),
+        ROSGRADER_SAFE_MAIL_TO: [...["emailed.grader", "resent.grader", "grader.bravo", "grader.charlie"].map((n) => `${n}@example.test`), ...PASSWORD_SPEC_MAIL].join(","),
         NEXT_TELEMETRY_DISABLED: "1",
       },
     },

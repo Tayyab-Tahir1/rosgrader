@@ -92,7 +92,7 @@ test("a grader invited by email signs in with Microsoft and sees the queue witho
   // The link is built with this test process's base URL; open the same invite on the e2e server.
   await page.goto(`/invite/${link.split("/invite/")[1]}`);
   await page.getByRole("link", { name: /Continue to sign in/ }).click();
-  await expect(page.getByText(/joining as/)).toBeVisible();
+  await expect(page).toHaveURL(/\/login\?invite=/);
   await page.getByRole("button", { name: /Sign in with Microsoft instead/ }).click();
   await microsoftPage(page, "ms.grader@example.test");
   await expect(page).toHaveURL(/\/queue$/);
@@ -100,7 +100,7 @@ test("a grader invited by email signs in with Microsoft and sees the queue witho
   const grader = db.select().from(users).where(eq(users.email, "ms.grader@example.test")).get()!;
   expect(grader).toMatchObject({ role: "grader", moodleUserId: null, encMoodleToken: null });
   await page.goto(`/queue/${demo.tasks.t1.id}`);
-  await expect(page.getByTestId("moodle-waiting")).toHaveText(/Waiting for an admin to connect Moodle/);
+  await expect(page.getByTestId("moodle-waiting")).toHaveText(/Moodle sync is paused until an admin reconnects/);
   await expect(page.getByText(/sign in again/i)).toHaveCount(0);
 });
 
@@ -136,7 +136,10 @@ test("an admin sets a user's TalTech username (UPN) in Admin → Users; their ne
   await admin.goto("/admin/users");
   await expect(admin.getByRole("row", { name: /UPN Other Admin/ }).getByTestId("upn-form")).toHaveCount(0);
   // Your own row: linked by the first test here, so it says so; unlinked it would offer the form.
-  await expect(admin.getByRole("row", { name: /Admin Bootstrap/ }).getByTestId("ms-linked")).toBeVisible();
+  await expect(admin.getByTestId("user-row-admin.bootstrap@example.test").getByTestId("ms-linked")).toBeVisible();
+  // S33: the name is set when the account is created (here by the first test's Microsoft sign-in) and never by a later
+  // sign-in: the dev sign-in above ("Admin Bootstrap") leaves it as it was
+  expect(db.select().from(users).where(eq(users.email, "admin.bootstrap@example.test")).get()?.fullName).toBe("admin bootstrap");
   await admin.getByLabel("TalTech username (UPN) for UPN Target", { exact: true }).fill("UPN.Target@example.test");
   await admin.getByLabel("Confirm TalTech username (UPN) for UPN Target").fill("upn.target@example.test");
   await admin.getByRole("row", { name: /UPN Target/ }).getByRole("button", { name: "Set UPN" }).click();
@@ -172,13 +175,14 @@ test("password sign-in that ends on a passkey page hands over to Microsoft with 
   await admin.goto("/admin/users");
   await admin.getByRole("button", { name: "Invite" }).click();
   await admin.getByRole("radio", { name: /send the link myself/ }).check();
+  await admin.getByLabel(/Their email/).fill("relay.passkey@example.test");
   await admin.getByRole("button", { name: "Create grader invite link" }).click();
   const invite = (await admin.getByTestId("invite-link").inputValue()).split("/invite/")[1];
   await request.post(`${OIDC}/_control/reset`);
 
   await page.goto(`/login?invite=${invite}&next=/profile`);
   await page.getByLabel("Uni-ID email").fill("relay.passkey@example.test");
-  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("form", { name: "Sign in with your TalTech account" }).getByLabel("Password").fill(PASSWORD);
   await page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByText("Microsoft needs you to finish one more step yourself. Taking you to Microsoft…")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("handoff-countdown")).toBeVisible();
@@ -202,13 +206,14 @@ test("with the guided step off (the default with Microsoft configured), an unkno
   await admin.goto("/admin/users");
   await admin.getByRole("button", { name: "Invite" }).click();
   await admin.getByRole("radio", { name: /send the link myself/ }).check();
+  await admin.getByLabel(/Their email/).fill("relay.guided@example.test");
   await admin.getByRole("button", { name: "Create grader invite link" }).click();
   const invite = (await admin.getByTestId("invite-link").inputValue()).split("/invite/")[1];
   await request.post(`${OIDC}/_control/reset`);
 
   await page.goto(`/login?invite=${invite}`);
   await page.getByLabel("Uni-ID email").fill("relay.guided@example.test");
-  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("form", { name: "Sign in with your TalTech account" }).getByLabel("Password").fill(PASSWORD);
   await page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByTestId("handoff")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("guided-screenshot")).toHaveCount(0);
@@ -230,7 +235,8 @@ test("with password sign-in turned off, only the Microsoft button shows", async 
     await page.goto("/login");
     await expect(page.getByRole("button", { name: "Sign in with Microsoft", exact: true })).toBeVisible();
     await expect(page.getByLabel("Uni-ID email")).toHaveCount(0);
-    await expect(page.getByLabel("Password")).toHaveCount(0);
+    // S33: the password form for ROSGrader accounts stays; the TalTech one (relayed to Microsoft) is gone
+    await expect(page.getByRole("region", { name: "TalTech sign-in (emergency)" }).getByLabel("Password")).toHaveCount(0);
     // The relay refuses password attempts on the server too.
     const refused = await page.request.post("/login/relay", { data: { email: "admin.bootstrap@example.test", password: PASSWORD }, headers: { origin: new URL(page.url()).origin } });
     expect(refused.status()).toBe(403);
