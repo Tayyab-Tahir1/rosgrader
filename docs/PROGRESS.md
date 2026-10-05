@@ -518,3 +518,25 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - A key test passes on an empty answer that came back with HTTP 200 (a reasoning model).
 - **Evidence**: 7 new tests; AI suites 140 ✓; full unit suite 1967 ✓; lint (0 warnings) and typecheck clean. e2e skipped for speed at the user's request.
 - **v1.0.3 live on newpc** (2026-10-05), healthy, still live. The user was emailed.
+
+## 2026-10-05 — S30 move to the lab machine — merged (PR #45), released as v1.0.4
+- The user moved hosting from newpc to a shared lab machine (`cfb@cfb-beast`, Ubuntu 24.04, Tailscale name `lab`).
+  The app lives in its own folder, `~/ROSGrader`, so it stays out of other people's way.
+- **v1.0.4 (custom install root)**:
+  - install.sh records a non-default `ROSGRADER_ROOT` in `~/.config/rosgrader/root`, and both CLIs read it.
+  - The unit files get that root written in. Roots that a unit line can't hold, such as one with a space, are refused before anything stops.
+  - The default root installs byte-identical units, so newpc's own setup didn't change.
+  - With a custom root, a CLI from an older release (which would look in `~/Projects/rosgrader`) is never installed.
+- **Review (Opus)**: 1 HIGH (an import of an older archive would install a CLI that doesn't know the root) and 1 MEDIUM (an unsafe root was only caught after the services had stopped). Both fixed; the re-review was clean. test:deploy 259 ✓, and mutation checks on both guards were caught.
+- **Lab preparation**:
+  - System packages: Node 22, Chrome, ROS 2 Jazzy, bsdtar, age, the bwrap AppArmor profile, and linger. The user ran these with sudo from `~/ROSGrader/setup/`.
+  - `install.sh --no-update` was run with `ROSGRADER_ROOT=~/ROSGrader`, and a read-only deploy key `lab-readonly` was added.
+- **Cutover**, run by the user from the supervisor's commands:
+  1. newpc updated to v1.0.4;
+  2. newpc's :8443 Funnel closed;
+  3. `rosgrader export`, then newpc's `rosgrader.target` and the backup timer stopped and disabled;
+  4. the archive copied with `scp -3`;
+  5. `rosgrader-move import --force --no-tailscale` on lab;
+  6. `ROSGRADER_BASE_URL=https://lab.tail7ead09.ts.net`;
+  7. `tailscale funnel --bg --https=443 http://127.0.0.1:7810`.
+- **Live on lab** (2026-10-05, v1.0.4): all units active, public `/healthz` 200, 74 students and 306 submissions carried over, and Uni-ID sign-in confirmed by the user. newpc is kept stopped with its data as a rollback. newpc's other Funnel (443 → 7788) was not touched.
