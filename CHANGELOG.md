@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.2 — 2026-10-05
+
+### Fixes
+
+- let another AI model answer when the chosen one is overloaded
+
 ## v1.0.1 — 2026-10-05
 
 ### Fixes
