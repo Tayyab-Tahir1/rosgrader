@@ -1,0 +1,150 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Db } from "@/lib/db/db";
+import { aiKeys, aiUsage } from "@/lib/db/schema";
+import { insertUser, memoryDb, testEnv } from "@/test/helpers";
+import { AiProviderError, candidateModels, isModelUnavailable } from "./providers";
+import { requestSuggestions, testAiKey } from "./suggest";
+import { saveAiKey } from "./vault";
+
+/**
+ * S29: providers retire models (Groq's llama-3.3-70b-versatile in Aug 2026; Gemini 2.5 closed to new users in Sep 2026),
+ * and a retired model answers 404. A key test and a suggestion must pick a model the key can use, not a stale default.
+ */
+const KEY = "sk-test-fallback-0123456789abcdef";
+const T0 = new Date("2026-10-05T10:00:00Z");
+
+const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+const gone = (model: string) => new Response(JSON.stringify({ error: { message: `models/${model} is not found for API version v1beta, or is not supported for generateContent.` } }), { status: 404 });
+
+/** A provider that lists `listed` (null: no listing) and answers chats only for the models in `alive`. */
+function provider(listed: string[] | null, alive: string[], answer = "OK") {
+  const chats: string[] = [];
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/models")) return listed === null ? new Response("{}", { status: 404 }) : ok({ data: listed.map((id) => ({ id: `models/${id}` })) });
+    const model = String(JSON.parse(String(init?.body)).model);
+    chats.push(model);
+    return alive.includes(model) ? ok({ choices: [{ message: { content: answer } }], usage: { prompt_tokens: 5, completion_tokens: 2 } }) : gone(model);
+  });
+  return { fetch, chats };
+}
+
+let db: Db;
+let userId: number;
+beforeEach(() => {
+  testEnv();
+  db = memoryDb();
+  userId = insertUser(db, "grader").id;
+});
+
+describe("candidateModels", () => {
+  it("ranks Gemini's newest stable Flash first and skips image, audio, embedding and preview models", () => {
+    const listed = ["gemini-2.5-flash", "gemini-3.5-flash-image", "text-embedding-004", "gemini-3.8-flash-preview-09-2026", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-preview-tts", "gemini-flash-latest"];
+    const c = candidateModels("gemini", listed, null);
+    expect(c[0]).toBe("gemini-3.5-flash");
+    for (const bad of ["gemini-3.5-flash-image", "text-embedding-004", "gemini-2.5-flash-preview-tts"]) expect(c).not.toContain(bad);
+    expect(c.indexOf("gemini-3.5-flash")).toBeLessThan(c.indexOf("gemini-2.5-flash"));
+    expect(c.indexOf("gemini-flash-latest")).toBeLessThan(c.indexOf("gemini-3.5-flash-lite"));
+  });
+
+  it("ranks Groq's chat models and never offers speech or guard models", () => {
+    const c = candidateModels("groq", ["whisper-large-v3", "meta-llama/llama-guard-4-12b", "qwen/qwen3.6-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"], null);
+    expect(c[0]).toBe("openai/gpt-oss-120b");
+    expect(c).not.toContain("whisper-large-v3");
+    expect(c).not.toContain("meta-llama/llama-guard-4-12b");
+  });
+
+  it("keeps the grader's own model first when the provider still lists it, and drops it when it doesn't", () => {
+    expect(candidateModels("groq", ["openai/gpt-oss-120b", "qwen/qwen3.6-27b"], "qwen/qwen3.6-27b")[0]).toBe("qwen/qwen3.6-27b");
+    expect(candidateModels("groq", ["openai/gpt-oss-120b"], "llama-3.3-70b-versatile")).toEqual(["openai/gpt-oss-120b"]);
+  });
+
+  it("without a model list, tries the grader's model, then the preset default", () => {
+    expect(candidateModels("groq", [], "my-model")).toEqual(["my-model", "openai/gpt-oss-120b"]);
+    expect(candidateModels("gemini", [], null)).toEqual(["gemini-flash-latest"]);
+    expect(candidateModels("custom", [], null)).toEqual([]);
+  });
+});
+
+describe("isModelUnavailable", () => {
+  it("is true for a missing or retired model, false for key, quota and network problems", () => {
+    expect(isModelUnavailable(new AiProviderError(404, "The provider doesn't know that model or address (HTTP 404)."))).toBe(true);
+    expect(isModelUnavailable(new AiProviderError(400, "The provider returned HTTP 400. The model `llama-3.3-70b-versatile` has been decommissioned."))).toBe(true);
+    expect(isModelUnavailable(new AiProviderError(400, "The provider returned HTTP 400. API key not valid."))).toBe(false);
+    expect(isModelUnavailable(new AiProviderError(401, "rejected the key"))).toBe(false);
+    expect(isModelUnavailable(new AiProviderError(429, "quota"))).toBe(false);
+    expect(isModelUnavailable(new AiProviderError(null, "unreachable"))).toBe(false);
+    expect(isModelUnavailable(new Error("model not found"))).toBe(false);
+  });
+});
+
+describe("testAiKey picks a model the key can use", () => {
+  it("a new Gemini key whose default is closed to new users passes with the next listed model", async () => {
+    const p = provider(["gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash"], ["gemini-3.5-flash"]);
+    const r = await testAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: null, baseUrl: null }, { fetch: p.fetch, now: T0 });
+    expect(r.model).toBe("gemini-3.5-flash");
+    expect(p.chats).toEqual(["gemini-3.8-flash", "gemini-3.5-flash"]);
+    expect(db.select().from(aiUsage).all()).toHaveLength(1); // one rate-limit slot for the whole test
+  });
+
+  it("a Groq key passes although the old default was retired", async () => {
+    const p = provider(["openai/gpt-oss-120b", "whisper-large-v3"], ["openai/gpt-oss-120b"]);
+    const r = await testAiKey(db, userId, { provider: "groq", apiKey: KEY, model: null, baseUrl: null }, { fetch: p.fetch, now: T0 });
+    expect(r.model).toBe("openai/gpt-oss-120b");
+    expect(p.chats).toEqual(["openai/gpt-oss-120b"]);
+  });
+
+  it("tries at most three models, then reports the 404", async () => {
+    const p = provider(["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash"], []);
+    await expect(testAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: null, baseUrl: null }, { fetch: p.fetch, now: T0 })).rejects.toThrow(/HTTP 404/);
+    expect(p.chats).toHaveLength(3);
+  });
+
+  it("does not try other models when the key itself is refused", async () => {
+    const chats: string[] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/models")) return ok({ data: [{ id: "a" }, { id: "b" }] });
+      chats.push(String(JSON.parse(String(init?.body)).model));
+      return new Response("{}", { status: 401 });
+    });
+    await expect(testAiKey(db, userId, { provider: "groq", apiKey: KEY, model: null, baseUrl: null }, { fetch, now: T0 })).rejects.toThrow(/rejected the key/);
+    expect(chats).toHaveLength(1);
+  });
+});
+
+describe("suggestions heal a retired model", () => {
+  const rows = [{ key: "Comments", keyNorm: "Comments", title: "Code comments", row: null, options: ["Good", "Missing"], evidence: [] }];
+  const ctx = { student: { fullName: "Jaan Tamm", firstName: "Jaan", lastName: "Tamm", email: null, code: null, moodleUserId: null, username: null }, grader: { fullName: "Mari Kask", email: null, code: null, moodleUserId: null, username: null }, others: [] };
+  const run = (fetch: ReturnType<typeof provider>["fetch"]) => requestSuggestions(db, { userId, taskTitle: "Task 4.1", rows, files: [], screenshots: [], ctx }, { fetch, now: T0 });
+  const answer = JSON.stringify({ suggestions: [{ rowKeyNorm: "Comments", suggestedOption: "Good", confidence: 0.8, reason: "clear" }], narrative: "Fine." });
+  const storedModel = () => db.select().from(aiKeys).all()[0].model;
+
+  it("switches to a listed model, answers, and remembers the switch on the key", async () => {
+    saveAiKey(db, userId, { provider: "groq", apiKey: KEY, model: "llama-3.3-70b-versatile" }, {}, T0);
+    const p = provider(["openai/gpt-oss-120b", "whisper-large-v3"], ["openai/gpt-oss-120b"], answer);
+    const r = await run(p.fetch);
+    expect(r.model).toBe("openai/gpt-oss-120b");
+    expect(r.suggestions).toHaveLength(1);
+    expect(p.chats).toEqual(["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]);
+    expect(storedModel()).toBe("openai/gpt-oss-120b");
+    expect(db.select({ ok: aiUsage.ok }).from(aiUsage).all().map((u) => u.ok)).toEqual([false, true]);
+    // the next request goes straight to the working model
+    const again = provider(["openai/gpt-oss-120b"], ["openai/gpt-oss-120b"], answer);
+    await run(again.fetch);
+    expect(again.chats).toEqual(["openai/gpt-oss-120b"]);
+  });
+
+  it("a key saved without a model (the old preset default) heals the same way", async () => {
+    saveAiKey(db, userId, { provider: "gemini", apiKey: KEY }, {}, T0);
+    const p = provider(["gemini-2.5-flash", "gemini-3.5-flash"], ["gemini-3.5-flash"], answer);
+    const r = await run(p.fetch);
+    expect(r.model).toBe("gemini-3.5-flash");
+    expect(storedModel()).toBe("gemini-3.5-flash");
+  });
+
+  it("leaves the key alone when the error is not about the model", async () => {
+    saveAiKey(db, userId, { provider: "groq", apiKey: KEY, model: "openai/gpt-oss-120b" }, {}, T0);
+    const fetch = vi.fn(async (url: string) => (url.endsWith("/models") ? ok({ data: [{ id: "qwen/qwen3.6-27b" }] }) : new Response("{}", { status: 429 })));
+    await expect(run(fetch)).rejects.toThrow(/HTTP 429/);
+    expect(storedModel()).toBe("openai/gpt-oss-120b");
+  });
+});

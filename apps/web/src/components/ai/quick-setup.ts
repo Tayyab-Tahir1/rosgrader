@@ -35,8 +35,8 @@ export async function quickSetupKey(
   const env = deps.env ?? process.env;
   try {
     const tested = await testAiKey(db, userId, { provider, apiKey, model: null, baseUrl: null }, { ...deps, env });
-    // the preset's default stays in force until the grader picks a model under More options
-    saveAiKey(db, userId, { provider, apiKey, model: null }, env, deps.now);
+    // keep the model the test proved works: a preset default can be retired, or closed to new keys (S29)
+    saveAiKey(db, userId, { provider, apiKey, model: tested.model }, env, deps.now);
     return { ok: true, provider, label: presetOf(provider)!.label, model: tested.model };
   } catch (error) {
     const { kind, message } = classifyAiFailure(error);

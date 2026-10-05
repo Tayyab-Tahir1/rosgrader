@@ -34,7 +34,7 @@ export const PRESETS: readonly ProviderPreset[] = [
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
     keyUrl: "https://aistudio.google.com/apikey",
     keyHint: "Sign in with a Google account, choose “Create API key” and copy it. The free tier is enough for grading.",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: "gemini-flash-latest",
     vision: true,
   },
   {
@@ -43,7 +43,7 @@ export const PRESETS: readonly ProviderPreset[] = [
     baseUrl: "https://api.groq.com/openai/v1",
     keyUrl: "https://console.groq.com/keys",
     keyHint: "Create a free account, open API Keys → Create API Key.",
-    defaultModel: "llama-3.3-70b-versatile",
+    defaultModel: "openai/gpt-oss-120b",
     vision: false,
   },
   {
@@ -336,6 +336,70 @@ export function createProvider(opts: { id: string; apiKey: string; model: string
       return { text, promptTokens: json.usage?.prompt_tokens ?? 0, completionTokens: json.usage?.completion_tokens ?? 0 };
     },
   };
+}
+
+/** Model ids that can't hold a chat: speech, images, embeddings, moderation and realtime models. */
+const NOT_CHAT = /embed|whisper|tts|audio|image|imagen|veo|guard|moderation|transcribe|dall-e|realtime|live|aqa|computer-use|robotics/i;
+const PRE_RELEASE = /preview|exp|experimental/i;
+const version = (id: string) => Number(/(\d+(?:\.\d+)?)/.exec(id)?.[1] ?? 0);
+
+/** How likely a listed model is the right everyday choice for grading suggestions; higher first. */
+function modelScore(provider: string, id: string): number {
+  const pre = PRE_RELEASE.test(id) ? -100 : 0;
+  switch (provider) {
+    case "gemini":
+      if (/^gemini-\d+(?:\.\d+)?-flash$/.test(id)) return 400 + version(id);
+      if (id === "gemini-flash-latest") return 350;
+      if (/^gemini-\d+(?:\.\d+)?-flash-lite$/.test(id)) return 300 + version(id);
+      if (/^gemini-.*flash/.test(id)) return 200 + version(id) + pre;
+      if (/^gemini-/.test(id)) return 100 + version(id) + pre;
+      return pre;
+    case "groq":
+      if (id === "openai/gpt-oss-120b") return 400;
+      if (id === "openai/gpt-oss-20b") return 390;
+      if (/qwen/.test(id)) return 300 + pre;
+      if (/llama/.test(id)) return 200 + pre;
+      return 100 + pre;
+    case "openrouter":
+      return (id.endsWith(":free") ? 300 : 0) + (/gpt-oss|llama|qwen|gemini|deepseek/.test(id) ? 50 : 0) + pre;
+    case "openai":
+      if (/^gpt-\d+(?:\.\d+)?-mini$/.test(id)) return 400 + version(id);
+      if (/^gpt-\d+(?:\.\d+)?o?-mini/.test(id)) return 300 + version(id) + pre;
+      if (/^gpt-/.test(id)) return 200 + version(id) + pre;
+      return pre;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * The models to try, best first: the grader's own pick while the provider still lists it, then the listed chat
+ * models by rank. Without a list (a server that can't list), the grader's pick and then the preset default.
+ * Providers retire models (S29: Groq's llama-3.3-70b-versatile, Gemini 2.5 for new keys), so a stale default must
+ * never be the only option.
+ */
+export function candidateModels(provider: string, listed: readonly string[], preferred: string | null): string[] {
+  const out: string[] = [];
+  const add = (m: string | null | undefined) => {
+    if (m && !out.includes(m)) out.push(m);
+  };
+  if (listed.length === 0) {
+    add(preferred);
+    add(presetOf(provider)?.defaultModel);
+    return out;
+  }
+  if (preferred && listed.includes(preferred)) add(preferred);
+  const chat = listed.filter((id) => !NOT_CHAT.test(id));
+  // a stable sort keeps the provider's own order among equals
+  for (const id of [...chat].sort((a, b) => modelScore(provider, b) - modelScore(provider, a))) add(id);
+  return out;
+}
+
+/** True when the provider refused the *model* (unknown, retired or closed to new keys), not the key or the quota. */
+export function isModelUnavailable(error: unknown): boolean {
+  if (!(error instanceof AiProviderError)) return false;
+  if (error.status === 404) return true;
+  return error.status === 400 && /model/i.test(error.message) && /not found|does not exist|decommission|no longer|not supported|unavailable|retired/i.test(error.message);
 }
 
 /** Models the provider offers (`GET {base}/models`); an empty list when it doesn't support listing. */
