@@ -298,6 +298,44 @@ interface ChatCompletion {
   usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
 
+type ChatBody = Record<string, unknown> & { max_tokens?: number; max_completion_tokens?: number; temperature?: number };
+
+/** Reasoning models spend part of the completion budget thinking before they answer, so give them room. */
+const reasoningBudget = (maxTokens: number) => Math.max(maxTokens * 4, 256);
+
+/**
+ * The request body. OpenAI's current models refuse `max_tokens` and want `max_completion_tokens`; the other
+ * OpenAI-compatible providers still take `max_tokens`.
+ */
+function chatBody(provider: string, model: string, messages: Record<string, unknown>[], maxTokens: number): ChatBody {
+  return provider === "openai"
+    ? { model, messages, temperature: 0.2, max_completion_tokens: reasoningBudget(maxTokens) }
+    : { model, messages, temperature: 0.2, max_tokens: maxTokens };
+}
+
+/** At most this many corrected resends of one request (one per refused setting). */
+const MAX_PARAM_RETRIES = 2;
+
+/**
+ * A provider refused one of our settings for this model (HTTP 400): the body with that setting corrected, or null when
+ * the refusal is about something else. Covers models that want `max_completion_tokens` and models that only take
+ * the default temperature.
+ */
+function adaptChatBody(body: ChatBody, error: unknown): ChatBody | null {
+  if (!(error instanceof AiProviderError) || error.status !== 400) return null;
+  const m = error.message;
+  if (body.max_tokens !== undefined && /max_tokens/.test(m) && /max_completion_tokens/.test(m)) {
+    const { max_tokens: limit, ...rest } = body;
+    return { ...rest, max_completion_tokens: reasoningBudget(limit ?? 1500) };
+  }
+  if (body.temperature !== undefined && /temperature/i.test(m)) {
+    const rest = { ...body };
+    delete rest.temperature;
+    return rest;
+  }
+  return null;
+}
+
 /** An OpenAI-compatible chat provider (plain `fetch`; no vendor SDK). */
 export function createProvider(opts: { id: string; apiKey: string; model: string; baseUrl?: string | null; fetch?: FetchLike; env?: Record<string, string | undefined> }): AiProvider {
   const base = resolveBaseUrl(opts.id, opts.baseUrl ?? null, opts.env);
@@ -320,17 +358,23 @@ export function createProvider(opts: { id: string; apiKey: string; model: string
           messages.push({ role: m.role, content: m.content });
         }
       });
-      const json = (await send(
-        doFetch,
-        `${base}chat/completions`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${opts.apiKey}` },
-          body: JSON.stringify({ model: opts.model, messages, temperature: 0.2, max_tokens: req.maxTokens ?? 1500 }),
-        },
-        opts.apiKey,
-        opts.id === "custom",
-      )) as ChatCompletion;
+      let body = chatBody(opts.id, opts.model, messages, req.maxTokens ?? 1500);
+      let json: ChatCompletion | null = null;
+      for (let attempt = 0; json === null; attempt++) {
+        try {
+          json = (await send(
+            doFetch,
+            `${base}chat/completions`,
+            { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${opts.apiKey}` }, body: JSON.stringify(body) },
+            opts.apiKey,
+            opts.id === "custom",
+          )) as ChatCompletion;
+        } catch (error) {
+          const adapted = attempt < MAX_PARAM_RETRIES ? adaptChatBody(body, error) : null;
+          if (!adapted) throw error;
+          body = adapted;
+        }
+      }
       const content = json.choices?.[0]?.message?.content;
       const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((c) => c.text ?? "").join("") : "";
       if (!text.trim()) throw new AiProviderError(200, "The provider returned an empty answer.");
