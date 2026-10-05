@@ -540,3 +540,12 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   6. `ROSGRADER_BASE_URL=https://lab.tail7ead09.ts.net`;
   7. `tailscale funnel --bg --https=443 http://127.0.0.1:7810`.
 - **Live on lab** (2026-10-05, v1.0.4): all units active, public `/healthz` 200, 74 students and 306 submissions carried over, and Uni-ID sign-in confirmed by the user. newpc is kept stopped with its data as a rollback. newpc's other Funnel (443 → 7788) was not touched.
+
+## 2026-10-05 — S31 wrong-provider model — merged (PR #46), released as v1.0.5
+- **Live bug**: the admin's AI suggestions failed with HTTP 400. The Gemini key had been saved with the model `babbage-002`, an OpenAI model. The profile form ("More options") had kept the OpenAI model list after the provider was changed, and Gemini's plain 400 wasn't recognised as a wrong model.
+- **Fix**:
+  - The form's model list and test result belong to the provider they were loaded for. The model resets when the provider changes.
+  - For presets the list is ranked (chat models, best first), and the default selection is the model that passed the test.
+  - A 400 or 404 for a model the provider doesn't list now counts as a wrong model: suggestions switch to a listed one and save it, and the key test steps past it.
+- **Review (Opus)**: clean, with 1 LOW accepted. The LOW: an unlisted alias plus an unrelated 400 could start a switch. It is rare, and a notice is shown.
+- **Evidence**: 5 new tests (2 mutations caught); unit 1972 ✓; lint (0 warnings) and typecheck clean. e2e not run (speed; the form change is small).
