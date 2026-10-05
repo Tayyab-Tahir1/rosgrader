@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { openDb, type Db } from "@/lib/db/db";
-import { appSettings, users, type Role, type User } from "@/lib/db/schema";
-import type { VerifiedIdentity } from "@/lib/auth/types";
+import { appSettings, invites, users, type Role, type User } from "@/lib/db/schema";
+import { eq } from "drizzle-orm";
+import { createInvite, type CreateInviteInput } from "@/lib/auth/invites";
+import type { Actor, VerifiedIdentity } from "@/lib/auth/types";
 import { TEST_EPOCH } from "@/lib/allocation/testing/synthetic";
 
 export const BOOTSTRAP_EMAIL = "admin.bootstrap@example.test";
@@ -49,4 +51,18 @@ export function insertUser(db: Db, role: Role, overrides: Partial<typeof users.$
     .returning()
     .all();
   return user;
+}
+
+let legacySeq = 0;
+
+/**
+ * S33: every new invite needs an email, but databases still hold invites made without one, and the TalTech relay
+ * gate (behind `ROSGRADER_TALTECH_SIGNIN`) still redeems them. Without `boundEmail` this makes such an unbound invite.
+ */
+export function legacyInvite(db: Db, actor: Actor, input: CreateInviteInput, now?: Date): ReturnType<typeof createInvite> {
+  if (input.boundEmail) return createInvite(db, actor, input, now);
+  legacySeq += 1;
+  const made = createInvite(db, actor, { ...input, boundEmail: `legacy-unbound-${legacySeq}@example.test` }, now);
+  db.update(invites).set({ boundEmail: null }).where(eq(invites.id, made.invite.id)).run();
+  return { ...made, invite: { ...made.invite, boundEmail: null } };
 }

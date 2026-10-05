@@ -5,6 +5,7 @@ import { type MoodleCapabilities, type Role, ROLES, users } from "@/lib/db/schem
 import { applyAdminRemoval, assertMayRemoveAdmin, revokeInvitesOf, type Tx } from "./admin-rules";
 import { activeAdmins } from "./admin-rules";
 import { assertAdmin } from "./authorize";
+import { normalizeFullName } from "./name";
 import { baseUrl } from "./invites";
 import { enqueueMail } from "@/lib/mail/outbox";
 import { resolveOpenProposals } from "./governance";
@@ -206,4 +207,19 @@ function notifyUpnSet(tx: Tx, actorId: number, target: { id: number; fullName: s
     if (!to) continue;
     enqueueMail(tx, to, "admin_upn_set", { actorName, targetName: target.fullName, upn, link }, { dedupeKey: `upn.set:${target.id}:${upn}:${now.getTime()}:${admin.id}` }, now);
   }
+}
+
+/** S33: a person sets their own display name (Profile). Trimmed, inner whitespace collapsed, 2–100 characters. */
+export function updateFullName(db: Db, actor: Actor, fullName: string, now: Date = new Date()): void {
+  const name = normalizeFullName(fullName);
+  db.transaction(
+    (tx) => {
+      const user = tx.select().from(users).where(eq(users.id, actor.id)).get();
+      if (!user || !user.active) throw new DomainError("not_active", "Your account is not active.");
+      if (user.fullName === name) return;
+      tx.update(users).set({ fullName: name }).where(eq(users.id, user.id)).run();
+      audit(tx, { actorId: user.id, action: "user.name", target: `user:${user.id}`, meta: { from: user.fullName, to: name } }, now);
+    },
+    { behavior: "immediate" },
+  );
 }

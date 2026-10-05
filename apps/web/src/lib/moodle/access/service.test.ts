@@ -18,7 +18,7 @@ function connect(db: Db, userId: number, email: string) {
     capabilities: { checkedAt: NOW.toISOString(), available: [], missing: [] },
     mobileService: true,
   };
-  expect(saveConnection(db, userId, resolved, "paste", NOW)).toEqual({ ok: true });
+  expect(saveConnection(db, userId, resolved, "paste", NOW)).toMatchObject({ ok: true });
 }
 
 function course(db: Db, reviewerUserId: number | null = null) {

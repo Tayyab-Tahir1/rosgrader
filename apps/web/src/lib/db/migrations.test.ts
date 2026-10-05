@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -317,6 +317,34 @@ describe("migrations", () => {
       insert.run(2);
       expect(() => insert.run(1)).toThrow(/UNIQUE/);
     });
+  });
+
+  it("0026 on an existing 0025 database adds the password, two-step and link tables, empty, and keeps users", () => {
+    const sqlite = new Database(":memory:");
+    sqlite.pragma("foreign_keys = ON");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(25) });
+    sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1)").run();
+    sqlite.prepare("insert into sessions (id, user_id, expires_at, created_at, auth_method) values ('s', 1, 2, 1, 'uniid')").run();
+    sqlite.prepare("insert into moodle_connections (user_id, enc_token, moodle_user_id, username, connected_at) values (1, 'enc', 77, 'a', 1234)").run();
+    sqlite.prepare("insert into invites (token_hash, role, bound_email, created_by, created_at, expires_at) values ('old', 'grader', 'x@example.test', 1, 1, 2)").run();
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    // the token's first sighting starts at its connection; its real expiry is unknown until an admin enters it
+    expect(sqlite.prepare("select token_seen_at s, token_valid_until v from moodle_connections").get()).toEqual({ s: 1234, v: null });
+    // invites sent before 0026 carry the old Uni-ID wording: instructions stays null for them
+    expect(sqlite.prepare("select instructions from invites").get()).toEqual({ instructions: null });
+    expect(sqlite.prepare("select username, email from users").all()).toEqual([{ username: "a", email: "a@example.test" }]);
+    for (const table of ["user_passwords", "user_totp", "password_tokens"]) expect(sqlite.prepare(`select count(*) n from ${table}`).get()).toEqual({ n: 0 });
+    sqlite.prepare("insert into user_passwords (user_id, hash, set_at) values (1, 'scrypt$x', 1)").run();
+    sqlite.prepare("insert into user_totp (user_id) values (1)").run();
+    const token = sqlite.prepare("insert into password_tokens (user_id, token_hash, purpose, created_at, expires_at) values (1, ?, ?, 1, 2)");
+    token.run("h1", "setup");
+    token.run("h2", "reset");
+    expect(() => token.run("h3", "other")).toThrow(/CHECK/);
+    expect(() => token.run("h1", "reset")).toThrow(/UNIQUE/);
+    sqlite.prepare("update sessions set auth_method = 'password'").run();
+    sqlite.prepare("delete from invites").run();
+    sqlite.prepare("delete from users").run();
+    for (const table of ["user_passwords", "user_totp", "password_tokens", "sessions", "moodle_connections"]) expect(sqlite.prepare(`select count(*) n from ${table}`).get()).toEqual({ n: 0 });
   });
 
   describe("0021 (S13 retention) on an existing 0020 database", () => {

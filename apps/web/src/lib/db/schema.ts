@@ -13,7 +13,7 @@ export interface MoodleCapabilities {
 
 const timestamp = (name: string) => integer(name, { mode: "timestamp_ms" });
 
-export const AUTH_METHODS = ["microsoft", "uniid", "manual", "dev"] as const;
+export const AUTH_METHODS = ["microsoft", "uniid", "manual", "dev", "password"] as const;
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
 export const users = sqliteTable(
@@ -70,7 +70,7 @@ export const sessions = sqliteTable(
     expiresAt: timestamp("expires_at").notNull(),
     createdAt: timestamp("created_at").notNull(),
     userAgent: text("user_agent"),
-    /** How the user signed in: microsoft, uniid (relay password), manual (token link) or dev. */
+    /** How the user signed in: microsoft, uniid (relay password), manual (token link), dev, or password (S33). */
     authMethod: text("auth_method", { enum: AUTH_METHODS }),
   },
   (t) => [index("sessions_user_idx").on(t.userId), index("sessions_expires_idx").on(t.expiresAt)],
@@ -92,6 +92,8 @@ export const invites = sqliteTable(
     usedAt: timestamp("used_at"),
     revokedAt: timestamp("revoked_at"),
     pendingGraderId: integer("pending_grader_id").references((): AnySQLiteColumn => pendingGraders.id),
+    /** S33: which sign-in instructions the invite went out with: null = the old Uni-ID wording, 2 = email + password. */
+    instructions: integer("instructions"),
   },
   (t) => [uniqueIndex("invites_token_hash_unique").on(t.tokenHash)],
 );
@@ -765,8 +767,9 @@ export type RubricRow = typeof rubrics.$inferSelect;
 export type RubricVersionRow = typeof rubricVersions.$inferSelect;
 
 // Split-out tables: S14 Moodle connections (access), S19 outside grades (history), S20 notifications, S21 graders'
-// AI keys and usage (ai), S13 cleanup runs (retention).
+// AI keys and usage (ai), S13 cleanup runs (retention), S33 passwords and two-step (auth).
 export * from "./schema-access";
+export * from "./schema-auth";
 export * from "./schema-ai";
 export * from "./schema-history";
 export * from "./schema-notify";

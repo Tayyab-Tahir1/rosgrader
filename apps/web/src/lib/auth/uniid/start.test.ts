@@ -46,6 +46,13 @@ describe("startUniIdAttempt", () => {
     expect(outcome).toEqual({ kind: "started", pending: { attemptId: "att1", email: "uni.id@example.test", purpose: "connect", userId: 7 } });
   });
 
+  it("S33: an admin with no Moodle account bound yet may start a connect attempt with any email", async () => {
+    const p = provider();
+    const connect = { userId: 7, logins: ["admin@gmail.example.test"], unbound: true };
+    const outcome = await startUniIdAttempt(db, p, { email: "first.last@taltech.example", password: "pw", connect });
+    expect(outcome).toEqual({ kind: "started", pending: { attemptId: "att1", email: "first.last@taltech.example", purpose: "connect", userId: 7 } });
+  });
+
   it("passes the remembered method type on to the relay (S16)", async () => {
     const p = provider();
     await startUniIdAttempt(db, p, { email: "admin@example.test", password: "pw", preferredMethod: "call" });

@@ -11,6 +11,37 @@ export const TEMPLATES = {
     inviterName: z.string(),
     role: z.enum(["admin", "grader"]),
     expiresAt: iso,
+    /** S33: the address they will sign in with (optional, so mails queued before S33 stay valid). */
+    email: z.string().optional(),
+  }),
+  /** S33: a one-time link to create a password (setup) or choose a new one (reset). */
+  password_link: z.object({
+    link: z.string().url(),
+    purpose: z.enum(["setup", "reset"]),
+    email: z.string(),
+    expiresAt: iso,
+    /** The admin who sent it; null when the person asked for it. */
+    actorName: z.string().nullable(),
+  }),
+  /** S33: a change to how the person signs in. */
+  security_notice: z.object({
+    event: z.enum(["password_created", "password_changed", "twostep_on", "twostep_off", "twostep_reset", "twostep_failed"]),
+    actorName: z.string().nullable(),
+    link: z.string().url(),
+  }),
+  /** S33: to the other admins when the senior admin resets an admin's two-step. */
+  admin_twostep_reset: z.object({
+    actorName: z.string(),
+    targetName: z.string(),
+    link: z.string().url(),
+  }),
+  /** S33: Moodle access alerts to admins (mandatory, like governance mails). */
+  moodle_access: z.object({
+    kind: z.enum(["expired", "stopped", "reminder", "aging"]),
+    link: z.string().url(),
+    /** For `aging`: when the Moodle key expires, and whether that date is estimated or as Moodle shows it. */
+    expiresBy: iso.optional(),
+    estimated: z.boolean().optional(),
   }),
   governance_opened: z.object({
     proposalId: z.number().int(),
@@ -171,6 +202,40 @@ const OUTCOME_TEXT = {
   cancelled: "was cancelled — nothing changes",
 } as const;
 
+const SECURITY_TEXT = {
+  password_created: { subject: "Your ROSGrader password was created", line: "A password was created for your ROSGrader account" },
+  password_changed: { subject: "Your ROSGrader password was changed", line: "Your ROSGrader password was changed and your other sessions were signed out" },
+  twostep_on: { subject: "Two-step sign-in is on", line: "An authenticator app was set up for your ROSGrader sign-in" },
+  twostep_off: { subject: "Two-step sign-in was turned off", line: "Two-step sign-in was turned off for your ROSGrader account" },
+  twostep_reset: { subject: "Your two-step sign-in was reset", line: "The authenticator app of your ROSGrader account was removed" },
+  twostep_failed: { subject: "A wrong authenticator code was entered for your account", line: "" },
+} as const;
+
+const MOODLE_ACCESS_TEXT = {
+  expired: { subject: "Your Moodle connection expired — reconnect", paragraphs: ["Moodle no longer accepts your connection, so ROSGrader stopped using it.", "Reconnect it in Admin → Moodle connection; it takes a minute."] },
+  stopped: {
+    subject: "Moodle sync has stopped for all graders — one admin needs to reconnect",
+    paragraphs: ["No admin has a working Moodle connection any more, so submissions are no longer synced for any grader.", "One admin needs to reconnect Moodle in Admin → Moodle connection."],
+  },
+  reminder: {
+    subject: "Reminder: Moodle sync is still stopped",
+    paragraphs: ["Submissions are still not synced for any grader, because no admin has a working Moodle connection.", "One admin needs to reconnect Moodle in Admin → Moodle connection."],
+  },
+  aging: {
+    subject: "Renew your Moodle key now — it takes a minute and avoids a gap for graders",
+    paragraphs: ["Your Moodle key expires soon. Renew it before graders notice."],
+  },
+} as const;
+
+/** Moodle reuses a still-valid key, so a plain reconnect brings back the same expiry: the key must be reset first. */
+function agingParagraphs(expiresBy: string, estimated: boolean): string[] {
+  return [
+    `Your Moodle key expires around ${fmtDay(expiresBy)} (${estimated ? "estimated" : "as Moodle shows"}).`,
+    "To renew it: in Moodle open Preferences → Security keys, reset or remove the key next to 'Moodle mobile web service', then connect again in ROSGrader → Admin → Moodle connection.",
+    "Note: this also signs your Moodle phone app out.",
+  ];
+}
+
 const RENDERERS: { [T in TemplateName]: (data: TemplateData<T>) => RenderedMail } = {
   invite: (d) => {
     const where = d.courseName ? `ROSGrader (${d.courseName})` : "ROSGrader";
@@ -178,10 +243,59 @@ const RENDERERS: { [T in TemplateName]: (data: TemplateData<T>) => RenderedMail 
       subject: `You're invited to ${where} as ${d.role === "admin" ? "an admin" : "a grader"}`,
       paragraphs: [
         `${d.inviterName} invited you to ${where} with the role "${d.role}".`,
-        "Open the link below and sign in with your TalTech Uni-ID. The invitation only works for this email address.",
+        d.email ? `Open the link to create your password. You'll sign in with ${d.email}.` : "Open the link to create your password. You'll sign in with this email address.",
       ],
       button: { label: "Accept the invitation", href: d.link },
       afterButton: [`The link works once and expires on ${fmtDate(d.expiresAt)}. If you didn't expect this invitation, ignore this message.`],
+    });
+  },
+  password_link: (d) =>
+    d.purpose === "setup"
+      ? layout({
+          subject: "Create your ROSGrader password",
+          paragraphs: [
+            "ROSGrader now uses your email and a password. Create yours:",
+            `You'll sign in with ${d.email}.`,
+            ...(d.actorName ? [`${d.actorName} sent you this link.`] : []),
+          ],
+          button: { label: "Create your password", href: d.link },
+          afterButton: [`The link works once and expires on ${fmtDate(d.expiresAt)}.`],
+        })
+      : layout({
+          subject: "Choose a new ROSGrader password",
+          paragraphs: [
+            d.actorName ? `${d.actorName} sent you a link to choose a new password for ${d.email}.` : `Someone asked to reset the password of ${d.email}.`,
+            "Choosing a new password signs you out everywhere.",
+          ],
+          button: { label: "Choose a new password", href: d.link },
+          afterButton: [`The link works once and expires on ${fmtDate(d.expiresAt)}. If you didn't ask for it, ignore this message; your password stays the same.`],
+        }),
+  security_notice: (d) => {
+    const { subject, line } = SECURITY_TEXT[d.event];
+    return layout({
+      subject,
+      paragraphs:
+        d.event === "twostep_failed"
+          ? ["Someone entered your password correctly but the authenticator code was wrong. If this wasn't you, change your password."]
+          : [d.actorName ? `${line} (by ${d.actorName}).` : `${line}.`, "If this wasn't you, contact an admin right away."],
+      button: { label: "Open Sign-in & security", href: d.link },
+    });
+  },
+  admin_twostep_reset: (d) =>
+    layout({
+      subject: `Two-step reset for ${d.targetName}`,
+      paragraphs: [
+        `${d.actorName} reset the two-step sign-in of the admin ${d.targetName}.`,
+        "They can now sign in with their password alone until they set up an authenticator again. If you didn't expect this, check Users & invites and the audit log.",
+      ],
+      button: { label: "Open users & invites", href: d.link },
+    }),
+  moodle_access: (d) => {
+    const text = MOODLE_ACCESS_TEXT[d.kind];
+    return layout({
+      subject: text.subject,
+      paragraphs: d.kind === "aging" && d.expiresBy ? agingParagraphs(d.expiresBy, d.estimated ?? true) : [...text.paragraphs],
+      button: { label: "Open Moodle connection", href: d.link },
     });
   },
   governance_opened: (d) =>

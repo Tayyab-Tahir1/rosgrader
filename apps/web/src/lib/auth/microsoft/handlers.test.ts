@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { auditLog, users } from "@/lib/db/schema";
-import { BOOTSTRAP_EMAIL, insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { createInvite } from "../invites";
+import { BOOTSTRAP_EMAIL, insertUser, memoryDb, testEnv, legacyInvite } from "@/test/helpers";
 import type { MicrosoftConfig } from "./config";
 import { FakeOidcProvider, fakeOid } from "./fake-provider";
 import { callbackParams, continuePage, finishMicrosoftSignIn, isNavigation, microsoftCallbackLimiter, notNavigation, startMicrosoftSignIn } from "./handlers";
@@ -43,7 +42,7 @@ describe("Microsoft sign-in round trip", () => {
 
   it("carries the invite through Microsoft and back, and returns to a safe `next`", async () => {
     const boss = insertUser(db, "admin");
-    const { link } = createInvite(db, { id: boss.id, role: "admin" }, { role: "grader", boundEmail: "invited.grader@example.test" });
+    const { link } = legacyInvite(db, { id: boss.id, role: "admin" }, { role: "grader", boundEmail: "invited.grader@example.test" });
     const invite = link.split("/invite/")[1];
     const { started, outcome } = await roundTrip("invited.grader@example.test", { invite, next: "/queue/7?show=todo" });
     expect(started.location).not.toContain(invite);

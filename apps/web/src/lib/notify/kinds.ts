@@ -1,10 +1,15 @@
-import { APP_ONLY_KINDS, EMAIL_KINDS, type EmailKind, NOTIFY_KINDS, type NotifyKind } from "@/lib/db/notify-kinds";
+import { APP_ONLY_KINDS, EMAIL_KINDS, type EmailKind, MANDATORY_MAIL_KINDS, NOTIFY_KINDS, type NotifyKind } from "@/lib/db/notify-kinds";
 
 export { APP_ONLY_KINDS, EMAIL_KINDS, NOTIFY_KINDS };
 export type { EmailKind, NotifyKind };
 
 export function isEmailKind(kind: string): kind is EmailKind {
   return (EMAIL_KINDS as readonly string[]).includes(kind);
+}
+
+/** Emailed regardless of Profile → Notifications (S33 Moodle access alerts). */
+export function isMandatoryMailKind(kind: string): boolean {
+  return (MANDATORY_MAIL_KINDS as readonly string[]).includes(kind);
 }
 
 export interface EmailKindInfo {
@@ -53,4 +58,5 @@ export const KIND_LABEL: Record<NotifyKind, string> = {
   grade_due: "Deadline",
   drop_needs_reassign: "Dropped",
   invite_accepted: "New user",
+  moodle_access: "Moodle",
 };

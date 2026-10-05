@@ -3,8 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { decrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { auditLog, moodleConnections, users } from "@/lib/db/schema";
-import { BOOTSTRAP_EMAIL, memoryDb, testEnv } from "@/test/helpers";
-import { createInvite } from "../invites";
+import { BOOTSTRAP_EMAIL, memoryDb, testEnv, legacyInvite } from "@/test/helpers";
 import { capabilityReport } from "./capabilities";
 import type { ResolvedIdentity } from "./moodle-identity";
 import { RelayClient, type RelayStatus } from "./relay-client";
@@ -155,7 +154,7 @@ describe("admitResolved", () => {
   it("a grader's password sign-in keeps no Moodle token anywhere", () => {
     admitResolved(db, resolved(BOOTSTRAP_EMAIL, 1));
     const admin = db.select().from(users).get()!;
-    const { link } = createInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
+    const { link } = legacyInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
     expect(admitResolved(db, resolved("new.grader@example.test", 2), link.split("/invite/")[1], "relay")).toMatchObject({ ok: true, via: "invite" });
     const grader = db.select().from(users).where(eq(users.email, "new.grader@example.test")).get()!;
     expect(grader.encMoodleToken).toBeNull();
@@ -167,7 +166,7 @@ describe("admitResolved", () => {
     const admin = db.select().from(users).get()!;
     expect(admitResolved(db, resolved("stranger@example.test", 2))).toEqual({ ok: false, reason: "not_invited" });
     expect(db.select().from(users).all()).toHaveLength(1);
-    const { link } = createInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
+    const { link } = legacyInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
     expect(admitResolved(db, resolved("stranger@example.test", 2), link.split("/invite/")[1])).toMatchObject({ ok: true, via: "invite" });
   });
 });

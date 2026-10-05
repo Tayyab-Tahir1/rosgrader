@@ -1,16 +1,18 @@
-import { and, asc, desc, eq, exists, gt, isNotNull, isNull, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { audit } from "@/lib/audit";
 import { randomToken, sha256 } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
-import { enqueueMail } from "@/lib/mail/outbox";
-import { type Invite, invites, type PendingGrader, pendingAllocations, pendingGraders, type Role, ROLES, users } from "@/lib/db/schema";
+import { cancelQueuedMail, enqueueMail } from "@/lib/mail/outbox";
+import { auditLog, type Invite, invites, type PendingGrader, pendingAllocations, pendingGraders, type Role, ROLES, users } from "@/lib/db/schema";
 import { assertAdmin, normalizeEmail } from "./authorize";
 import { type Actor, DomainError } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_INVITE_DAYS = 7;
 export const MAX_INVITE_DAYS = 30;
+/** S33: the sign-in instructions new invites carry (email + password). Null on an invite = the old Uni-ID wording. */
+export const INSTRUCTIONS = 2;
 
 export type InviteStatus = "pending" | "used" | "expired" | "revoked";
 
@@ -111,10 +113,13 @@ function validate(input: CreateInviteInput): { days: number; boundEmail: string 
 /** Create a single-use invite. The plain link is returned only here; the DB keeps its hash. */
 export function createInvite(db: Db, actor: Actor, input: CreateInviteInput, now: Date = new Date()) {
   assertAdmin(db, actor);
+  // S33: every invite names the person's sign-in email
+  if (!input.boundEmail?.trim()) throw new DomainError("email_required", "Enter the person's email address.");
   const { days, boundEmail } = validate(input);
   const token = randomToken(32);
   const invite = db.transaction(
     (tx) => {
+      assertNoAccountFor(tx, boundEmail!);
       const pendingGraderId = assertPendingAvailable(tx, input.pendingGraderId, now);
       const [row] = tx
         .insert(invites)
@@ -126,6 +131,7 @@ export function createInvite(db: Db, actor: Actor, input: CreateInviteInput, now
           createdAt: now,
           expiresAt: new Date(now.getTime() + days * DAY_MS),
           pendingGraderId,
+          instructions: INSTRUCTIONS,
         })
         .returning()
         .all();
@@ -154,15 +160,17 @@ function queueInviteMail(tx: Pick<Db, "insert" | "select">, actor: Actor, invite
     tx,
     invite.boundEmail!,
     "invite",
-    { link, courseName, inviterName: inviter?.name ?? "An admin", role: invite.role, expiresAt: invite.expiresAt.toISOString() },
+    { link, courseName, inviterName: inviter?.name ?? "An admin", role: invite.role, expiresAt: invite.expiresAt.toISOString(), email: invite.boundEmail! },
     { createdBy: actor.id },
     now,
   );
   return id!;
 }
 
+/** Accounts are unique across email and username (S33): refuse when any user holds this value as either. */
 function assertNoAccountFor(tx: Pick<Db, "select">, email: string): void {
-  const existing = tx.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = ${email}`).get();
+  const value = normalizeEmail(email);
+  const existing = tx.select({ id: users.id }).from(users).where(or(sql`lower(${users.email}) = ${value}`, sql`lower(${users.username}) = ${value}`)).get();
   if (existing) throw new DomainError("already_a_user", "That person already has an account.");
 }
 
@@ -182,7 +190,7 @@ export function createEmailedInvite(db: Db, actor: Actor, input: EmailedInviteIn
       const pendingGraderId = assertPendingAvailable(tx, input.pendingGraderId, now);
       const [row] = tx
         .insert(invites)
-        .values({ tokenHash: sha256(token), role: input.role, boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + days * DAY_MS), pendingGraderId })
+        .values({ tokenHash: sha256(token), role: input.role, boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + days * DAY_MS), pendingGraderId, instructions: INSTRUCTIONS })
         .returning()
         .all();
       const mailId = queueInviteMail(tx, actor, row, link, input.courseName ?? null, now);
@@ -215,7 +223,7 @@ export function resendInvite(db: Db, actor: Actor, inviteId: number, courseName:
       const pendingGraderId = assertPendingAvailable(tx, old.pendingGraderId, now);
       const [row] = tx
         .insert(invites)
-        .values({ tokenHash: sha256(token), role: old.role, boundEmail: old.boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + DEFAULT_INVITE_DAYS * DAY_MS), pendingGraderId })
+        .values({ tokenHash: sha256(token), role: old.role, boundEmail: old.boundEmail, createdBy: actor.id, createdAt: now, expiresAt: new Date(now.getTime() + DEFAULT_INVITE_DAYS * DAY_MS), pendingGraderId, instructions: INSTRUCTIONS })
         .returning()
         .all();
       const mailId = queueInviteMail(tx, actor, row, link, courseName, now);
@@ -285,5 +293,89 @@ export function previewInvite(db: Db, token: string, now: Date = new Date()) {
     status: status === "pending" && !creatorValid ? ("revoked" as const) : status,
     boundEmail: invite.boundEmail,
     expiresAt: invite.expiresAt,
+    /** S33: the linked workbook grader's Excel name, to prefill the accept form. */
+    suggestedName: invite.pendingGraderId === null ? null : (db.select({ name: pendingGraders.excelName }).from(pendingGraders).where(eq(pendingGraders.id, invite.pendingGraderId)).get()?.name ?? null),
   };
+}
+
+/** Revoked or expired at `now` (never pending, never used). */
+const finished = (now: Date) => and(isNull(invites.usedAt), or(isNotNull(invites.revokedAt), lte(invites.expiresAt, now)));
+
+/** Cancel the still-queued mails of these invites (their ids are in the create/resend audit entries). */
+function cancelInviteMail(tx: Pick<Db, "select" | "delete">, inviteIds: readonly number[]): void {
+  if (inviteIds.length === 0) return;
+  const entries = tx
+    .select({ meta: auditLog.meta })
+    .from(auditLog)
+    .where(and(inArray(auditLog.action, ["invite.create", "invite.resend"]), inArray(auditLog.target, inviteIds.map((id) => `invite:${id}`))))
+    .all();
+  for (const { meta } of entries) if (typeof meta?.mail === "number") cancelQueuedMail(tx, meta.mail);
+}
+
+/** S33: delete a revoked or expired invite (the audit log keeps its history). Pending → `invite_active`, used → `invite_used`. */
+export function deleteInvite(db: Db, actor: Actor, inviteId: number, now: Date = new Date()): void {
+  db.transaction(
+    (tx) => {
+      assertAdmin(tx, actor);
+      const invite = tx.select().from(invites).where(eq(invites.id, inviteId)).get();
+      if (!invite) throw new DomainError("not_found", "Invite not found");
+      const status = inviteStatus(invite, now);
+      if (status === "used") throw new DomainError("invite_used", "A used invite stays in the list as a record.");
+      if (status === "pending") throw new DomainError("invite_active", "Revoke the invite before deleting it.");
+      cancelInviteMail(tx, [invite.id]);
+      tx.delete(invites).where(and(eq(invites.id, invite.id), finished(now))).run();
+      audit(tx, { actorId: actor.id, action: "invite.delete", target: `invite:${invite.id}`, meta: { status, role: invite.role, boundEmail: invite.boundEmail } }, now);
+    },
+    { behavior: "immediate" },
+  );
+}
+
+/** S33: delete every revoked or expired invite; returns how many. */
+export function clearFinishedInvites(db: Db, actor: Actor, now: Date = new Date()): number {
+  return db.transaction(
+    (tx) => {
+      assertAdmin(tx, actor);
+      const ids = tx.select({ id: invites.id }).from(invites).where(finished(now)).all().map((r) => r.id);
+      if (ids.length === 0) return 0;
+      cancelInviteMail(tx, ids);
+      const removed = tx.delete(invites).where(and(inArray(invites.id, ids), finished(now))).run().changes;
+      audit(tx, { actorId: actor.id, action: "invite.clear", target: "invites", meta: { count: removed } }, now);
+      return removed;
+    },
+    { behavior: "immediate" },
+  );
+}
+
+const pendingNow = (now: Date) => and(isNull(invites.usedAt), isNull(invites.revokedAt), gt(invites.expiresAt, now));
+
+/**
+ * S33: resend every pending email-bound invite that went out with the old Uni-ID wording (each gets a new link; the
+ * old one dies). Invites with today's instructions are left alone (an admin may have just pasted that link). Unbound
+ * pending invites are only counted: they can't be mailed and must be revoked and made again. An invite whose email now
+ * belongs to an account is skipped.
+ */
+export function resendPendingInvites(db: Db, actor: Actor, courseName: string | null, now: Date = new Date()): { sent: number; unbound: number } {
+  assertAdmin(db, actor);
+  const pending = db.select({ id: invites.id, boundEmail: invites.boundEmail, instructions: invites.instructions }).from(invites).where(pendingNow(now)).orderBy(asc(invites.id)).all();
+  let sent = 0;
+  for (const invite of pending.filter((i) => i.boundEmail && i.instructions === null)) {
+    try {
+      resendInvite(db, actor, invite.id, courseName, now);
+      sent += 1;
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+    }
+  }
+  const unbound = pending.length - pending.filter((i) => i.boundEmail).length;
+  audit(db, { actorId: actor.id, action: "invite.resend_bulk", target: "invites", meta: { sent, unbound } }, now);
+  return { sent, unbound };
+}
+
+/**
+ * S33, Admin → Users "Move to passwords" card: `old` = pending bound invites sent with the old Uni-ID wording (what
+ * "Resend them" re-mails), `unbound` = pending invites without an email.
+ */
+export function pendingInviteSummary(db: Reader, now: Date = new Date()): { old: number; unbound: number } {
+  const rows = db.select({ boundEmail: invites.boundEmail, instructions: invites.instructions }).from(invites).where(pendingNow(now)).all();
+  return { old: rows.filter((r) => r.boundEmail && r.instructions === null).length, unbound: rows.filter((r) => !r.boundEmail).length };
 }

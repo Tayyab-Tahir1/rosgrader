@@ -10,7 +10,7 @@ import { renderQueued } from "@/lib/mail/outbox";
 import { applySnapshot } from "@/lib/moodle/sync";
 import type { CourseSnapshot } from "@/lib/moodle/snapshot";
 import { returnGrade } from "@/lib/review/review";
-import { memoryDb, testEnv } from "@/test/helpers";
+import { memoryDb, testEnv, legacyInvite } from "@/test/helpers";
 
 /** The emit-only hooks: allocation actions, Moodle sync, review return — each fires once, for the right people. */
 const NOW = new Date("2026-10-05T09:00:00Z");
@@ -181,12 +181,11 @@ describe("review hook — returned goes through notify", () => {
 
 describe("gate hook — invite_accepted", () => {
   it("redeeming an invite tells every active admin in-app (no mail), once", async () => {
-    const { createInvite } = await import("@/lib/auth/invites");
     const { admitIdentity } = await import("@/lib/auth/gate");
     const { identity } = await import("@/test/helpers");
     const w = world(0);
     const second = makeUser(db, "admin", "Admin Two", "admin2@example.test");
-    const { link } = createInvite(db, actor(w.admin), { role: "grader" }, NOW);
+    const { link } = legacyInvite(db, actor(w.admin), { role: "grader" }, NOW);
     const token = link.split("/invite/")[1];
     const result = admitIdentity(db, identity({ fullName: "Newcomer Synthetic" }), token, NOW);
     expect(result.ok).toBe(true);

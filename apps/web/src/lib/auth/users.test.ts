@@ -3,9 +3,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { auditLog, invites, mailOutbox, sessions, users } from "@/lib/db/schema";
 import { renderQueued } from "@/lib/mail/outbox";
-import { identity, insertUser, memoryDb, testEnv } from "@/test/helpers";
+import { identity, insertUser, memoryDb, testEnv, legacyInvite } from "@/test/helpers";
 import { admitIdentity } from "./gate";
-import { createInvite } from "./invites";
 import { createSession } from "./session";
 import { AccessDeniedError, type Actor, DomainError } from "./types";
 import { admitMicrosoftIdentity } from "./microsoft/gate";
@@ -131,9 +130,9 @@ describe("revoking a former admin's invites", () => {
     db.select().from(invites).where(eq(invites.createdBy, id)).all().filter((i) => !i.revokedAt && !i.usedAt);
 
   it("revokes unused invites when their creator is deactivated, and audits it", () => {
-    createInvite(db, other, { role: "admin" });
-    createInvite(db, other, { role: "grader" });
-    createInvite(db, admin, { role: "grader" });
+    legacyInvite(db, other, { role: "admin" });
+    legacyInvite(db, other, { role: "grader" });
+    legacyInvite(db, admin, { role: "grader" });
     setActive(db, admin, other.id, false);
     expect(pendingBy(other.id)).toHaveLength(0);
     expect(pendingBy(admin.id)).toHaveLength(1);
@@ -142,13 +141,13 @@ describe("revoking a former admin's invites", () => {
   });
 
   it("revokes unused invites when their creator is demoted to grader", () => {
-    createInvite(db, other, { role: "grader" });
+    legacyInvite(db, other, { role: "grader" });
     changeRole(db, admin, other.id, "grader");
     expect(pendingBy(other.id)).toHaveLength(0);
   });
 
   it("leaves used invites untouched", () => {
-    const { link } = createInvite(db, other, { role: "grader" });
+    const { link } = legacyInvite(db, other, { role: "grader" });
     admitIdentity(db, identity(), link.split("/invite/")[1]);
     setActive(db, admin, other.id, false);
     const [row] = db.select().from(invites).where(eq(invites.createdBy, other.id)).all();

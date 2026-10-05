@@ -13,9 +13,12 @@ import type { AdmitResult, RefusalReason, VerifiedIdentity } from "./types";
 
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** Refreshed on every login. Moodle tokens are not kept here: admins' go to `moodle_connections` (lib/moodle/access). */
-function loginFields(identity: VerifiedIdentity, now: Date) {
-  return { fullName: identity.fullName, lastLoginAt: now };
+/**
+ * Refreshed on every login. The name is not: people choose their own (S33, Profile), so Moodle's is used only when
+ * the account is created. Moodle tokens are not kept here: admins' go to `moodle_connections` (lib/moodle/access).
+ */
+function loginFields(now: Date) {
+  return { lastLoginAt: now };
 }
 
 /** The Moodle account binding is written on first login and never overwritten afterwards. */
@@ -82,7 +85,8 @@ function insertUser(tx: Tx, identity: VerifiedIdentity, email: string, role: Rol
       invitedBy: invitedBy ?? null,
       createdAt: now,
       adminSince: role === "admin" ? now : null,
-      ...loginFields(identity, now),
+      fullName: identity.fullName,
+      ...loginFields(now),
       moodleUserId: identity.moodleUserId,
       username: identity.username,
     })
@@ -97,7 +101,7 @@ function bootstrap(tx: Tx, existing: User | undefined, identity: VerifiedIdentit
   let userId: number;
   if (existing) {
     const adminSince = existing.role === "admin" && existing.adminSince ? existing.adminSince : now;
-    const fields = { role: "admin" as const, active: true, adminSince, ...loginFields(identity, now), ...bindFields(existing, identity) };
+    const fields = { role: "admin" as const, active: true, adminSince, ...loginFields(now), ...bindFields(existing, identity) };
     tx.update(users).set(fields).where(eq(users.id, existing.id)).run();
     userId = existing.id;
   } else {
@@ -111,7 +115,7 @@ function admitExisting(tx: Tx, user: User, identity: VerifiedIdentity, email: st
   if (!user.active) return refuse(tx, email, "deactivated", now);
   if (identityConflict(tx, user, identity)) return refuse(tx, email, "identity_mismatch", now);
   if (!moodleBindAllowed(user, identity.username)) return moodleNotTheirs(tx, user, identity, email, now);
-  tx.update(users).set({ ...loginFields(identity, now), ...bindFields(user, identity) }).where(eq(users.id, user.id)).run();
+  tx.update(users).set({ ...loginFields(now), ...bindFields(user, identity) }).where(eq(users.id, user.id)).run();
   audit(tx, { actorId: user.id, action: "auth.login", target: `user:${user.id}` }, now);
   return { ok: true, userId: user.id, via: "existing" };
 }
