@@ -508,3 +508,12 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - On v1.0.1 the admin's Gemini key test failed with HTTP 503: Google said the model was overloaded. The model choice itself now worked (S29); the overload is a separate, transient failure.
 - An overloaded or briefly failing model (500/502/503/504/529) now falls through to the next suitable listed model, up to 3 tries, for both the key test and suggestions. Suggestions keep the saved model and note which model answered. When every model is busy, the message says to wait a minute. Custom servers are unchanged.
 - **Evidence**: 5 new tests; AI suites 133 ✓; full unit suite 1960 ✓; lint and typecheck clean. e2e skipped at the user's request for speed (no e2e-visible change); CI unavailable (GitHub billing).
+- **v1.0.2 live on newpc** (2026-10-05 13:00), healthy, still live.
+
+## 2026-10-05 — S29c OpenAI request settings — merged, released as v1.0.3
+- The admin's OpenAI key test with gpt-6-luna failed with HTTP 400 "Unsupported parameter: 'max_tokens' ... Use 'max_completion_tokens' instead".
+- **Fix**:
+  - OpenAI requests use max_completion_tokens (4× the budget, minimum 256, to leave room for reasoning).
+  - Any provider that refuses max_tokens or a non-default temperature gets one corrected resend per setting (at most 2).
+  - A key test passes on an empty answer that came back with HTTP 200 (a reasoning model).
+- **Evidence**: 7 new tests; AI suites 140 ✓; full unit suite 1967 ✓; lint (0 warnings) and typecheck clean. e2e skipped for speed at the user's request.
