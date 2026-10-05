@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.3 — 2026-10-05
+
+### Fixes
+
+- send OpenAI's newer models the settings they accept
+
 ## v1.0.2 — 2026-10-05
 
 ### Fixes
