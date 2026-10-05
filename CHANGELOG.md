@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.1 — 2026-10-05
+
+### Fixes
+
+- count a 400 as a missing model only when it says so about the model
+- switch AI models only when the provider no longer offers them
+- pick an AI model the key can use instead of a retired default
+
 ## v1.0.0 — 2026-10-04
 
 No user-facing changes.
