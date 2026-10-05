@@ -549,3 +549,11 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - A 400 or 404 for a model the provider doesn't list now counts as a wrong model: suggestions switch to a listed one and save it, and the key test steps past it.
 - **Review (Opus)**: clean, with 1 LOW accepted. The LOW: an unlisted alias plus an unrelated 400 could start a switch. It is rare, and a notice is shown.
 - **Evidence**: 5 new tests (2 mutations caught); unit 1972 ✓; lint (0 warnings) and typecheck clean. e2e not run (speed; the form change is small).
+
+## 2026-10-05 — S32 dismiss the admin-additions notice — merged (PR #47), released as v1.0.6
+- The user wanted to close the banner "Tayyab Tahir created an admin invite". It showed for 7 days and had no close button.
+- **Dismiss**:
+  - Each admin can hide the additions they were shown. Their choice is stored per admin in app_settings (`governance.additions-dismissed.<id>`), with no migration.
+  - Additions logged later still show, and other admins keep seeing theirs.
+- **Review (Opus)**: clean.
+- **Evidence**: 3 new unit tests (2 mutations caught); unit 1975 ✓; lint and typecheck clean; governance e2e ✓ (it now also clicks Dismiss and reloads).
