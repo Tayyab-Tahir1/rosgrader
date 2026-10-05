@@ -503,3 +503,8 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - Final regex fix: AI, AI-component and review-route suites 128 ✓; lint and typecheck clean.
   - **The e2e run was stopped at the user's request ("No need of full tests. I want to fix this now")**, and CI is unavailable because of GitHub billing.
 - **v1.0.1 live on newpc** (2026-10-05 12:53): DB level 26 → 26, pre-update backup taken, v0.14.2 pruned. All units active, public `/healthz` 200, still live (safe mode off). The user was emailed; the grader re-pastes the Gemini key.
+
+## 2026-10-05 — S29b AI overload fallback — merged, released as v1.0.2
+- On v1.0.1 the admin's Gemini key test failed with HTTP 503: Google said the model was overloaded. The model choice itself now worked (S29); the overload is a separate, transient failure.
+- An overloaded or briefly failing model (500/502/503/504/529) now falls through to the next suitable listed model, up to 3 tries, for both the key test and suggestions. Suggestions keep the saved model and note which model answered. When every model is busy, the message says to wait a minute. Custom servers are unchanged.
+- **Evidence**: 5 new tests; AI suites 133 ✓; full unit suite 1960 ✓; lint and typecheck clean. e2e skipped at the user's request for speed (no e2e-visible change); CI unavailable (GitHub billing).
