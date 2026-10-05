@@ -3,15 +3,25 @@
 #
 #   deploy/install.sh [--admin-email you@taltech.ee] [--no-update] [vX.Y.Z]
 #
-# Creates ~/Projects/rosgrader/{releases,shared}, ~/.config/rosgrader/env (0600, generated secrets), the user units
+# Creates ~/Projects/rosgrader/{releases,shared} (or ROSGRADER_ROOT, which is recorded for later runs), ~/.config/rosgrader/env (0600, generated secrets), the user units
 # and timer, ~/.local/bin/rosgrader and a read-only GitHub deploy key + ssh alias, then runs
 # `rosgrader --update [vX.Y.Z]` unless --no-update is given. Secrets are generated here, on the server, and are
 # never printed. Safe mode stays forced: ROSGRADER_SAFE_MODE is deliberately not set.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=${ROSGRADER_ROOT:-$HOME/Projects/rosgrader}
 CONF_DIR=${RG_CONF_DIR:-$HOME/.config/rosgrader}
+# Install root: ROSGRADER_ROOT, else the one install.sh recorded in $CONF_DIR/root, else ~/Projects/rosgrader.
+# rosgrader-feature: install-root-file (sync_cli keeps a CLI without this line off a machine with a custom root)
+ROOT=${ROSGRADER_ROOT:-}
+if [ -z "$ROOT" ] && [ -f "$CONF_DIR/root" ]; then
+  IFS= read -r ROOT <"$CONF_DIR/root" || true
+  # install.sh only records plain paths; anything else (a stray CR, a hand edit) is refused before it is used.
+  [[ $ROOT =~ ^/[A-Za-z0-9._/@+-]+$ ]] || { echo "install.sh: $CONF_DIR/root does not hold a plain absolute path" >&2; exit 2; }
+fi
+ROOT=${ROOT:-$HOME/Projects/rosgrader}
+ROOT=${ROOT%/}
+case $ROOT in /*) ;; *) echo "install.sh: the install root must be an absolute path" >&2; exit 2 ;; esac
 ENV_FILE=$CONF_DIR/env
 UNIT_DIR=${RG_UNIT_DIR:-$HOME/.config/systemd/user}
 BIN_DIR=${RG_BIN_DIR:-$HOME/.local/bin}
@@ -35,6 +45,11 @@ done
 
 if [ -n "$ADMIN_EMAIL" ] && ! [[ $ADMIN_EMAIL =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]]; then
   echo "install.sh: --admin-email must be a plain email address" >&2
+  exit 2
+fi
+# The units carry the root unquoted, so a root other than the default may hold only plain path characters.
+if [ "$ROOT" != "$HOME/Projects/rosgrader" ] && ! [[ $ROOT =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
+  echo "install.sh: ROSGRADER_ROOT may contain only letters, digits and . _ / @ + - (no spaces): $ROOT" >&2
   exit 2
 fi
 
@@ -62,6 +77,8 @@ ensure_dirs() {
   chmod 700 "$ROOT/shared" "$ROOT/shared/data"
   mkdir -p "$CONF_DIR"
   chmod 700 "$CONF_DIR"
+  # Later runs of the CLIs (and the backup timer) find a non-default root here.
+  if [ "$ROOT" != "$HOME/Projects/rosgrader" ]; then (umask 077 && printf '%s\n' "$ROOT" >"$CONF_DIR/root"); fi
 }
 
 # ensure_key KEY VALUE — append KEY=VALUE only if the file has no KEY= line yet. Never prints VALUE.
@@ -153,9 +170,21 @@ ensure_deploy_key() {
   cat "$KEY.pub"
 }
 
+# A unit file as installed here. The units name the default root (%h/Projects/rosgrader); any other root is written
+# in as an absolute path, which a unit line holds only with plain path characters (see install.sh).
+render_unit() {
+  if [ "$ROOT" = "$HOME/Projects/rosgrader" ] || ! grep -qF '%h/Projects/rosgrader' "$1"; then cat "$1"; return; fi
+  [[ $ROOT =~ ^/[A-Za-z0-9._/@+-]+$ ]] || { echo "install.sh: the root $ROOT cannot be written into a unit file" >&2; return 1; }
+  sed "s#%h/Projects/rosgrader#$ROOT#g" "$1"
+}
+
 install_files() {
   local f
-  for f in "$HERE"/systemd/*; do install -m 644 "$f" "$UNIT_DIR/$(basename "$f")"; done
+  for f in "$HERE"/systemd/*; do
+    render_unit "$f" >"$UNIT_DIR/$(basename "$f").new"
+    chmod 644 "$UNIT_DIR/$(basename "$f").new"
+    mv -f -- "$UNIT_DIR/$(basename "$f").new" "$UNIT_DIR/$(basename "$f")"
+  done
   install -m 755 "$HERE/bin/rosgrader" "$BIN_DIR/rosgrader.new" && mv -f -- "$BIN_DIR/rosgrader.new" "$BIN_DIR/rosgrader"
   "$SYSTEMCTL" --user daemon-reload
   "$SYSTEMCTL" --user enable rosgrader.target

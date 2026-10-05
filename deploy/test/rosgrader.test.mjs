@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { makeSandbox } from "./sandbox.mjs";
@@ -475,3 +475,85 @@ describe("logging", () => {
 });
 
 after(() => {});
+
+describe("custom install root", () => {
+  let plain;
+  beforeEach(async () => {
+    plain = await makeSandbox({ spaces: false });
+  });
+  afterEach(() => plain.close());
+
+  test("writes the root into the release's unit files and leaves unrelated units as they are", async () => {
+    plain.tag("v0.9.0", { unit: "WorkingDirectory=%h/Projects/rosgrader/current/apps/web" });
+    const res = await plain.run(["--update", "v0.9.0"]);
+    assert.equal(res.code, 0, res.out);
+    assert.equal(readFileSync(path.join(plain.unitDir, "rosgrader-web.service"), "utf8"), `WorkingDirectory=${plain.root}/current/apps/web\n`);
+    assert.equal((statSync(path.join(plain.unitDir, "rosgrader-web.service")).mode & 0o777).toString(8), "644");
+    assert.deepEqual(readdirSync(plain.unitDir).filter((f) => f.startsWith(".")), [], "no temp files left");
+    // Same release again: the rendered unit is unchanged, so no second daemon-reload.
+    const reloads = () => (plain.log("systemctl.log").match(/daemon-reload/g) ?? []).length;
+    const before = reloads();
+    plain.tag("v0.9.1", { unit: "WorkingDirectory=%h/Projects/rosgrader/current/apps/web" });
+    assert.equal((await plain.run(["--update", "v0.9.1"])).code, 0);
+    assert.equal(reloads(), before);
+  });
+
+  test("finds the root install.sh recorded when ROSGRADER_ROOT is not set", async () => {
+    plain.tag("v0.9.0");
+    plain.deploy("v0.9.0");
+    mkdirSync(path.join(plain.base, ".config/rosgrader"), { recursive: true });
+    writeFileSync(path.join(plain.base, ".config/rosgrader/root"), `${plain.root}\n`);
+    const res = await plain.run(["backup"], { env: { ROSGRADER_ROOT: "" } });
+    assert.equal(res.code, 0, res.out);
+    assert.equal(readdirSync(path.join(plain.root, "shared/backups")).filter((f) => f.startsWith("manual-")).length, 1);
+  });
+
+  test("keeps its own CLI when a release's CLI does not know the install root (an import of an older archive)", async () => {
+    plain.tag("v0.9.0", { rootAware: false });
+    const res = await plain.run(["--update", "v0.9.0"]);
+    assert.equal(res.code, 0, res.out);
+    assert.match(res.out, /kept the installed rosgrader: the one in v0\.9\.0 does not know the install root/);
+    assert.ok(!existsSync(path.join(plain.binDir, "rosgrader")), "the old CLI was not installed");
+    plain.tag("v0.9.1");
+    assert.equal((await plain.run(["--update", "v0.9.1"])).code, 0);
+    assert.match(readFileSync(path.join(plain.binDir, "rosgrader"), "utf8"), /cli v0\.9\.1/, "a root-aware CLI is installed");
+  });
+
+  test("refuses a recorded root that is not a plain path (CRLF, a space) before doing anything", async () => {
+    mkdirSync(path.join(plain.base, ".config/rosgrader"), { recursive: true });
+    for (const bad of [`${plain.root}\r\n`, `${plain.base}/ros grader\n`, "\n"]) {
+      writeFileSync(path.join(plain.base, ".config/rosgrader/root"), bad);
+      const res = await plain.run(["status"], { env: { ROSGRADER_ROOT: "" } });
+      assert.equal(res.code, 2, JSON.stringify(bad));
+      assert.match(res.out, /does not hold a plain absolute path/);
+    }
+  });
+
+  test("a root without a trailing newline is read", async () => {
+    plain.tag("v0.9.0");
+    plain.deploy("v0.9.0");
+    mkdirSync(path.join(plain.base, ".config/rosgrader"), { recursive: true });
+    writeFileSync(path.join(plain.base, ".config/rosgrader/root"), plain.root);
+    const res = await plain.run(["backup"], { env: { ROSGRADER_ROOT: "" } });
+    assert.equal(res.code, 0, res.out);
+  });
+
+  test("refuses a relative root", async () => {
+    const res = await plain.run(["status"], { env: { ROSGRADER_ROOT: "relative/root" } });
+    assert.equal(res.code, 2);
+    assert.match(res.out, /the install root must be an absolute path/);
+  });
+});
+
+describe("units a root cannot hold", () => {
+  test("an update whose units name the root is refused before anything stops (root with a space)", async () => {
+    sb.tag("v0.9.0");
+    sb.deploy("v0.9.0");
+    sb.tag("v0.9.1", { unit: "WorkingDirectory=%h/Projects/rosgrader/current/apps/web" });
+    const res = await sb.run(["--update", "v0.9.1"]);
+    assert.notEqual(res.code, 0);
+    assert.match(res.out, /unit files of v0\.9\.1 cannot be written for .*nothing was changed/);
+    assert.doesNotMatch(sb.log("systemctl.log"), /stop/);
+    assert.match(readlinkSync(path.join(sb.root, "current")), /v0\.9\.0$/);
+  });
+});

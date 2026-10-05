@@ -18,7 +18,18 @@ set +x
 umask 077
 export LC_ALL=C
 
-ROOT=${ROSGRADER_ROOT:-$HOME/Projects/rosgrader}
+CONF_DIR=${RG_CONF_DIR:-$HOME/.config/rosgrader}
+# Install root: ROSGRADER_ROOT, else the one install.sh recorded in $CONF_DIR/root, else ~/Projects/rosgrader.
+# rosgrader-feature: install-root-file (sync_cli keeps a CLI without this line off a machine with a custom root)
+ROOT=${ROSGRADER_ROOT:-}
+if [ -z "$ROOT" ] && [ -f "$CONF_DIR/root" ]; then
+  IFS= read -r ROOT <"$CONF_DIR/root" || true
+  # install.sh only records plain paths; anything else (a stray CR, a hand edit) is refused before it is used.
+  [[ $ROOT =~ ^/[A-Za-z0-9._/@+-]+$ ]] || { echo "rosgrader-move: $CONF_DIR/root does not hold a plain absolute path" >&2; exit 2; }
+fi
+ROOT=${ROOT:-$HOME/Projects/rosgrader}
+ROOT=${ROOT%/}
+case $ROOT in /*) ;; *) echo "rosgrader-move: the install root must be an absolute path" >&2; exit 2 ;; esac
 RELEASES=$ROOT/releases
 CURRENT=$ROOT/current
 SHARED=$ROOT/shared
@@ -29,7 +40,6 @@ LOCK=$SHARED/update.lock
 CLEANUP_LOCK=$SHARED/cleanup.lock
 TS_DIR=$SHARED/tailscale
 SOCK=$TS_DIR/tailscaled.sock
-CONF_DIR=${RG_CONF_DIR:-$HOME/.config/rosgrader}
 ENV_FILE=$CONF_DIR/env
 SYSTEMCTL=${RG_SYSTEMCTL:-systemctl}
 TAILSCALE=${RG_TAILSCALE:-tailscale}

@@ -104,13 +104,13 @@ esac`);
     env,
     close: () => server.close(),
     /** Commit and tag a release in the origin repo. */
-    tag(version, { migrations = 3, healthy = true, buildFails = false, changelog = "", unit = `unit ${version}` } = {}) {
+    tag(version, { migrations = 3, healthy = true, buildFails = false, changelog = "", unit = `unit ${version}`, rootAware = true } = {}) {
       mkdirSync(path.join(src, "apps/web/drizzle/meta"), { recursive: true });
       mkdirSync(path.join(src, "deploy/systemd"), { recursive: true });
       mkdirSync(path.join(src, "deploy/bin"), { recursive: true });
       writeFileSync(path.join(src, "apps/web/drizzle/meta/_journal.json"), journal(migrations));
       writeFileSync(path.join(src, "deploy/systemd/rosgrader-web.service"), `${unit}\n`);
-      writeFileSync(path.join(src, "deploy/bin/rosgrader"), `#!/bin/sh\necho cli ${version}\n`);
+      writeFileSync(path.join(src, "deploy/bin/rosgrader"), `#!/bin/sh\n${rootAware ? "# rosgrader-feature: install-root-file\n" : ""}echo cli ${version}\n`);
       const flag = (name, on) => {
         const f = path.join(src, name);
         if (on) writeFileSync(f, "");
