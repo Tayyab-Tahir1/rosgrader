@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.0 — 2026-10-05
+
+### Features
+
+- switch people to email and password sign-in in the app
+- add password sign-in, authenticator two-step and invite clean-up core
+
 ## v1.0.6 — 2026-10-05
 
 ### Features
