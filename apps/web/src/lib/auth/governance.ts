@@ -6,6 +6,7 @@ import {
   type AdminRemovalProposal,
   adminRemovalProposals,
   adminRemovalVotes,
+  appSettings,
   auditLog,
   REMOVAL_ACTIONS,
   type ProposalStatus,
@@ -270,12 +271,13 @@ const ADDITION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 export function recentAdminAdditions(db: Db, actor: Actor, now: Date = new Date()): AdminAddition[] {
   if (actor.role !== "admin") return [];
   const since = new Date(now.getTime() - ADDITION_WINDOW_MS);
+  const dismissed = dismissedUpTo(db, actor.id);
   const actorUser = alias(users, "actor_user");
   const rows = db
     .select({ entry: auditLog, actorName: actorUser.fullName })
     .from(auditLog)
     .leftJoin(actorUser, eq(actorUser.id, auditLog.actorId))
-    .where(and(inArray(auditLog.action, ["user.role", "invite.create", "invite.redeem"]), gt(auditLog.at, since), lte(auditLog.at, now)))
+    .where(and(inArray(auditLog.action, ["user.role", "invite.create", "invite.redeem"]), gt(auditLog.at, since), lte(auditLog.at, now), gt(auditLog.id, dismissed)))
     .orderBy(desc(auditLog.at), desc(auditLog.id))
     .all();
   const nameOf = (target: string | null) => {
@@ -295,4 +297,29 @@ export function recentAdminAdditions(db: Db, actor: Actor, now: Date = new Date(
     }
   }
   return additions;
+}
+
+/** Per admin: the newest admin-addition entry they dismissed from the banner (S32). Each admin dismisses for themselves. */
+const dismissKey = (userId: number) => `governance.additions-dismissed.${userId}`;
+
+function dismissedUpTo(db: Pick<Db, "select">, userId: number): number {
+  const value = db.select({ value: appSettings.value }).from(appSettings).where(eq(appSettings.key, dismissKey(userId))).get()?.value;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Hide the admin additions this admin has seen, up to the newest one shown to them (`upToId`). Additions logged after
+ * that keep showing, so a new admin or admin invite is never hidden unseen. Only for this admin; others still see them.
+ */
+export function dismissAdminAdditions(db: Db, actor: Actor, upToId: number, now: Date = new Date()): void {
+  assertAdmin(db, actor);
+  if (!Number.isSafeInteger(upToId) || upToId < 1) throw new DomainError("invalid_dismiss", "Nothing to dismiss.");
+  const seen = recentAdminAdditions(db, actor, now).filter((a) => a.id <= upToId);
+  if (seen.length === 0) return;
+  const upTo = String(Math.max(...seen.map((a) => a.id)));
+  db.insert(appSettings)
+    .values({ key: dismissKey(actor.id), value: upTo, updatedBy: actor.id, updatedAt: now })
+    .onConflictDoUpdate({ target: appSettings.key, set: { value: upTo, updatedBy: actor.id, updatedAt: now } })
+    .run();
 }
