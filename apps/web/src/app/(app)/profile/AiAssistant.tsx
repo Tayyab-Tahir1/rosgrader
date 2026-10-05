@@ -52,7 +52,9 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
     if (r.saved) setApiKey("");
     return r;
   }, {});
-  const models = test.models ?? [];
+  // S31: a model list belongs to the provider it was loaded for — never offer one provider's models for another.
+  const models = test.provider === provider ? (test.models ?? []) : [];
+  const tested = test.provider === provider ? test.model : undefined;
 
   return (
     <section id="ai" aria-labelledby="ai-title" className="grid max-w-xl gap-4 rounded-[var(--panel-radius)] border border-rule p-4" data-testid="ai-assistant">
@@ -86,7 +88,10 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
         <form action={runSave} className="grid gap-3 border-t border-rule p-3" data-testid="ai-add-key">
           <fieldset className="grid gap-1.5">
             <Label htmlFor="ai-provider">1. Provider</Label>
-            <NativeSelect id="ai-provider" name="provider" value={provider} onChange={(e) => setProvider(e.target.value)} className="w-full max-w-64">
+            <NativeSelect id="ai-provider" name="provider" value={provider} onChange={(e) => {
+                setProvider(e.target.value);
+                setModel("");
+              }} className="w-full max-w-64">
               {presets.map((p) => (
                 <option key={p.id} value={p.id} disabled={p.disabled}>
                   {p.label}
@@ -123,7 +128,7 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
           <div className="grid gap-1.5">
             <Label htmlFor="ai-model">4. Model</Label>
             {models.length > 0 ? (
-              <NativeSelect id="ai-model" name="model" value={model || (models.includes(preset.defaultModel ?? "") ? (preset.defaultModel ?? "") : models[0])} onChange={(e) => setModel(e.target.value)} data-testid="ai-model-select">
+              <NativeSelect id="ai-model" name="model" value={model || (tested && models.includes(tested) ? tested : models.includes(preset.defaultModel ?? "") ? (preset.defaultModel ?? "") : models[0])} onChange={(e) => setModel(e.target.value)} data-testid="ai-model-select">
                 {models.map((m) => (
                   <option key={m} value={m}>
                     {m}
@@ -143,7 +148,7 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
               Save key
             </Button>
           </div>
-          {test.ok && (
+          {test.ok && test.provider === provider && (
             <p role="status" className="flex items-center gap-1 text-[0.8125rem] text-pass" data-testid="ai-test-ok">
               <Check className="size-4" aria-hidden /> The key works ({test.model}){models.length ? ` — ${models.length} models available` : ""}.
             </p>
