@@ -177,6 +177,7 @@ export async function aiSuggestAction(taskId: number, studentId: number, sendScr
       notes: r.trimmed,
       provider: r.provider,
       model: r.model,
+      modelSwitch: r.modelSwitch,
       imagesSent: r.imagesSent,
       usage: { requests: usage.requests, last24h: usage.last24h },
     };

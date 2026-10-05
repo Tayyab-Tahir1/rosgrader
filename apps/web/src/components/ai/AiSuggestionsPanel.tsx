@@ -138,6 +138,12 @@ export function AiSuggestionsPanel({
               <p className="text-ink-3">It lands in the comment field, where you can edit it before submitting.</p>
             </div>
           )}
+          {result.modelSwitch && (
+            <p role="status" className="text-xs text-ink-2" data-testid="ai-model-switch">
+              {result.modelSwitch.from} is no longer offered, so {result.modelSwitch.to} answered instead. It is now your saved model (change it under Profile → AI
+              assistant).
+            </p>
+          )}
           <p className="text-xs text-ink-3" data-testid="ai-footnote">
             {result.provider} · {result.model}
             {result.imagesSent ? ` · ${result.imagesSent} screenshot${result.imagesSent === 1 ? "" : "s"}` : ""}

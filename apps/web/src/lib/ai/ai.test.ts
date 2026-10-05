@@ -248,11 +248,11 @@ describe("key vault", () => {
     const admin = insertUser(db, "admin");
     saveAiKey(db, userId, { provider: "groq", apiKey: KEY }, {}, T0);
     saveAiKey(db, userId, { provider: "gemini", apiKey: "gem-0123456789abcdef" }, {}, T0);
-    expect(resolveAiKey(db, userId)).toMatchObject({ provider: "groq", model: "llama-3.3-70b-versatile" });
+    expect(resolveAiKey(db, userId)).toMatchObject({ provider: "groq", model: "openai/gpt-oss-120b" });
     setAiDefaults(db, { id: admin.id, role: "admin" }, { provider: "gemini", model: "gemini-2.5-pro" }, T0);
     expect(getAiDefaults(db)).toEqual({ provider: "gemini", model: "gemini-2.5-pro" });
     expect(resolveAiKey(db, userId)).toMatchObject({ provider: "gemini", model: "gemini-2.5-pro", apiKey: "gem-0123456789abcdef" });
-    expect(resolveAiKey(db, userId, "groq")).toMatchObject({ provider: "groq", model: "llama-3.3-70b-versatile" });
+    expect(resolveAiKey(db, userId, "groq")).toMatchObject({ provider: "groq", model: "openai/gpt-oss-120b" });
     // a grader's own model beats the default
     saveAiKey(db, userId, { provider: "gemini", apiKey: "gem-0123456789abcdef", model: "gemini-2.5-flash-lite" }, {}, T0);
     expect(resolveAiKey(db, userId).model).toBe("gemini-2.5-flash-lite");
@@ -333,7 +333,7 @@ describe("suggestions end to end (fake provider)", () => {
   it("Test key makes a tiny request and reports the model", async () => {
     const ai = fakeAi(() => chatReply("OK"));
     const r = await testAiKey(db, userId, { provider: "groq", apiKey: KEY, model: null, baseUrl: null }, { fetch: ai.fetch, now: T0 });
-    expect(r).toEqual({ ok: true, model: "llama-3.3-70b-versatile", models: [] });
+    expect(r).toEqual({ ok: true, model: "openai/gpt-oss-120b", models: [] });
     expect(ai.calls.at(-1)?.body.max_tokens).toBe(5);
     expect(usageSummary(db, userId, T0).requests).toBe(0); // tests don't inflate the suggestion counter
     const bad = fakeAi(() => new Response("{}", { status: 401 }));

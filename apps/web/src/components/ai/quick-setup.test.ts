@@ -36,6 +36,7 @@ describe("quickSetupKey", () => {
     expect(fetch.mock.calls[0][0]).toBe("https://generativelanguage.googleapis.com/v1beta/openai/models");
     const [row] = keysOf();
     expect(row.provider).toBe("gemini");
+    expect(row.model).toBe("gemini-2.5-flash"); // the model the test used, not a default that may be retired
     expect(row.encKey).not.toContain(GEMINI);
     expect(decrypt(row.encKey)).toBe(GEMINI);
     // the test spent one rate-limit slot

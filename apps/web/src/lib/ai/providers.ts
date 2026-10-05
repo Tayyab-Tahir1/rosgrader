@@ -34,7 +34,7 @@ export const PRESETS: readonly ProviderPreset[] = [
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
     keyUrl: "https://aistudio.google.com/apikey",
     keyHint: "Sign in with a Google account, choose “Create API key” and copy it. The free tier is enough for grading.",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: "gemini-flash-latest",
     vision: true,
   },
   {
@@ -43,7 +43,7 @@ export const PRESETS: readonly ProviderPreset[] = [
     baseUrl: "https://api.groq.com/openai/v1",
     keyUrl: "https://console.groq.com/keys",
     keyHint: "Create a free account, open API Keys → Create API Key.",
-    defaultModel: "llama-3.3-70b-versatile",
+    defaultModel: "openai/gpt-oss-120b",
     vision: false,
   },
   {
@@ -338,6 +338,88 @@ export function createProvider(opts: { id: string; apiKey: string; model: string
   };
 }
 
+/** Model ids that can't hold a chat: speech, images, embeddings, moderation and realtime models. */
+const NOT_CHAT = /embed|whisper|tts|audio|image|imagen|veo|guard|moderation|transcribe|dall-e|realtime|live|aqa|computer-use|robotics/i;
+const PRE_RELEASE = /preview|exp|experimental/i;
+const version = (id: string) => Number(/(\d+(?:\.\d+)?)/.exec(id)?.[1] ?? 0);
+
+/** How likely a listed model is the right everyday choice for grading suggestions; higher first. */
+function modelScore(provider: string, id: string): number {
+  const pre = PRE_RELEASE.test(id) ? -100 : 0;
+  switch (provider) {
+    case "gemini":
+      if (/^gemini-\d+(?:\.\d+)?-flash$/.test(id)) return 400 + version(id);
+      if (id === "gemini-flash-latest") return 350;
+      if (/^gemini-\d+(?:\.\d+)?-flash-lite$/.test(id)) return 300 + version(id);
+      if (/^gemini-.*flash/.test(id)) return 200 + version(id) + pre;
+      if (/^gemini-/.test(id)) return 100 + version(id) + pre;
+      return pre;
+    case "groq":
+      if (id === "openai/gpt-oss-120b") return 400;
+      if (id === "openai/gpt-oss-20b") return 390;
+      if (/qwen/.test(id)) return 300 + pre;
+      if (/llama/.test(id)) return 200 + pre;
+      return 100 + pre;
+    case "openrouter":
+      return (id.endsWith(":free") ? 300 : 0) + (/gpt-oss|llama|qwen|gemini|deepseek/.test(id) ? 50 : 0) + pre;
+    case "openai":
+      if (/^gpt-\d+(?:\.\d+)?-mini$/.test(id)) return 400 + version(id);
+      if (/^gpt-\d+(?:\.\d+)?o?-mini/.test(id)) return 300 + version(id) + pre;
+      if (/^gpt-/.test(id)) return 200 + version(id) + pre;
+      return pre;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * The models to try, best first: the grader's own pick (or the preset default) while it is still on offer, then
+ * the provider's listed chat models by rank — so an unavailable model falls through to a suitable one. A custom
+ * server is unknown territory: only the typed model, else its first listed one, and nothing is ranked.
+ * Providers retire models (S29: Groq's llama-3.3-70b-versatile, Gemini 2.5 for new keys), so a stale name must
+ * never be the only option.
+ */
+export function candidateModels(provider: string, listed: readonly string[], preferred: string | null): string[] {
+  if (provider === "custom") return preferred ? [preferred] : listed.slice(0, 1);
+  const out: string[] = [];
+  const add = (m: string | null | undefined) => {
+    if (m && !out.includes(m)) out.push(m);
+  };
+  add(preferred);
+  if (listed.length === 0) {
+    add(presetOf(provider)?.defaultModel);
+    return out;
+  }
+  const chat = listed.filter((id) => !NOT_CHAT.test(id));
+  // a stable sort keeps the provider's own order among equals
+  for (const id of [...chat].sort((x, y) => modelScore(provider, y) - modelScore(provider, x))) add(id);
+  return out;
+}
+
+/** Providers whose model may be switched automatically: the presets, never a custom server (its list is unknown). */
+export function canSwitchModel(provider: string): boolean {
+  return provider !== "custom" && presetOf(provider) !== undefined;
+}
+
+/** True when the provider refused the *model* (unknown, retired or closed to new keys), not the key or the quota. */
+export function isModelUnavailable(error: unknown): boolean {
+  if (!(error instanceof AiProviderError)) return false;
+  if (error.status === 404) return true;
+  return error.status === 400 && /model\b.{0,160}?\b(not found|does not exist|decommission|no longer|retired|shut down|deprecated)/i.test(error.message);
+}
+
+/** The provider says outright that the model was retired or closed, as opposed to a 404 that may pass. */
+const MODEL_RETIRED = /decommission|no longer available|no longer supported|retired|shut down|deprecated/i;
+export function isModelRetired(error: unknown): boolean {
+  return error instanceof AiProviderError && MODEL_RETIRED.test(error.message);
+}
+
+/** A model id as it may be stored and sent: what providers use, nothing a hostile list could smuggle in. */
+const MODEL_ID = /^[\w.:/@+-]{1,200}$/;
+export function isValidModelId(id: string): boolean {
+  return MODEL_ID.test(id);
+}
+
 /** Models the provider offers (`GET {base}/models`); an empty list when it doesn't support listing. */
 export async function listModels(opts: { id: string; apiKey: string; baseUrl?: string | null; fetch?: FetchLike; env?: Record<string, string | undefined> }): Promise<string[]> {
   const base = resolveBaseUrl(opts.id, opts.baseUrl ?? null, opts.env);
@@ -348,7 +430,7 @@ export async function listModels(opts: { id: string; apiKey: string; baseUrl?: s
       models?: { id?: string; name?: string }[];
     };
     const raw = json.data ?? json.models ?? [];
-    const ids = raw.map((m) => ((m as { id?: string }).id ?? (m as { name?: string }).name ?? "").replace(/^models\//, "")).filter(Boolean);
+    const ids = raw.map((m) => String((m as { id?: string }).id ?? (m as { name?: string }).name ?? "").replace(/^models\//, "")).filter(isValidModelId);
     return [...new Set(ids)].sort().slice(0, 300);
   } catch (error) {
     if (error instanceof AiProviderError && (error.status === 404 || error.status === 405 || error.status === null)) return [];

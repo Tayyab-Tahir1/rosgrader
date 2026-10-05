@@ -1,9 +1,9 @@
 import { DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { AiProviderError, type ChatImage, createProvider, type FetchLike, listModels, modelSupportsVision, presetOf } from "./providers";
+import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelRetired, isModelUnavailable, listModels, modelSupportsVision } from "./providers";
 import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, parseAnswer, type Suggestion } from "./prompt";
 import type { RedactionContext } from "./redact";
-import { finishUsage, reserveUsage, resolveAiKey } from "./vault";
+import { finishUsage, reserveUsage, resolveAiKey, setAiModel } from "./vault";
 
 export interface SuggestInput {
   userId: number;
@@ -24,6 +24,8 @@ export interface SuggestResult {
   trimmed: string[];
   provider: string;
   model: string;
+  /** Set when the saved model was no longer offered and another one answered (and is now saved). */
+  modelSwitch: { from: string; to: string } | null;
   imagesSent: number;
   usage: { promptTokens: number; completionTokens: number; requests: number };
 }
@@ -40,27 +42,61 @@ export async function requestSuggestions(
   const now = deps.now ?? new Date();
   if (input.rows.length === 0) throw new DomainError("no_rows", "Nothing needs you right now — every row has an answer.");
   const key = resolveAiKey(db, input.userId, input.provider);
-  const provider = createProvider({ id: key.provider, apiKey: key.apiKey, model: key.model, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
-  const vision = (input.sendScreenshots ?? false) && modelSupportsVision(key.provider, key.model) && input.screenshots.length > 0;
-  const result: SuggestResult = { suggestions: [], narrative: null, rejected: 0, trimmed: [], provider: key.provider, model: key.model, imagesSent: 0, usage: { promptTokens: 0, completionTokens: 0, requests: 0 } };
-  const groups = batches(input.rows).slice(0, 3);
-  for (const [i, rows] of groups.entries()) {
-    const slot = reserveUsage(db, input.userId, { provider: key.provider, model: key.model, kind: "suggest" }, deps.env, now);
-    const built = buildPrompt({ taskTitle: input.taskTitle, rows, files: input.files, screenshots: input.screenshots, ctx: input.ctx, vision });
-    const images: ChatImage[] = i === 0 ? built.images : [];
-    let reply;
+  let model = key.model;
+  const wantImages = (input.sendScreenshots ?? false) && input.screenshots.length > 0;
+  const result: SuggestResult = { suggestions: [], narrative: null, rejected: 0, trimmed: [], provider: key.provider, model, modelSwitch: null, imagesSent: 0, usage: { promptTokens: 0, completionTokens: 0, requests: 0 } };
+  /** One provider call with its own rate-limit slot; the prompt is built for that model (images only if it takes them). */
+  const ask = async (m: string, rows: SuggestInput["rows"], first: boolean): Promise<{ reply: ChatResponse; trimmed: string[]; imagesSent: number }> => {
+    const built = buildPrompt({ taskTitle: input.taskTitle, rows, files: input.files, screenshots: input.screenshots, ctx: input.ctx, vision: wantImages && modelSupportsVision(key.provider, m) });
+    const images = first ? built.images : [];
+    const slot = reserveUsage(db, input.userId, { provider: key.provider, model: m, kind: "suggest" }, deps.env, now);
     try {
-      reply = await provider.chat({ system: built.system, messages: [{ role: "user", content: built.user }], images, maxTokens: 1500 });
+      const reply = await createProvider({ id: key.provider, apiKey: key.apiKey, model: m, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env }).chat({ system: built.system, messages: [{ role: "user", content: built.user }], images, maxTokens: 1500 });
+      finishUsage(db, slot, { ok: true, promptTokens: reply.promptTokens, completionTokens: reply.completionTokens });
+      return { reply, trimmed: built.trimmed, imagesSent: images.length };
     } catch (error) {
       finishUsage(db, slot, { ok: false });
       throw error;
     }
-    finishUsage(db, slot, { ok: true, promptTokens: reply.promptTokens, completionTokens: reply.completionTokens });
+  };
+  /**
+   * S29: the saved model is no longer offered — pick a suitable listed one, answer with it, and save it. Only when the
+   * provider says so: the model is missing from its list, or the error says it was retired. A 404 for a model that is
+   * still listed may pass (a host briefly down), so the grader's choice stays.
+   */
+  const switchModel = async (error: unknown, rows: SuggestInput["rows"]) => {
+    if (!canSwitchModel(key.provider) || !isModelUnavailable(error)) throw error;
+    let listed: string[];
+    try {
+      listed = await listModels({ id: key.provider, apiKey: key.apiKey, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
+    } catch {
+      throw error;
+    }
+    if (listed.length === 0 || (listed.includes(model) && !isModelRetired(error))) throw error;
+    const others = candidateModels(key.provider, listed, null).filter((m) => m !== model);
+    if (others.length === 0) throw error;
+    const found = await withModelFallback(others.slice(0, MAX_MODEL_TRIES - 1), (m) => ask(m, rows, true));
+    result.modelSwitch = { from: model, to: found.model };
+    model = found.model;
+    result.model = model;
+    setAiModel(db, input.userId, key.provider, model);
+    return found.value;
+  };
+  const groups = batches(input.rows).slice(0, 3);
+  for (const [i, rows] of groups.entries()) {
+    let out;
+    try {
+      out = await ask(model, rows, i === 0);
+    } catch (error) {
+      if (i > 0) throw error;
+      out = await switchModel(error, rows);
+    }
+    const reply = out.reply;
     result.usage.requests += 1;
     result.usage.promptTokens += reply.promptTokens;
     result.usage.completionTokens += reply.completionTokens;
-    result.imagesSent += images.length;
-    for (const t of built.trimmed) if (!result.trimmed.includes(t)) result.trimmed.push(t);
+    result.imagesSent += out.imagesSent;
+    for (const t of out.trimmed) if (!result.trimmed.includes(t)) result.trimmed.push(t);
     try {
       const parsed = parseAnswer(reply.text, rows);
       result.suggestions.push(...parsed.suggestions);
@@ -73,9 +109,27 @@ export async function requestSuggestions(
   return result;
 }
 
+/** Models tried per request before giving up: enough to step past a retired default, few enough to stay cheap. */
+const MAX_MODEL_TRIES = 3;
+
+/** Run `ask` with each model in turn while the provider says that model is unavailable; any other error stops at once. */
+async function withModelFallback<T>(models: readonly string[], ask: (model: string) => Promise<T>): Promise<{ model: string; value: T }> {
+  let last: unknown = null;
+  for (const model of models.slice(0, MAX_MODEL_TRIES)) {
+    try {
+      return { model, value: await ask(model) };
+    } catch (error) {
+      if (!isModelUnavailable(error)) throw error;
+      last = error;
+    }
+  }
+  throw last;
+}
+
 /**
  * "Test key": spends a rate-limit slot first, then lists the provider's models (which also checks the key) and sends a
- * tiny request. Counts toward the rate limit, not the suggestion counter.
+ * tiny request, stepping past models the provider no longer serves. Counts toward the rate limit, not the suggestion
+ * counter.
  */
 export async function testAiKey(
   db: Db,
@@ -87,10 +141,12 @@ export async function testAiKey(
   const slot = reserveUsage(db, userId, { provider: key.provider, model: key.model, kind: "test" }, deps.env, now);
   try {
     const models = await listModels({ id: key.provider, apiKey: key.apiKey, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
-    const model = key.model || presetOf(key.provider)?.defaultModel || models[0] || null;
-    if (!model) throw new DomainError("no_model", "This provider doesn't list its models — type the model name, then test again.");
-    const provider = createProvider({ id: key.provider, apiKey: key.apiKey, model, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
-    await provider.chat({ system: "Reply with the single word OK.", messages: [{ role: "user", content: "Say OK." }], maxTokens: 5 });
+    const candidates = candidateModels(key.provider, models, key.model || null);
+    if (candidates.length === 0) throw new DomainError("no_model", "This provider doesn't list its models — type the model name, then test again.");
+    // a preset steps past models it no longer offers to a suitable listed one; a custom server tests only its own pick
+    const { model } = await withModelFallback(canSwitchModel(key.provider) ? candidates : candidates.slice(0, 1), (m) =>
+      createProvider({ id: key.provider, apiKey: key.apiKey, model: m, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env }).chat({ system: "Reply with the single word OK.", messages: [{ role: "user", content: "Say OK." }], maxTokens: 5 }),
+    );
     finishUsage(db, slot, { ok: true, model });
     return { ok: true, model, models };
   } catch (error) {
