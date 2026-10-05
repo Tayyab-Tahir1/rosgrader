@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rosgrader — versioned updates, rollback, status and backups for the ROSGrader deployment on newpc.
 #
-# Layout (ROSGRADER_ROOT, default ~/Projects/rosgrader):
+# Layout (ROSGRADER_ROOT, else the root install.sh recorded in ~/.config/rosgrader/root, else ~/Projects/rosgrader):
 #   releases/<vX.Y.Z>/  full checkouts, each with its own node_modules, .next and checker venv
 #   current, previous   symlinks to the active and the previous release
 #   shared/data/        DATA_DIR (SQLite, submissions, media) — lives across releases
@@ -12,7 +12,13 @@ set -euo pipefail
 # Everything this tool creates (backups hold student data, update.log, release dirs) is private to the user.
 umask 077
 
-ROOT=${ROSGRADER_ROOT:-$HOME/Projects/rosgrader}
+CONF_DIR=${RG_CONF_DIR:-$HOME/.config/rosgrader}
+# Install root: ROSGRADER_ROOT, else the one install.sh recorded in $CONF_DIR/root, else ~/Projects/rosgrader.
+ROOT=${ROSGRADER_ROOT:-}
+[ -n "$ROOT" ] || { [ -f "$CONF_DIR/root" ] && IFS= read -r ROOT <"$CONF_DIR/root"; } || true
+ROOT=${ROOT:-$HOME/Projects/rosgrader}
+ROOT=${ROOT%/}
+case $ROOT in /*) ;; *) echo "rosgrader: the install root must be an absolute path" >&2; exit 2 ;; esac
 RELEASES=$ROOT/releases
 CURRENT=$ROOT/current
 PREVIOUS=$ROOT/previous
@@ -292,15 +298,29 @@ point_link() {
   mv -fT "$link.new" "$link" 2>/dev/null || { rm -f -- "$link"; mv -f -- "$link.new" "$link"; }
 }
 
+# A unit file as installed here. The units name the default root (%h/Projects/rosgrader); any other root is written
+# in as an absolute path, which a unit line holds only with plain path characters (see install.sh).
+render_unit() {
+  if [ "$ROOT" = "$HOME/Projects/rosgrader" ] || ! grep -qF '%h/Projects/rosgrader' "$1"; then cat "$1"; return; fi
+  [[ $ROOT =~ ^/[A-Za-z0-9._/@+-]+$ ]] || { echo "rosgrader: the root $ROOT cannot be written into a unit file" >&2; return 1; }
+  sed "s#%h/Projects/rosgrader#$ROOT#g" "$1"
+}
+
 # Copy the release's unit files to the user unit dir; daemon-reload when anything changed.
 sync_units() {
-  local rel=$1 changed=0 f
+  local rel=$1 changed=0 f dest tmp
   [ -d "$rel/deploy/systemd" ] || return 0
   mkdir -p "$UNIT_DIR"
   for f in "$rel"/deploy/systemd/*; do
     [ -f "$f" ] || continue
-    if ! cmp -s "$f" "$UNIT_DIR/$(basename "$f")"; then
-      install -m 644 "$f" "$UNIT_DIR/$(basename "$f")"
+    dest=$UNIT_DIR/$(basename "$f")
+    tmp=$(mktemp "$UNIT_DIR/.unit.XXXXXX")
+    render_unit "$f" >"$tmp" || { rm -f -- "$tmp"; return 1; }
+    if cmp -s "$tmp" "$dest"; then
+      rm -f -- "$tmp"
+    else
+      chmod 644 "$tmp"
+      mv -f -- "$tmp" "$dest"
       changed=1
     fi
   done

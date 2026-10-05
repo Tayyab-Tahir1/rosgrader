@@ -475,3 +475,42 @@ describe("logging", () => {
 });
 
 after(() => {});
+
+describe("custom install root", () => {
+  let plain;
+  beforeEach(async () => {
+    plain = await makeSandbox({ spaces: false });
+  });
+  afterEach(() => plain.close());
+
+  test("writes the root into the release's unit files and leaves unrelated units as they are", async () => {
+    plain.tag("v0.9.0", { unit: "WorkingDirectory=%h/Projects/rosgrader/current/apps/web" });
+    const res = await plain.run(["--update", "v0.9.0"]);
+    assert.equal(res.code, 0, res.out);
+    assert.equal(readFileSync(path.join(plain.unitDir, "rosgrader-web.service"), "utf8"), `WorkingDirectory=${plain.root}/current/apps/web\n`);
+    assert.equal((statSync(path.join(plain.unitDir, "rosgrader-web.service")).mode & 0o777).toString(8), "644");
+    assert.deepEqual(readdirSync(plain.unitDir).filter((f) => f.startsWith(".")), [], "no temp files left");
+    // Same release again: the rendered unit is unchanged, so no second daemon-reload.
+    const reloads = () => (plain.log("systemctl.log").match(/daemon-reload/g) ?? []).length;
+    const before = reloads();
+    plain.tag("v0.9.1", { unit: "WorkingDirectory=%h/Projects/rosgrader/current/apps/web" });
+    assert.equal((await plain.run(["--update", "v0.9.1"])).code, 0);
+    assert.equal(reloads(), before);
+  });
+
+  test("finds the root install.sh recorded when ROSGRADER_ROOT is not set", async () => {
+    plain.tag("v0.9.0");
+    plain.deploy("v0.9.0");
+    mkdirSync(path.join(plain.base, ".config/rosgrader"), { recursive: true });
+    writeFileSync(path.join(plain.base, ".config/rosgrader/root"), `${plain.root}\n`);
+    const res = await plain.run(["backup"], { env: { ROSGRADER_ROOT: "" } });
+    assert.equal(res.code, 0, res.out);
+    assert.equal(readdirSync(path.join(plain.root, "shared/backups")).filter((f) => f.startsWith("manual-")).length, 1);
+  });
+
+  test("refuses a relative root", async () => {
+    const res = await plain.run(["status"], { env: { ROSGRADER_ROOT: "relative/root" } });
+    assert.equal(res.code, 2);
+    assert.match(res.out, /the install root must be an absolute path/);
+  });
+});

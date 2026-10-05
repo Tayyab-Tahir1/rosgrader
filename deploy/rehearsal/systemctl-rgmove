@@ -7,7 +7,7 @@
 # It never names a rosgrader-* unit, so the live services, timer and node are never touched. The units read
 # $RG_CONF_DIR/env.rehearsal: the rehearsal env without SMTP_* keys, so the restored outbox cannot send real mail.
 #
-#   ROSGRADER_ROOT     rehearsal root (required; must not be the live ~/Projects/rosgrader)
+#   ROSGRADER_ROOT     rehearsal root (required; must not be the live ~/Projects/rosgrader or the recorded live root)
 #   RG_CONF_DIR        dir of the rehearsal env file (default ~/.config/rosgrader is refused: it is the live one)
 #   RGMOVE_WEB_PORT    default 7910    RGMOVE_RELAY_PORT  default 7890    RGMOVE_CHECKER_PORT  default 7891
 #   RG_SYSTEMD_RUN / RG_REAL_SYSTEMCTL   binaries (tests only)
@@ -28,6 +28,12 @@ die() { printf 'systemctl-rgmove: %s\n' "$*" >&2; exit 2; }
 
 [ -n "$ROOT" ] || die "set ROSGRADER_ROOT to the rehearsal root"
 case ${ROOT%/} in "$HOME/Projects/rosgrader" | "$HOME/Projects/rosgrader/"*) die "refusing the live root $ROOT" ;; esac
+LIVE_ROOT=""
+if [ -f "$HOME/.config/rosgrader/root" ]; then IFS= read -r LIVE_ROOT <"$HOME/.config/rosgrader/root" || true; fi
+LIVE_ROOT=${LIVE_ROOT%/}
+if [ -n "$LIVE_ROOT" ]; then
+  case ${ROOT%/} in "$LIVE_ROOT" | "$LIVE_ROOT/"*) die "refusing the live root $ROOT" ;; esac
+fi
 [ "${CONF_DIR%/}" != "$HOME/.config/rosgrader" ] || die "set RG_CONF_DIR to the rehearsal config dir (not the live one)"
 for p in "$WEB_PORT" "$RELAY_PORT" "$CHECKER_PORT"; do
   [[ $p =~ ^[0-9]{2,5}$ ]] || die "ports must be numbers"

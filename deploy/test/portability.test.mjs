@@ -13,9 +13,9 @@ import { makeSandbox } from "./sandbox.mjs";
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const sha = (rel) => createHash("sha256").update(readFileSync(path.join(REPO, rel))).digest("hex");
 
-describe("frozen files (supervisor rule: install.sh and the existing units stay byte-identical to d35611f)", () => {
+describe("frozen files (supervisor rule: the existing units stay byte-identical to d35611f; install.sh to S30's custom root)", () => {
   const FROZEN = {
-    "deploy/install.sh": "2e921d09452286c40c243ef6a64c222ddabdacad4ad9e971be4ded50789ea3e2",
+    "deploy/install.sh": "83c61a0b697da28fa14b341706a65bfb88b70bd89f8f95822d7ae348eb3ed443",
     "deploy/systemd/rosgrader-backup-failed.service": "74eff093417a2d2d551a50a5c3089314120a78acd43ee12e27d1ae4c8fac9bad",
     "deploy/systemd/rosgrader-backup.service": "a9db53fe5dc18a1eec2253b42f868b198f5637643c9368942e37e5bc908452ff",
     "deploy/systemd/rosgrader-backup.timer": "dd61cbe90d1fedd8c67a1e0ec20e621ed175f46f434b8fbb661dd937b631386b",
@@ -370,6 +370,18 @@ describe("rehearsal systemctl wrapper", () => {
     assert.notEqual(unset.code, 0);
     const verb = await run(["--user", "mask", "rosgrader-web"]);
     assert.notEqual(verb.code, 0);
+    assert.equal(sb.log("systemd-run.log"), "");
+  });
+
+  test("refuses the live root install.sh recorded (an install outside ~/Projects/rosgrader)", async () => {
+    const recorded = path.join(sb.base, "ROSGrader");
+    mkdirSync(path.join(sb.base, ".config/rosgrader"), { recursive: true });
+    writeFileSync(path.join(sb.base, ".config/rosgrader/root"), `${recorded}\n`);
+    for (const root of [recorded, `${recorded}/`, path.join(recorded, "sub")]) {
+      const res = await run(["--user", "restart", "rosgrader.target"], { ROSGRADER_ROOT: root });
+      assert.notEqual(res.code, 0, root);
+      assert.match(res.out, /refusing the live root/);
+    }
     assert.equal(sb.log("systemd-run.log"), "");
   });
 });

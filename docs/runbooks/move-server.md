@@ -188,6 +188,11 @@ From a checkout of the repo **at the same or a newer release than the archive**:
 deploy/install.sh --no-update        # layout, env (with this machine's paths and ports), units, CLI, deploy key
 ```
 
+On a shared machine, keep the app in its own folder instead of `~/Projects/rosgrader`:
+`ROSGRADER_ROOT=$HOME/ROSGrader ROSGRADER_BASE_URL=https://<host>.<tailnet>.ts.net deploy/install.sh --no-update`.
+The root may hold only letters, digits and `. _ / @ + -` (it is written into the units). install.sh records it in
+`~/.config/rosgrader/root`, so `rosgrader`, `rosgrader-move` and the backup timer find it without the variable.
+
 Add the printed **deploy key** read-only on GitHub:
 `gh repo deploy-key add key.pub --repo Tayyab-Tahir1/rosgrader --title <new-host>-readonly` (no `--allow-write`).
 The import fetches the release through that key.

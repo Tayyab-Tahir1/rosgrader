@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const INSTALL = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "install.sh");
+const UNITS = path.join(path.dirname(INSTALL), "systemd");
 
-function sandbox() {
+// The root is a custom one (as on the shared lab machine, ~/ROSGrader) unless `root` says otherwise.
+function sandbox({ root = "ROSGrader" } = {}) {
   const home = mkdtempSync(path.join(tmpdir(), "rg-install-"));
   const fake = path.join(home, "systemctl");
   writeFileSync(fake, `#!/usr/bin/env bash\necho "$*" >> "${home}/systemctl.log"\n`);
   chmodSync(fake, 0o755);
-  const env = { ...process.env, HOME: home, RG_SYSTEMCTL: fake, ROSGRADER_ROOT: path.join(home, "Projects", "ros grader") };
-  return { home, env, root: env.ROSGRADER_ROOT, envFile: path.join(home, ".config/rosgrader/env") };
+  const env = { ...process.env, HOME: home, RG_SYSTEMCTL: fake };
+  if (root === null) delete env.ROSGRADER_ROOT;
+  else env.ROSGRADER_ROOT = path.join(home, root);
+  return { home, env, root: env.ROSGRADER_ROOT ?? path.join(home, "Projects/rosgrader"), envFile: path.join(home, ".config/rosgrader/env"), unitDir: path.join(home, ".config/systemd/user") };
 }
 
 function install(sb, ...args) {
@@ -171,4 +175,50 @@ test("only warns when bsdtar (libarchive-tools) is missing, and never runs apt",
   assert.doesNotMatch(readFileSync(INSTALL, "utf8"), /^\s*(sudo\s+)?apt(-get)?\s+install/m);
   const ok = install(sb);
   assert.doesNotMatch(ok.stderr, /bsdtar/, "no warning when bsdtar is there");
+});
+
+test("a custom root is written into the units as an absolute path and recorded for the CLIs", () => {
+  const sb = sandbox();
+  const res = install(sb);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  const checker = readFileSync(path.join(sb.unitDir, "rosgrader-checker.service"), "utf8");
+  assert.match(checker, new RegExp(`^WorkingDirectory=${sb.root}/current/services/checker$`, "m"));
+  assert.match(checker, new RegExp(`^Environment=CHECKER_DATA_ROOT=${sb.root}/shared/data$`, "m"));
+  assert.match(checker, new RegExp(`^ExecStart=${sb.root}/current/services/checker/\\.venv/bin/python -m checker$`, "m"));
+  assert.match(checker, /^EnvironmentFile=%h\/\.config\/rosgrader\/env$/m, "the config dir stays where it is");
+  for (const u of readdirSync(UNITS)) {
+    const text = readFileSync(path.join(sb.unitDir, u), "utf8");
+    assert.doesNotMatch(text, /Projects\/rosgrader/, u);
+    assert.equal(mode(path.join(sb.unitDir, u)), "644", u);
+  }
+  assert.deepEqual(readdirSync(sb.unitDir).filter((f) => f.endsWith(".new")), [], "no temp files left");
+  const recorded = path.join(sb.home, ".config/rosgrader/root");
+  assert.equal(readFileSync(recorded, "utf8"), `${sb.root}\n`);
+  assert.equal(mode(recorded), "600");
+  // A later run without ROSGRADER_ROOT (e.g. the user re-running install.sh) keeps using the recorded root.
+  const { ROSGRADER_ROOT: _unused, ...rest } = sb.env;
+  const again = spawnSync(INSTALL, ["--no-update"], { env: rest, encoding: "utf8" });
+  assert.equal(again.status, 0, again.stderr + again.stdout);
+  assert.ok(!existsSync(path.join(sb.home, "Projects")), "nothing created under ~/Projects");
+  assert.equal(value(sb.envFile, "DATA_DIR"), path.join(sb.root, "shared/data"));
+});
+
+test("refuses a custom root a unit line cannot hold (a space), before creating anything", () => {
+  const sb = sandbox({ root: "ros grader" });
+  const res = install(sb);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /ROSGRADER_ROOT may contain only letters, digits and \. _ \/ @ \+ - \(no spaces\)/);
+  assert.ok(!existsSync(sb.root));
+  assert.ok(!existsSync(path.join(sb.home, ".config")));
+});
+
+test("the default root installs the units byte for byte and records no root", () => {
+  const sb = sandbox({ root: null });
+  const res = install(sb);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.ok(existsSync(path.join(sb.root, "releases")));
+  for (const u of readdirSync(UNITS)) {
+    assert.equal(readFileSync(path.join(sb.unitDir, u), "utf8"), readFileSync(path.join(UNITS, u), "utf8"), u);
+  }
+  assert.ok(!existsSync(path.join(sb.home, ".config/rosgrader/root")));
 });
