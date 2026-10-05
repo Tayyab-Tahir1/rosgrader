@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { aiKeys, aiUsage } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { AiProviderError, canSwitchModel, candidateModels, isModelBusy, isModelRetired, isModelUnavailable, listModels } from "./providers";
+import { AiProviderError, canSwitchModel, candidateModels, isModelBusy, isModelRetired, isModelUnavailable, isUnlistedModelRefusal, listModels } from "./providers";
 import { requestSuggestions, testAiKey } from "./suggest";
 import { saveAiKey, setAiModel } from "./vault";
 
@@ -269,5 +269,70 @@ describe("an overloaded model (HTTP 503)", () => {
     const p = provider(["other-model"], ["other-model"], "OK", ["mine"]);
     await expect(testAiKey(db, userId, { provider: "custom", apiKey: KEY, model: "mine", baseUrl: "https://llm.example.test/v1" }, { fetch: p.fetch, now: T0 })).rejects.toThrow(/HTTP 503/);
     expect(p.chats).toEqual(["mine"]);
+  });
+});
+
+/**
+ * S31 (live): the profile form kept the OpenAI model list after the provider was switched to Gemini, so a Gemini key was
+ * saved with "babbage-002". Gemini refused that name with a plain HTTP 400 that says nothing about "not found".
+ */
+describe("a model name from another provider (HTTP 400)", () => {
+  const rows = [{ key: "Comments", keyNorm: "Comments", title: "Code comments", row: null, options: ["Good", "Missing"], evidence: [] }];
+  const ctx = { student: { fullName: "Jaan Tamm", firstName: "Jaan", lastName: "Tamm", email: null, code: null, moodleUserId: null, username: null }, grader: { fullName: "Mari Kask", email: null, code: null, moodleUserId: null, username: null }, others: [] };
+  const run = (fetch: FetchMock) => requestSuggestions(db, { userId, taskTitle: "Task 4.1", rows, files: [], screenshots: [], ctx }, { fetch, now: T0 });
+  const answer = JSON.stringify({ suggestions: [{ rowKeyNorm: "Comments", suggestedOption: "Good", confidence: 0.8, reason: "clear" }], narrative: "Fine." });
+  const storedModel = () => db.select().from(aiKeys).all()[0].model;
+  type FetchMock = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+
+  /** Lists `listed`; answers a listed model, refuses anything else with a 400 that doesn't say "not found". */
+  function gemini(listed: string[], refuseListed = false) {
+    const chats: string[] = [];
+    const fetch: FetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/models")) return ok({ data: listed.map((id) => ({ id: `models/${id}` })) });
+      const model = String(JSON.parse(String(init?.body)).model);
+      chats.push(model);
+      if (!listed.includes(model) || refuseListed) return new Response(JSON.stringify({ error: { code: 400, message: "Request contains an invalid argument.", status: "INVALID_ARGUMENT" } }), { status: 400 });
+      return ok({ choices: [{ message: { content: answer } }], usage: { prompt_tokens: 5, completion_tokens: 2 } });
+    });
+    return { fetch, chats };
+  }
+
+  it("a saved model the provider doesn't list is replaced by a listed one, answered and saved", async () => {
+    saveAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: "babbage-002" }, {}, T0);
+    const p = gemini(["gemini-3.5-flash", "gemini-2.5-flash"]);
+    const r = await run(p.fetch);
+    expect(r.modelSwitch).toEqual({ from: "babbage-002", to: "gemini-3.5-flash" });
+    expect(r.suggestions).toHaveLength(1);
+    expect(p.chats).toEqual(["babbage-002", "gemini-3.5-flash"]);
+    expect(storedModel()).toBe("gemini-3.5-flash");
+  });
+
+  it("a 400 for a model the provider does list is about the request: reported, and the model is kept", async () => {
+    saveAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: "gemini-3.5-flash" }, {}, T0);
+    const p = gemini(["gemini-3.5-flash", "gemini-2.5-flash"], true);
+    await expect(run(p.fetch)).rejects.toThrow(/HTTP 400/);
+    expect(p.chats).toEqual(["gemini-3.5-flash"]);
+    expect(storedModel()).toBe("gemini-3.5-flash");
+  });
+
+  it("a key test with a typed model the provider doesn't list passes with a listed one", async () => {
+    const p = gemini(["gemini-3.5-flash"]);
+    const r = await testAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: "babbage-002", baseUrl: null }, { fetch: p.fetch, now: T0 });
+    expect(r.model).toBe("gemini-3.5-flash");
+    expect(p.chats).toEqual(["babbage-002", "gemini-3.5-flash"]);
+  });
+
+  it("a key test stops at a 400 for a listed model (no guessing past a bad request)", async () => {
+    const p = gemini(["gemini-3.5-flash", "gemini-2.5-flash"], true);
+    await expect(testAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: null, baseUrl: null }, { fetch: p.fetch, now: T0 })).rejects.toThrow(/HTTP 400/);
+    expect(p.chats).toEqual(["gemini-3.5-flash"]);
+  });
+
+  it("isUnlistedModelRefusal needs a list, a 400/404 and a model missing from it", () => {
+    const bad = new AiProviderError(400, "Request contains an invalid argument.");
+    expect(isUnlistedModelRefusal(bad, "babbage-002", ["gemini-3.5-flash"])).toBe(true);
+    expect(isUnlistedModelRefusal(bad, "gemini-3.5-flash", ["gemini-3.5-flash"])).toBe(false);
+    expect(isUnlistedModelRefusal(bad, "babbage-002", [])).toBe(false);
+    expect(isUnlistedModelRefusal(new AiProviderError(401, "bad key"), "babbage-002", ["gemini-3.5-flash"])).toBe(false);
   });
 });

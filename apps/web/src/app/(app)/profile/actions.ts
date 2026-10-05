@@ -5,7 +5,7 @@ import { actorOf, requireUser } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
 import { setGraderCode } from "@/lib/auth/users";
 import { getDb } from "@/lib/db/db";
-import { AiProviderError, presetOf, resolveBaseUrl } from "@/lib/ai/providers";
+import { AiProviderError, candidateModels, presetOf, resolveBaseUrl } from "@/lib/ai/providers";
 import { testAiKey } from "@/lib/ai/suggest";
 import { deleteAiKey, saveAiKey, setAiModel } from "@/lib/ai/vault";
 import { EMAIL_KIND_INFO, EMAIL_KINDS } from "@/lib/notify/kinds";
@@ -51,8 +51,10 @@ export interface AiKeyTestState {
   error?: string;
   /** The model the test used. */
   model?: string;
-  /** Models the provider lists (empty when it doesn't list any). */
+  /** Models the provider lists (empty when it doesn't list any); for a preset, its chat models best first. */
   models?: string[];
+  /** The provider these results belong to: the form drops them once another provider is picked. */
+  provider?: string;
 }
 
 export interface AiSaveState {
@@ -86,8 +88,8 @@ export async function testAiKeyAction(_prev: AiKeyTestState, formData: FormData)
     if (apiKey.length < 8 || /\s/.test(apiKey)) throw new DomainError("invalid_key", "Paste the API key first (no spaces, at least 8 characters).");
     const baseUrl = f.provider === "custom" ? resolveBaseUrl("custom", f.baseUrl) : null;
     const result = await testAiKey(getDb(), user.id, { provider: f.provider, apiKey, model: f.model, baseUrl });
-    const models = result.models;
-    return { ok: true, model: result.model, models };
+    const models = f.provider === "custom" || result.models.length === 0 ? result.models : candidateModels(f.provider, result.models, null);
+    return { ok: true, model: result.model, models, provider: f.provider };
   } catch (error) {
     return aiRefusal(error);
   }

@@ -453,6 +453,14 @@ export function isModelUnavailable(error: unknown): boolean {
   return error.status === 400 && /model\b.{0,160}?\b(not found|does not exist|decommission|no longer|retired|shut down|deprecated)/i.test(error.message);
 }
 
+/**
+ * A 400 or 404 for a model the provider doesn't list at all: the name is wrong for this provider (S31: an OpenAI model
+ * saved with a Gemini key got a plain 400), so a listed model may well answer. Without a list nothing is assumed.
+ */
+export function isUnlistedModelRefusal(error: unknown, model: string, listed: readonly string[]): boolean {
+  return error instanceof AiProviderError && (error.status === 400 || error.status === 404) && listed.length > 0 && !listed.includes(model);
+}
+
 /** Statuses meaning "this model can't answer right now" (overloaded, upstream down): another model may well answer. */
 const BUSY_STATUSES = new Set([500, 502, 503, 504, 529]);
 

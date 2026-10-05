@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelBusy, isModelRetired, isModelUnavailable, listModels, modelSupportsVision } from "./providers";
+import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelBusy, isModelRetired, isModelUnavailable, isUnlistedModelRefusal, listModels, modelSupportsVision } from "./providers";
 import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, parseAnswer, type Suggestion } from "./prompt";
 import type { RedactionContext } from "./redact";
 import { finishUsage, reserveUsage, resolveAiKey, setAiModel } from "./vault";
@@ -62,10 +62,12 @@ export async function requestSuggestions(
   /**
    * S29: the saved model is no longer offered — pick a suitable listed one, answer with it, and save it. Only when the
    * provider says so: the model is missing from its list, or the error says it was retired. A 404 for a model that is
-   * still listed may pass (a host briefly down), so the grader's choice stays.
+   * still listed may pass (a host briefly down), so the grader's choice stays. S31: a plain 400 counts too when the
+   * model is not listed (a name from another provider); a 400 for a listed model is about the request, not the model.
    */
   const switchModel = async (error: unknown, rows: SuggestInput["rows"]) => {
-    if (!canSwitchModel(key.provider) || !isModelUnavailable(error)) throw error;
+    const refused = error instanceof AiProviderError && (error.status === 400 || error.status === 404);
+    if (!canSwitchModel(key.provider) || !refused) throw error;
     let listed: string[];
     try {
       listed = await listModels({ id: key.provider, apiKey: key.apiKey, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
@@ -130,14 +132,17 @@ export async function requestSuggestions(
 /** Models tried per request before giving up: enough to step past a retired default, few enough to stay cheap. */
 const MAX_MODEL_TRIES = 3;
 
-/** Run `ask` with each model in turn while the provider says that model is unavailable or overloaded; any other error stops at once. */
-async function withModelFallback<T>(models: readonly string[], ask: (model: string) => Promise<T>): Promise<{ model: string; value: T }> {
+/**
+ * Run `ask` with each model in turn while the provider says that model is unavailable or overloaded, or refuses a model
+ * it doesn't list (`listed`); any other error stops at once.
+ */
+async function withModelFallback<T>(models: readonly string[], ask: (model: string) => Promise<T>, listed: readonly string[] = []): Promise<{ model: string; value: T }> {
   let last: unknown = null;
   for (const model of models.slice(0, MAX_MODEL_TRIES)) {
     try {
       return { model, value: await ask(model) };
     } catch (error) {
-      if (!isModelUnavailable(error) && !isModelBusy(error)) throw error;
+      if (!isModelUnavailable(error) && !isModelBusy(error) && !isUnlistedModelRefusal(error, model, listed)) throw error;
       last = error;
     }
   }
@@ -170,6 +175,7 @@ export async function testAiKey(
           if (error instanceof AiProviderError && error.status === 200 && /empty answer/.test(error.message)) return null;
           throw error;
         }),
+      models,
     );
     finishUsage(db, slot, { ok: true, model });
     return { ok: true, model, models };
