@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelRetired, isModelUnavailable, listModels, modelSupportsVision } from "./providers";
+import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelBusy, isModelRetired, isModelUnavailable, listModels, modelSupportsVision } from "./providers";
 import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, parseAnswer, type Suggestion } from "./prompt";
 import type { RedactionContext } from "./redact";
 import { finishUsage, reserveUsage, resolveAiKey, setAiModel } from "./vault";
@@ -82,14 +82,32 @@ export async function requestSuggestions(
     setAiModel(db, input.userId, key.provider, model);
     return found.value;
   };
+  /** The model is overloaded right now: let another listed one answer this time, and keep the grader's choice. */
+  const busyFallback = async (error: unknown, rows: SuggestInput["rows"], first: boolean) => {
+    if (!canSwitchModel(key.provider)) throw error;
+    let listed: string[];
+    try {
+      listed = await listModels({ id: key.provider, apiKey: key.apiKey, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env });
+    } catch {
+      throw error;
+    }
+    const others = candidateModels(key.provider, listed, null).filter((m) => m !== model);
+    if (others.length === 0) throw error;
+    const found = await withModelFallback(others.slice(0, MAX_MODEL_TRIES - 1), (m) => ask(m, rows, first));
+    const note = `${model} was busy, so ${found.model} answered`;
+    if (!result.trimmed.includes(note)) result.trimmed.push(note);
+    result.model = found.model;
+    return found.value;
+  };
   const groups = batches(input.rows).slice(0, 3);
   for (const [i, rows] of groups.entries()) {
     let out;
     try {
       out = await ask(model, rows, i === 0);
     } catch (error) {
-      if (i > 0) throw error;
-      out = await switchModel(error, rows);
+      if (isModelBusy(error)) out = await busyFallback(error, rows, i === 0);
+      else if (i > 0) throw error;
+      else out = await switchModel(error, rows);
     }
     const reply = out.reply;
     result.usage.requests += 1;
@@ -112,14 +130,14 @@ export async function requestSuggestions(
 /** Models tried per request before giving up: enough to step past a retired default, few enough to stay cheap. */
 const MAX_MODEL_TRIES = 3;
 
-/** Run `ask` with each model in turn while the provider says that model is unavailable; any other error stops at once. */
+/** Run `ask` with each model in turn while the provider says that model is unavailable or overloaded; any other error stops at once. */
 async function withModelFallback<T>(models: readonly string[], ask: (model: string) => Promise<T>): Promise<{ model: string; value: T }> {
   let last: unknown = null;
   for (const model of models.slice(0, MAX_MODEL_TRIES)) {
     try {
       return { model, value: await ask(model) };
     } catch (error) {
-      if (!isModelUnavailable(error)) throw error;
+      if (!isModelUnavailable(error) && !isModelBusy(error)) throw error;
       last = error;
     }
   }
