@@ -487,3 +487,18 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **App**: the admin used Admin → Settings → Go live…, with "Discard all test grades" ticked. Audit `safety.go_live`: 0 discarded, 0 mails suppressed. Post-switch backup `manual-20261005-002921`.
 - Known limitation at go-live: no Google service account, so sheet appends are unavailable; .xlsx imports still work.
 - Released as v1.0.0.
+
+## 2026-10-05 — S29 AI model fallback — merged (PR #42), released as v1.0.1
+- **Bug (live)**: a newly invited grader's Gemini and Groq key tests failed with HTTP 404 (the live usage log showed 4 failed Gemini tests and 1 failed Groq test). Cause: the hard-coded default models had been retired. Groq retired llama-3.3-70b-versatile on 2026-08-16. Since 2026-09-18 Gemini 2.5 serves only accounts that used it before, and it shuts down on 2026-10-16.
+- **Fix (supervisor)**:
+  - `candidateModels` tries the grader's model first, then the provider's own listed chat models by rank. Speech, image, embedding and guard models are skipped.
+  - The key test steps past up to 3 unavailable models, and quick setup saves the model that worked.
+  - A suggestion whose saved model is no longer offered switches once, saves the new model and shows a notice. It switches only when the model is missing from the list, or when the error says it was retired; a 404 on a model that is still listed keeps it.
+  - Custom servers never switch.
+  - Listed and saved model ids are validated.
+  - Defaults: gemini-flash-latest, openai/gpt-oss-120b. The user asked for an automatic pick when a model is unavailable.
+- **Review (Opus)**: the first round found 3 MEDIUMs (transient-404 heal, custom/OpenRouter routing, typed model skipped). Fixed, and the re-review was clean. A follow-up LOW (the "deprecated" 400 match) was fixed too.
+- **Evidence**:
+  - At ce343c8, merged with main: deploy 247 · release 22 · lint/typecheck · 1955 tests ✓ (3 clock dates) · build ✓.
+  - Final regex fix: AI, AI-component and review-route suites 128 ✓; lint and typecheck clean.
+  - **The e2e run was stopped at the user's request ("No need of full tests. I want to fix this now")**, and CI is unavailable because of GitHub billing.
