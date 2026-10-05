@@ -14,8 +14,13 @@ umask 077
 
 CONF_DIR=${RG_CONF_DIR:-$HOME/.config/rosgrader}
 # Install root: ROSGRADER_ROOT, else the one install.sh recorded in $CONF_DIR/root, else ~/Projects/rosgrader.
+# rosgrader-feature: install-root-file (sync_cli keeps a CLI without this line off a machine with a custom root)
 ROOT=${ROSGRADER_ROOT:-}
-[ -n "$ROOT" ] || { [ -f "$CONF_DIR/root" ] && IFS= read -r ROOT <"$CONF_DIR/root"; } || true
+if [ -z "$ROOT" ] && [ -f "$CONF_DIR/root" ]; then
+  IFS= read -r ROOT <"$CONF_DIR/root" || true
+  # install.sh only records plain paths; anything else (a stray CR, a hand edit) is refused before it is used.
+  [[ $ROOT =~ ^/[A-Za-z0-9._/@+-]+$ ]] || { echo "rosgrader: $CONF_DIR/root does not hold a plain absolute path" >&2; exit 2; }
+fi
 ROOT=${ROOT:-$HOME/Projects/rosgrader}
 ROOT=${ROOT%/}
 case $ROOT in /*) ;; *) echo "rosgrader: the install root must be an absolute path" >&2; exit 2 ;; esac
@@ -327,12 +332,27 @@ sync_units() {
   if [ "$changed" = 1 ]; then sctl daemon-reload; log "unit files updated from $(basename "$rel")"; fi
 }
 
+# Fails when a release's units cannot be written for this root; checked before anything is stopped.
+units_renderable() {
+  local f
+  [ -d "$1/deploy/systemd" ] || return 0
+  for f in "$1"/deploy/systemd/*; do
+    [ -f "$f" ] || continue
+    render_unit "$f" >/dev/null || return 1
+  done
+}
+
 # Install the release's CLI (rename, so a running copy is untouched); rosgrader-move first, as rosgrader execs it.
+# With a custom root, a CLI from before root files (it would look in ~/Projects/rosgrader) is not installed.
 sync_cli() {
   local f
   mkdir -p "$BIN_DIR"
   for f in rosgrader-move rosgrader; do
     [ -f "$1/deploy/bin/$f" ] || continue
+    if [ "$ROOT" != "$HOME/Projects/rosgrader" ] && ! grep -qF '# rosgrader-feature: install-root-file' "$1/deploy/bin/$f"; then
+      warn "kept the installed $f: the one in $(basename "$1") does not know the install root $ROOT"
+      continue
+    fi
     install -m 755 "$1/deploy/bin/$f" "$BIN_DIR/$f.new" && mv -f -- "$BIN_DIR/$f.new" "$BIN_DIR/$f" || return 1
   done
 }
@@ -547,6 +567,7 @@ cmd_update() {
 
   # Stop first, then snapshot: a backup taken while web is running can miss grades saved before the stop, and the
   # restore point must be exactly what the old release had. If the stop fails nothing has changed, so just abort.
+  units_renderable "$rel" || die "the unit files of $target cannot be written for $ROOT; nothing was changed"
   set_phase stopping
   sctl stop rosgrader-web || die "could not stop rosgrader-web; nothing was changed"
   # Point of no return: from here a failure triggers the automatic rollback (cleanup trap).
@@ -630,6 +651,7 @@ cmd_rollback() {
     fi
   fi
 
+  units_renderable "$RELEASES/$prev" || die "the unit files of $prev cannot be written for $ROOT; nothing was changed"
   sctl stop rosgrader.target || die "could not stop the services; nothing was changed"
   KEEP_LOCK=1
   set_phase rolling-back

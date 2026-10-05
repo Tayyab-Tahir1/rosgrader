@@ -12,8 +12,13 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CONF_DIR=${RG_CONF_DIR:-$HOME/.config/rosgrader}
 # Install root: ROSGRADER_ROOT, else the one install.sh recorded in $CONF_DIR/root, else ~/Projects/rosgrader.
+# rosgrader-feature: install-root-file (sync_cli keeps a CLI without this line off a machine with a custom root)
 ROOT=${ROSGRADER_ROOT:-}
-[ -n "$ROOT" ] || { [ -f "$CONF_DIR/root" ] && IFS= read -r ROOT <"$CONF_DIR/root"; } || true
+if [ -z "$ROOT" ] && [ -f "$CONF_DIR/root" ]; then
+  IFS= read -r ROOT <"$CONF_DIR/root" || true
+  # install.sh only records plain paths; anything else (a stray CR, a hand edit) is refused before it is used.
+  [[ $ROOT =~ ^/[A-Za-z0-9._/@+-]+$ ]] || { echo "install.sh: $CONF_DIR/root does not hold a plain absolute path" >&2; exit 2; }
+fi
 ROOT=${ROOT:-$HOME/Projects/rosgrader}
 ROOT=${ROOT%/}
 case $ROOT in /*) ;; *) echo "install.sh: the install root must be an absolute path" >&2; exit 2 ;; esac
