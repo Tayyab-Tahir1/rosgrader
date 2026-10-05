@@ -405,7 +405,7 @@ export function canSwitchModel(provider: string): boolean {
 export function isModelUnavailable(error: unknown): boolean {
   if (!(error instanceof AiProviderError)) return false;
   if (error.status === 404) return true;
-  return error.status === 400 && (MODEL_RETIRED.test(error.message) || /model\b[^.]{0,160}\b(not found|does not exist)/i.test(error.message));
+  return error.status === 400 && /model\b.{0,160}?\b(not found|does not exist|decommission|no longer|retired|shut down|deprecated)/i.test(error.message);
 }
 
 /** The provider says outright that the model was retired or closed, as opposed to a 404 that may pass. */

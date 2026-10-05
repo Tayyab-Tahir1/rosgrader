@@ -83,6 +83,7 @@ describe("isModelUnavailable", () => {
     expect(isModelUnavailable(new Error("model not found"))).toBe(false);
     // OpenAI's parameter error mentions the model but is not about it
     expect(isModelUnavailable(new AiProviderError(400, "The provider returned HTTP 400. Unsupported parameter: 'max_tokens' is not supported with this model."))).toBe(false);
+    expect(isModelUnavailable(new AiProviderError(400, "The provider returned HTTP 400. Parameter 'max_tokens' is deprecated, use max_completion_tokens."))).toBe(false);
   });
 
   it("tells an outright retirement from a 404 that may pass", () => {
