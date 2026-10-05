@@ -502,3 +502,4 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - At ce343c8, merged with main: deploy 247 · release 22 · lint/typecheck · 1955 tests ✓ (3 clock dates) · build ✓.
   - Final regex fix: AI, AI-component and review-route suites 128 ✓; lint and typecheck clean.
   - **The e2e run was stopped at the user's request ("No need of full tests. I want to fix this now")**, and CI is unavailable because of GitHub billing.
+- **v1.0.1 live on newpc** (2026-10-05 12:53): DB level 26 → 26, pre-update backup taken, v0.14.2 pruned. All units active, public `/healthz` 200, still live (safe mode off). The user was emailed; the grader re-pastes the Gemini key.
