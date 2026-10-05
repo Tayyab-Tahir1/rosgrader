@@ -1,33 +1,33 @@
 import { type Browser, expect, type Page, test } from "@playwright/test";
+import { acceptInvite, inviteByEmail, skipWelcome } from "./support/accounts";
+import { newContext } from "./support/contexts";
 
 /** Admin governance UI: with three admins, removal goes through a proposal, a banner and a vote. */
 test.describe.configure({ mode: "serial" });
 
-async function devSignIn(browser: Browser, email: string, invite?: string): Promise<Page> {
+async function devSignIn(browser: Browser, email: string): Promise<Page> {
   const page = await (await browser.newContext()).newPage();
-  await page.goto(invite ?? "/login");
-  if (invite) await page.getByRole("link", { name: /Continue to sign in/ }).click();
+  await page.goto("/login");
   await page.getByLabel("Or type any email").fill(email);
   await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).toHaveURL(/\/admin\/overview$/);
   return page;
 }
 
-async function adminInvite(page: Page): Promise<string> {
-  await page.goto("/admin/users");
-  await page.getByRole("button", { name: "Invite" }).click();
-  await page.getByRole("radio", { name: /Admin/ }).check();
-  await page.getByRole("radio", { name: /send the link myself/ }).check();
-  await page.getByRole("button", { name: "Create admin invite link" }).click();
-  const link = await page.getByTestId("invite-link").inputValue();
-  await page.keyboard.press("Escape");
-  return link;
+/** An admin invite for `email`, accepted with a password in a fresh browser (S33). */
+async function joinAsAdmin(browser: Browser, senior: Page, email: string, name: string): Promise<Page> {
+  const link = (await inviteByEmail(senior, { email, role: "Admin", mode: "link" }))!;
+  const page = await (await newContext(browser)).newPage();
+  await acceptInvite(page, link, { name });
+  await skipWelcome(page);
+  await expect(page).toHaveURL(/\/admin\/overview$/);
+  return page;
 }
 
 test("removing an admin needs a proposal; the banner reaches every admin and a second yes passes it", async ({ browser }) => {
   const senior = await devSignIn(browser, "admin.bootstrap@example.test");
-  const two = await devSignIn(browser, "gov.admin.two@example.test", await adminInvite(senior));
-  await devSignIn(browser, "gov.admin.three@example.test", await adminInvite(senior));
+  const two = await joinAsAdmin(browser, senior, "gov.admin.two@example.test", "Gov Admin Two");
+  await joinAsAdmin(browser, senior, "gov.admin.three@example.test", "Gov Admin Three");
 
   await senior.goto("/admin/users");
   // Adding admins is a single-admin action, but every admin sees it in the banner.

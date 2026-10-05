@@ -16,6 +16,18 @@ export const getCurrentUser = cache(async (): Promise<User | null> => {
   return lookupSession(getDb(), token)?.user ?? null;
 });
 
+/** The raw rg_session cookie value of this request, or null (S33: keep this session when the password changes). */
+export async function currentSessionToken(): Promise<string | null> {
+  return (await cookies()).get(sessionCookieName())?.value ?? null;
+}
+
+/** How the current session signed in, or null when signed out or unknown. */
+export async function currentAuthMethod(): Promise<AuthMethod | null> {
+  const token = await currentSessionToken();
+  if (!token) return null;
+  return lookupSession(getDb(), token)?.authMethod ?? null;
+}
+
 /** For server components, actions and route handlers: redirect to /login unless signed in. */
 export async function requireUser(): Promise<User> {
   const user = await getCurrentUser();

@@ -10,6 +10,29 @@ describe("ClientLimiter", () => {
     expect(limiter.take("b", 2000)).toBe(0);
     expect(limiter.take("a", 60_001)).toBe(0);
   });
+
+  it("S33: blocked() peeks without counting; record() counts", () => {
+    const limiter = new ClientLimiter(2, 60_000);
+    expect(limiter.blocked("a", 0)).toBe(0);
+    expect(limiter.blocked("a", 0)).toBe(0);
+    limiter.record("a", 0);
+    limiter.record("a", 1000);
+    expect(limiter.blocked("a", 2000)).toBe(58);
+    expect(limiter.blocked("a", 60_001)).toBe(0);
+  });
+
+  it("S33: stays bounded, dropping the oldest keys, and prunes expired keys", () => {
+    const limiter = new ClientLimiter(2, 60_000, 3);
+    for (const key of ["a", "b", "c", "d", "e"]) limiter.take(key, 0);
+    expect(limiter.size).toBe(3);
+    expect(limiter.take("a", 1)).toBe(0);
+    limiter.take("a", 2);
+    expect(limiter.take("e", 3)).toBe(0);
+    const pruning = new ClientLimiter(2, 60_000);
+    for (let i = 0; i < 50; i++) pruning.take(`k${i}`, 0);
+    pruning.take("late", 60_000 + 61_000);
+    expect(pruning.size).toBe(1);
+  });
 });
 
 describe("clientKey (trusted proxy hops)", () => {

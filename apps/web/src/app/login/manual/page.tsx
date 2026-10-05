@@ -8,6 +8,7 @@ import { getCurrentUser, homeFor } from "@/lib/auth/server";
 import { moodleUrl } from "@/lib/auth/uniid/config";
 import { launchUrl, newPassport, signPassport } from "@/lib/auth/uniid/launch-token";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
+import { taltechSignInEnabled } from "@/lib/auth/taltech";
 import { getDb } from "@/lib/db/db";
 import { ManualForm } from "./ManualForm";
 
@@ -16,6 +17,7 @@ export const metadata: Metadata = { title: "Sign in with a Moodle token" };
 const FORM_TTL_MS = 15 * 60 * 1000;
 
 export default async function ManualLoginPage({ searchParams }: PageProps<"/login/manual">) {
+  if (!taltechSignInEnabled()) redirect("/login");
   const params = await searchParams;
   const invite = typeof params.invite === "string" && /^[\w-]{20,100}$/.test(params.invite) ? params.invite : "";
   const next = safeNext(params.next) ?? "";

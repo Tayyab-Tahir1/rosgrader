@@ -2,8 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { adminRemovalProposals, auditLog, invites, sessions, users } from "@/lib/db/schema";
-import { insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { createInvite } from "./invites";
+import { insertUser, memoryDb, testEnv, legacyInvite } from "@/test/helpers";
 import { createSession } from "./session";
 import {
   cancelProposal,
@@ -68,7 +67,7 @@ describe("2 admins", () => {
   it("the senior admin may remove the junior directly (sessions killed, invites revoked, audited)", () => {
     const [senior, junior] = admins(2);
     createSession(db, junior.id);
-    createInvite(db, junior, { role: "grader" });
+    legacyInvite(db, junior, { role: "grader" });
     setActive(db, senior, junior.id, false, T0);
     expect(row(junior.id).active).toBe(false);
     expect(db.select().from(sessions).where(eq(sessions.userId, junior.id)).all()).toHaveLength(0);
@@ -306,7 +305,7 @@ describe("fix round 1 — item 3: governance can't be bypassed by adding admins"
     const g = insertUser(db, "grader", { fullName: "Grader Beta" });
     changeRole(db, b, g.id, "admin", T0);
     expect(row(g.id).adminSince?.getTime()).toBe(T0.getTime());
-    createInvite(db, a, { role: "admin" }, later(1000));
+    legacyInvite(db, a, { role: "admin" }, later(1000));
     const feed = recentAdminAdditions(db, a, later(2000));
     expect(feed.map((x) => x.text)).toEqual([
       expect.stringMatching(/created an admin invite/),
@@ -320,23 +319,23 @@ describe("fix round 1 — item 3: governance can't be bypassed by adding admins"
 describe("dismissing the admin-additions banner (S32)", () => {
   it("hides what this admin has seen, only for them; anything added later still shows", () => {
     const [a, b] = admins(2);
-    createInvite(db, a, { role: "admin" }, later(1000));
-    createInvite(db, a, { role: "admin" }, later(2000));
+    legacyInvite(db, a, { role: "admin" }, later(1000));
+    legacyInvite(db, a, { role: "admin" }, later(2000));
     const seen = recentAdminAdditions(db, a, later(3000));
     expect(seen).toHaveLength(2);
     dismissAdminAdditions(db, a, Math.max(...seen.map((x) => x.id)), later(3000));
     expect(recentAdminAdditions(db, a, later(4000))).toEqual([]);
     expect(recentAdminAdditions(db, b, later(4000))).toHaveLength(2);
-    createInvite(db, b, { role: "admin" }, later(5000));
+    legacyInvite(db, b, { role: "admin" }, later(5000));
     expect(recentAdminAdditions(db, a, later(6000)).map((x) => x.text)).toEqual([expect.stringMatching(/created an admin invite/)]);
   });
 
   it("hides only up to the newest addition the admin was shown; one logged since then stays", () => {
     const [a, b] = admins(2);
-    createInvite(db, a, { role: "admin" }, later(1000));
+    legacyInvite(db, a, { role: "admin" }, later(1000));
     const shown = recentAdminAdditions(db, a, later(2000))[0].id;
     // b adds an admin invite after the banner was rendered for a, before a clicks Dismiss
-    createInvite(db, b, { role: "admin" }, later(3000));
+    legacyInvite(db, b, { role: "admin" }, later(3000));
     dismissAdminAdditions(db, a, shown, later(4000));
     expect(recentAdminAdditions(db, a, later(4000)).map((x) => x.id)).not.toContain(shown);
     expect(recentAdminAdditions(db, a, later(4000))).toHaveLength(1);
@@ -350,7 +349,7 @@ describe("dismissing the admin-additions banner (S32)", () => {
   it("refuses graders and malformed ids", () => {
     const [a] = admins(1);
     const g = insertUser(db, "grader");
-    createInvite(db, a, { role: "admin" }, later(1000));
+    legacyInvite(db, a, { role: "admin" }, later(1000));
     expect(() => dismissAdminAdditions(db, { id: g.id, role: "grader" }, 1, later(2000))).toThrow();
     for (const bad of [0, -1, Number.NaN, 1.5]) expect(() => dismissAdminAdditions(db, a, bad, later(2000))).toThrow(DomainError);
     expect(recentAdminAdditions(db, a, later(2000))).toHaveLength(1);

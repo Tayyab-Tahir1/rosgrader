@@ -11,8 +11,11 @@ export interface StartInput {
   password: string;
   invite?: string;
   next?: string;
-  /** Connecting Moodle for this signed-in admin: the typed login must be one of theirs (no sign-in gate pre-check). */
-  connect?: { userId: number; logins: readonly string[] };
+  /**
+   * Connecting Moodle for this signed-in admin: the typed login must be one of theirs (no sign-in gate pre-check).
+   * S33 `unbound`: the admin has no Moodle account bound yet, so any typed email may start (saveConnection binds it).
+   */
+  connect?: { userId: number; logins: readonly string[]; unbound?: boolean };
   /** The method type this browser remembered (S16), passed on to the relay. */
   preferredMethod?: MethodType;
 }
@@ -41,7 +44,7 @@ export async function startUniIdAttempt(
 ): Promise<StartOutcome> {
   if (previous) await provider.cancel(previous.attemptId);
   const email = normalizeEmail(input.email);
-  const allowed = input.connect ? input.connect.logins.includes(email) : mayStartUniId(db, email, input.invite);
+  const allowed = input.connect ? input.connect.unbound === true || input.connect.logins.includes(email) : mayStartUniId(db, email, input.invite);
   if (!allowed) return { kind: "refused" };
   const result = input.preferredMethod ? await provider.start(email, input.password, input.preferredMethod) : await provider.start(email, input.password);
   if (!result.ok) {

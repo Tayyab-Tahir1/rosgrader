@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { taltechSignInEnabled } from "@/lib/auth/taltech";
 import { baseUrl } from "@/lib/auth/invites";
 import { microsoftConfig } from "@/lib/auth/microsoft/config";
 import { flowCookieName, flowCookieOptions } from "@/lib/auth/microsoft/flow-cookie";
@@ -36,6 +37,7 @@ async function start(request: Request, input: Record<string, unknown>, via: "for
 }
 
 export async function POST(request: Request) {
+  if (!taltechSignInEnabled()) return to("/login");
   if (!isSameOriginForm(request, baseUrl())) return Response.json({ error: "forbidden" }, { status: 403, headers: { "cache-control": "no-store" } });
   if (Number(request.headers.get("content-length") ?? "0") > MAX_FORM_BYTES) return Response.json({ error: "too_large" }, { status: 413 });
   let form: FormData;
@@ -48,6 +50,7 @@ export async function POST(request: Request) {
 }
 
 export async function GET(request: Request) {
+  if (!taltechSignInEnabled()) return to("/login");
   if (!isNavigation(request.headers)) return notNavigation();
   const query = new URL(request.url).searchParams;
   return start(request, { invite: query.get("invite"), next: query.get("next") }, "link");

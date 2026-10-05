@@ -11,6 +11,7 @@ import { setEmailPref } from "@/lib/notify/prefs";
 import { FAKE_GEMINI_KEY } from "../support/ai-constants";
 import { closeContexts, newContext } from "../support/contexts";
 import { e2eDb, prepareReview, seedCourse } from "../support/seed";
+import { E2E_PASSWORD } from "../support/accounts";
 import { DEMO, Recording } from "./recorder";
 
 /**
@@ -116,9 +117,14 @@ test("grader demo", async ({ browser }) => {
   await rec.step("1. Open the invite link from the admin's email");
   await expect(page.getByRole("heading", { name: "Grader" })).toBeVisible();
   await rec.read(3500);
-  await page.getByRole("link", { name: /Continue to sign in/ }).click();
-  await rec.step("1. Sign in with your TalTech account (here: the development sign-in, synthetic email)");
-  await devSignIn(page, NEWCOMER);
+  await rec.step("1. Type your name and choose a password: that creates your account");
+  await page.getByLabel("Full name").pressSequentially("New Grader", { delay: 30 });
+  await page.getByLabel("Password", { exact: true }).pressSequentially(E2E_PASSWORD, { delay: 20 });
+  await page.getByLabel("Confirm password").pressSequentially(E2E_PASSWORD, { delay: 20 });
+  await page.getByRole("button", { name: "Create account and sign in" }).click();
+  await expect(page).toHaveURL(/\/welcome/);
+  await rec.read(3000);
+  await page.getByTestId("welcome-continue").click();
   await expect(page).toHaveURL(/\/queue/);
   await rec.read(3500);
   await rec.step("You're in. A new grader has no students yet — we continue as Grader Alpha, who has some");

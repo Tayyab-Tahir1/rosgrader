@@ -4,28 +4,66 @@
  */
 export class ClientLimiter {
   private readonly hits = new Map<string, number[]>();
+  private lastPrune = 0;
 
   constructor(
     private readonly limit = 10,
     private readonly windowMs = 15 * 60 * 1000,
+    /** Most keys kept; beyond it the least recently hit keys are dropped (bounded memory under a flood). */
+    private readonly maxKeys = 10_000,
   ) {}
 
-  /** Records a hit and returns 0, or the seconds to wait when `key` is over the limit. */
-  take(key: string, now = Date.now()): number {
-    const recent = (this.hits.get(key) ?? []).filter((t) => t > now - this.windowMs);
-    if (recent.length >= this.limit) {
-      this.hits.set(key, recent);
-      return Math.max(1, Math.ceil((recent[0] + this.windowMs - now) / 1000));
-    }
+  /** Keys currently tracked (tests). */
+  get size(): number {
+    return this.hits.size;
+  }
+
+  private recent(key: string, now: number): number[] {
+    return (this.hits.get(key) ?? []).filter((t) => t > now - this.windowMs);
+  }
+
+  /** Peek: 0, or the seconds to wait when `key` is over the limit. Records nothing. */
+  blocked(key: string, now = Date.now()): number {
+    const recent = this.recent(key, now);
+    return recent.length >= this.limit ? Math.max(1, Math.ceil((recent[0] + this.windowMs - now) / 1000)) : 0;
+  }
+
+  /** Count one hit for `key`. */
+  record(key: string, now = Date.now()): void {
+    const recent = this.recent(key, now);
     recent.push(now);
+    // re-insert so Map order is least recently hit first
+    this.hits.delete(key);
     this.hits.set(key, recent);
-    if (this.hits.size > 10_000) this.prune(now);
+    this.maintain(now);
+  }
+
+  /** Take back one hit recorded at `at` (a provisional hit that turned out not to count). */
+  release(key: string, at: number): void {
+    const times = this.hits.get(key);
+    const index = times?.lastIndexOf(at) ?? -1;
+    if (index >= 0) times!.splice(index, 1);
+  }
+
+  /** Records a hit and returns 0, or the seconds to wait when `key` is over the limit (nothing recorded then). */
+  take(key: string, now = Date.now()): number {
+    const wait = this.blocked(key, now);
+    if (wait > 0) return wait;
+    this.record(key, now);
     return 0;
   }
 
-  private prune(now: number): void {
-    for (const [key, times] of this.hits) {
-      if (times.every((t) => t <= now - this.windowMs)) this.hits.delete(key);
+  /** Drop expired keys at most once a minute, and the oldest keys whenever there are too many. */
+  private maintain(now: number): void {
+    if (now - this.lastPrune >= 60_000) {
+      this.lastPrune = now;
+      for (const [key, times] of this.hits) {
+        if (times.every((t) => t <= now - this.windowMs)) this.hits.delete(key);
+      }
+    }
+    for (const key of this.hits.keys()) {
+      if (this.hits.size <= this.maxKeys) break;
+      this.hits.delete(key);
     }
   }
 }

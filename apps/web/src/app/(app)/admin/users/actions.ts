@@ -4,7 +4,9 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { InviteFormState } from "@/components/admin/InviteFlow";
 import { cancelProposal, proposeAdminRemoval, stepDown, voteOnProposal } from "@/lib/auth/governance";
-import { createEmailedInvite, createInvite, resendInvite, revokeInvite } from "@/lib/auth/invites";
+import { clearFinishedInvites, createEmailedInvite, createInvite, deleteInvite, resendInvite, resendPendingInvites, revokeInvite } from "@/lib/auth/invites";
+import { sendPasswordLink, sendSetupLinksToAll } from "@/lib/auth/password/links";
+import { adminResetTwoStep } from "@/lib/auth/totp/store";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { DomainError } from "@/lib/auth/types";
 import { setManualLogin } from "@/lib/auth/uniid/settings";
@@ -40,7 +42,7 @@ export async function createInviteAction(_prev: InviteFormState, formData: FormD
   try {
     const pendingGraderId = pendingRaw === "" ? null : parseId(pendingRaw);
     if (formData.get("mode") === "link") {
-      const { link } = createInvite(getDb(), actorOf(admin), { role, boundEmail: boundEmail || null, expiresInDays, pendingGraderId });
+      const { link } = createInvite(getDb(), actorOf(admin), { role, boundEmail, expiresInDays, pendingGraderId });
       revalidatePath("/admin/users");
       return { link, role };
     }
@@ -129,6 +131,52 @@ export async function stepDownAction(formData: FormData): Promise<void> {
   const mode = formData.get("mode") === "deactivate" ? "deactivate" : "grader";
   await adminMutation((actor) => stepDown(getDb(), actor, mode));
   redirect(mode === "grader" ? "/queue" : "/login");
+}
+
+// ---- S33: passwords, two-step and invite clean-up ----
+
+/** Email the user a set-up (no password yet) or reset link. The link itself is never shown here. */
+export async function sendPasswordLinkAction(formData: FormData): Promise<void> {
+  await adminMutation((actor) => sendPasswordLink(getDb(), actor, parseId(formData.get("userId"))));
+  kickMailWorker();
+  redirect("/admin/users?linked=1");
+}
+
+export async function resetTwoStepAction(formData: FormData): Promise<void> {
+  await adminMutation((actor) => adminResetTwoStep(getDb(), actor, parseId(formData.get("userId"))));
+  kickMailWorker();
+  redirect("/admin/users?twostep=reset");
+}
+
+/** "Move to passwords": a set-up link to every active user without a password. */
+export async function sendSetupLinksAction(): Promise<void> {
+  let sent = 0;
+  await adminMutation((actor) => {
+    sent = sendSetupLinksToAll(getDb(), actor).sent;
+  });
+  kickMailWorker();
+  redirect(`/admin/users?setup=${sent}`);
+}
+
+/** "Move to passwords": every pending invite with an email gets a new link and the new instructions. */
+export async function resendPendingInvitesAction(): Promise<void> {
+  const courseName = await courseNameForMail();
+  let sent = 0;
+  await adminMutation((actor) => {
+    sent = resendPendingInvites(getDb(), actor, courseName).sent;
+  });
+  kickMailWorker();
+  redirect(`/admin/users?resentall=${sent}`);
+}
+
+export async function deleteInviteAction(formData: FormData): Promise<void> {
+  await adminMutation((actor) => deleteInvite(getDb(), actor, parseId(formData.get("inviteId"))));
+}
+
+export async function clearInvitesAction(): Promise<void> {
+  await adminMutation((actor) => {
+    clearFinishedInvites(getDb(), actor);
+  });
 }
 
 export async function setManualLoginAction(formData: FormData): Promise<void> {

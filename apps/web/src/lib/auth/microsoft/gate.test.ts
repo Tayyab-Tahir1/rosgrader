@@ -2,8 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { auditLog, invites, users } from "@/lib/db/schema";
-import { BOOTSTRAP_EMAIL, insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { createInvite } from "../invites";
+import { BOOTSTRAP_EMAIL, insertUser, memoryDb, testEnv, legacyInvite } from "@/test/helpers";
 import { setActive, setUserUpn } from "../users";
 import { admitMicrosoftIdentity } from "./gate";
 import type { MicrosoftIdentity } from "./oidc";
@@ -122,6 +121,14 @@ describe("admitMicrosoftIdentity (the invite-only gate for Microsoft sign-in)", 
     expect(admitMicrosoftIdentity(db, { ...id, upn: "renamed@example.test", email: "renamed@example.test" }, null)).toEqual({ ok: true, userId: user.id, via: "existing" });
   });
 
+  it("S33: an existing user's chosen name survives Microsoft sign-ins (only a new account takes Microsoft's name)", () => {
+    const user = insertUser(db, "grader", { email: "chosen@example.test", username: "chosen@example.test", fullName: "Chosen Name" });
+    const id = ms({ upn: "chosen@example.test", name: "Directory Name" });
+    expect(admitMicrosoftIdentity(db, id, null)).toEqual({ ok: true, userId: user.id, via: "existing" });
+    expect(admitMicrosoftIdentity(db, id, null)).toEqual({ ok: true, userId: user.id, via: "existing" });
+    expect(db.select().from(users).where(eq(users.id, user.id)).get()).toMatchObject({ fullName: "Chosen Name", msOid: id.oid });
+  });
+
   it("on binding, a user without a Moodle account keeps the UPN as username; a Moodle-bound user keeps theirs", () => {
     const loose = insertUser(db, "grader", { email: "loose@example.test", username: "legacy-name", moodleUserId: null });
     admitMicrosoftIdentity(db, ms({ upn: "loose@example.test" }), null);
@@ -155,7 +162,7 @@ describe("admitMicrosoftIdentity (the invite-only gate for Microsoft sign-in)", 
 
   it("an invite bound to the UPN creates the user with the invite's role and binds the object id", () => {
     const boss = admin();
-    const { link, invite } = createInvite(db, boss, { role: "grader", boundEmail: "new.grader@example.test" });
+    const { link, invite } = legacyInvite(db, boss, { role: "grader", boundEmail: "new.grader@example.test" });
     const id = ms({ upn: "new.grader@example.test", email: "n.grader@example.test" });
     expect(admitMicrosoftIdentity(db, id, tokenOf(link))).toMatchObject({ ok: true, via: "invite" });
     const user = db.select().from(users).where(eq(users.msOid, id.oid)).get()!;
@@ -165,16 +172,16 @@ describe("admitMicrosoftIdentity (the invite-only gate for Microsoft sign-in)", 
 
   it("an invite bound to the email claim works too; a bound invite for someone else is refused", () => {
     const boss = admin();
-    const ok = createInvite(db, boss, { role: "admin", boundEmail: "mail@example.test" });
+    const ok = legacyInvite(db, boss, { role: "admin", boundEmail: "mail@example.test" });
     expect(admitMicrosoftIdentity(db, ms({ upn: "upn@example.test", email: "mail@example.test" }), tokenOf(ok.link))).toMatchObject({ ok: true, via: "invite" });
-    const other = createInvite(db, boss, { role: "grader", boundEmail: "bound@example.test" });
+    const other = legacyInvite(db, boss, { role: "grader", boundEmail: "bound@example.test" });
     expect(admitMicrosoftIdentity(db, ms(), tokenOf(other.link))).toEqual({ ok: false, reason: "email_mismatch" });
   });
 
   it("an invite whose email claim is another user's email is refused cleanly (no 500); the invite stays usable", () => {
     const boss = admin();
     const existing = insertUser(db, "grader", { email: "john.doe@example.test", username: "john.doe" });
-    const { link, invite } = createInvite(db, boss, { role: "grader" });
+    const { link, invite } = legacyInvite(db, boss, { role: "grader" });
     const id = ms({ upn: "jdoe@example.test", email: "john.doe@example.test" });
     expect(admitMicrosoftIdentity(db, id, tokenOf(link))).toEqual({ ok: false, reason: "identity_mismatch" });
     expect(db.select().from(invites).where(eq(invites.id, invite.id)).get()).toMatchObject({ usedBy: null, usedAt: null });

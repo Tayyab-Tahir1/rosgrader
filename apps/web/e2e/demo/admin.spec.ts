@@ -131,6 +131,7 @@ test("admin demo", async ({ browser }) => {
   await rec.visit("/admin/users", page.getByRole("button", { name: "Invite" }), `6. Invite a grader — and say they are “${PENDING}” from the workbook`);
   await page.getByRole("button", { name: "Invite" }).click();
   await page.getByRole("radio", { name: /send the link myself/ }).check();
+  await page.getByLabel(/Their email/).pressSequentially("new.grader.demo@example.test", { delay: 20 });
   await page.getByLabel(/This person is/).selectOption({ label: PENDING });
   await rec.read(2500);
   await page.getByRole("button", { name: "Create grader invite link" }).click();

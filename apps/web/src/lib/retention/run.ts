@@ -4,6 +4,7 @@ import path from "node:path";
 import { and, desc, eq, gte, isNotNull, isNull } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
+import { pruneAuthSecrets } from "@/lib/auth/password/housekeeping";
 import type { Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { type RetentionCounts, type RetentionRun, type RetentionTrigger, retentionRuns } from "@/lib/db/schema";
@@ -96,6 +97,8 @@ export async function runRetention(deps: RetentionDeps, trigger: RetentionTrigge
       counts.reports = reports.rows;
       bytes += reports.bytes;
       counts.outbox = pruneOutbox(deps.db, getRetentionSettings(deps.db), now);
+      // S33: old password links and unconfirmed authenticator secrets (not counted in the storage view)
+      pruneAuthSecrets(deps.db, now);
     } catch (e) {
       if (e instanceof UpdateStarted) skipped = "an update started; the rest waits for the next run";
       else {

@@ -22,6 +22,13 @@ export const moodleConnections = sqliteTable(
     connectedAt: integer("connected_at", { mode: "timestamp_ms" }).notNull(),
     lastOkAt: integer("last_ok_at", { mode: "timestamp_ms" }),
     status: text("status", { enum: MOODLE_CONNECTION_STATUSES }).notNull().default("ok"),
+    /**
+     * S33: when this token was first seen. Moodle's mobile launch reuses a still-valid token, so a reconnect can bring
+     * back the same token (and expiry); only a new token resets this. Backfilled from connected_at in 0026.
+     */
+    tokenSeenAt: integer("token_seen_at", { mode: "timestamp_ms" }),
+    /** S33: the token's expiry as the admin read it in Moodle (Preferences → Security keys); null = estimated. */
+    tokenValidUntil: integer("token_valid_until", { mode: "timestamp_ms" }),
   },
   (t) => [
     uniqueIndex("moodle_connections_user_unique").on(t.userId),

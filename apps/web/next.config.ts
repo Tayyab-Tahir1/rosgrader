@@ -29,6 +29,7 @@ const nextConfig: NextConfig = {
     return [
       { source: "/:path*", headers: securityHeaders },
       { source: "/invite/:token*", headers: [{ key: "Referrer-Policy", value: "no-referrer" }] },
+      { source: "/password/:path*", headers: [{ key: "Referrer-Policy", value: "no-referrer" }] },
       { source: "/login", headers: [{ key: "Referrer-Policy", value: "no-referrer" }] },
     ];
   },

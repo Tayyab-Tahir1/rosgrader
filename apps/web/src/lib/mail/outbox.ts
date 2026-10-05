@@ -97,9 +97,9 @@ export function cancelQueuedMail(db: Pick<Db, "delete">, id: number): void {
   db.delete(mailOutbox).where(and(eq(mailOutbox.id, id), eq(mailOutbox.status, "queued"))).run();
 }
 
-/** The rendered message as kept for suppressed mail: one-time invite tokens are never stored in readable form. */
+/** The rendered message as kept for suppressed mail: one-time invite and password tokens are never stored in readable form. */
 export function redactTokens(rendered: RenderedMail): RenderedMail {
-  const strip = (text: string) => text.replace(/(\/invite\/)[A-Za-z0-9_-]+/g, "$1[token hidden]");
+  const strip = (text: string) => text.replace(/(\/(?:invite|password)\/)[A-Za-z0-9_-]+/g, "$1[token hidden]");
   return { subject: strip(rendered.subject), text: strip(rendered.text), html: strip(rendered.html) };
 }
 

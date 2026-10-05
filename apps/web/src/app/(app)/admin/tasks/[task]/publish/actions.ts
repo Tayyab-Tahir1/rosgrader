@@ -8,6 +8,7 @@ import { getDb } from "@/lib/db/db";
 import { applyPublish } from "@/lib/publish/apply";
 import { WORKFLOW_STATES, type WorkflowState } from "@/lib/publish/types";
 import { markAccessExpired } from "@/lib/moodle/access/connections";
+import { kickMailWorker } from "@/lib/mail/worker";
 import { publishAccess } from "@/lib/moodle/access/service";
 import { MoodleAuthError } from "@/lib/moodle/errors";
 import { moodleErrorMessage } from "../../../../_lib/sync";
@@ -55,7 +56,7 @@ export async function applyPublishAction(_prev: PublishState, formData: FormData
     };
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
-    if (error instanceof MoodleAuthError) markAccessExpired(getDb(), admin.id);
+    if (error instanceof MoodleAuthError && markAccessExpired(getDb(), admin.id)) kickMailWorker();
     return { error: moodleErrorMessage(error) };
   }
 }

@@ -14,9 +14,21 @@ export interface UserRow {
   code?: string | null;
   /** S19: the workbook grader name(s) this user claimed through their invite. */
   excelNames?: string[];
+  /** S33: has a password / two-step on. The column shows when any row has it. */
+  signIn?: { password: boolean; twoStep: boolean };
+}
+
+function SignInCell({ signIn }: { signIn: { password: boolean; twoStep: boolean } }) {
+  return (
+    <span className="grid text-xs whitespace-nowrap" data-testid="signin-status">
+      <span className={signIn.password ? undefined : "text-ink-3"}>Password {signIn.password ? "✓" : "—"}</span>
+      <span className={signIn.twoStep ? "text-pass" : "text-ink-3"}>Two-step {signIn.twoStep ? "on" : "off"}</span>
+    </span>
+  );
 }
 
 export function UsersTable({ rows, actions }: { rows: UserRow[]; actions?: (row: UserRow) => ReactNode }) {
+  const signInColumn = rows.some((r) => r.signIn);
   return (
     <Table aria-label="Users">
       <thead>
@@ -27,6 +39,7 @@ export function UsersTable({ rows, actions }: { rows: UserRow[]; actions?: (row:
           <Th>Code</Th>
           <Th>Excel name</Th>
           <Th>Status</Th>
+          {signInColumn && <Th>Sign-in</Th>}
           <Th>Last sign-in</Th>
           {actions && <Th className="text-right">Actions</Th>}
         </tr>
@@ -42,6 +55,7 @@ export function UsersTable({ rows, actions }: { rows: UserRow[]; actions?: (row:
             <Td className="font-mono text-xs">{u.code ?? "—"}</Td>
             <Td className="text-xs text-ink-2">{u.excelNames?.length ? u.excelNames.join(", ") : "—"}</Td>
             <Td>{u.active ? <StatusChip status="pass" label="Active" /> : <StatusChip status="missing" label="Deactivated" />}</Td>
+            {signInColumn && <Td>{u.signIn ? <SignInCell signIn={u.signIn} /> : "—"}</Td>}
             <Td className="whitespace-nowrap text-ink-2">{u.lastLogin}</Td>
             {actions && <Td className="text-right">{actions(u)}</Td>}
           </Tr>
@@ -89,7 +103,7 @@ export function InvitesTable({ rows, actions }: { rows: InviteRow[]; actions?: (
             <Td>
               <RoleBadge role={i.role} />
             </Td>
-            <Td className="font-mono text-xs">{i.boundEmail ?? <span className="font-sans text-ink-3">Anyone with the link</span>}</Td>
+            <Td className="font-mono text-xs">{i.boundEmail ?? <span className="font-sans text-ink-3">No email</span>}</Td>
             <Td>
               <InviteStatusChip status={i.status} />
             </Td>

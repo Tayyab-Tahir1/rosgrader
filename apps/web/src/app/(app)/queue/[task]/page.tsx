@@ -136,7 +136,7 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
       {task.notice?.kind === "waiting" ? (
         <p role="status" data-testid="moodle-waiting" className="mx-5 mt-3 flex items-center gap-2 rounded-[var(--panel-radius)] border border-rule bg-sunken px-3 py-2 text-[0.8125rem] text-ink-2">
           <Hourglass className="size-4 shrink-0 text-ink-3" aria-hidden />
-          Waiting for an admin to connect Moodle. You can grade what is here; new submissions appear once Moodle is connected.
+          Moodle sync is paused until an admin reconnects. You can keep grading students whose files are already here.
         </p>
       ) : task.notice ? (
         <p role="status" data-testid="moodle-notice" className="mx-5 mt-3 flex items-center gap-2 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">

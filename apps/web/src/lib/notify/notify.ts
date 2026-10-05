@@ -8,7 +8,7 @@ import { courses, type NotificationPayload, notifications, students, tasks, user
 import { enqueueMail } from "@/lib/mail/outbox";
 import type { TemplateData, TemplateName } from "@/lib/mail/templates";
 import { effectiveGradeBy, tallinnDay } from "./grade-by";
-import { isEmailKind, type NotifyKind } from "./kinds";
+import { isEmailKind, isMandatoryMailKind, type NotifyKind } from "./kinds";
 import { emailEnabled } from "./prefs";
 
 export type Writer = Pick<Db, "select" | "insert" | "update">;
@@ -50,7 +50,9 @@ export type NotifyEvent =
     }
   | { kind: "grade_due"; taskId: number; graderId: number; stage: "soon" | "today"; remaining: number; gradeBy: Date; daysLeft: number }
   | { kind: "drop_needs_reassign"; taskId: number; studentId: number; dropId: number; actorId: number }
-  | { kind: "invite_accepted"; userId: number; inviteId: number };
+  | { kind: "invite_accepted"; userId: number; inviteId: number }
+  /** S33: Moodle access alerts (mandatory mail); `dedupeKey` gives each person's key. */
+  | { kind: "moodle_access"; userIds: readonly number[]; dedupeKey: (userId: number) => string; title: string; body: string; mail: TemplateData<"moodle_access"> };
 
 interface TaskInfo {
   title: string;
@@ -158,6 +160,10 @@ function deliveries(db: Writer, e: NotifyEvent): Delivery[] {
         .filter((id) => id !== e.userId)
         .map((userId) => ({ userId, dedupeKey: `invite_accepted:${e.inviteId}:${userId}`, payload }));
     }
+    case "moodle_access": {
+      const payload = { title: e.title, body: e.body, link: "/admin/moodle" };
+      return e.userIds.map((userId) => ({ userId, dedupeKey: e.dedupeKey(userId), payload, mail: () => ({ template: "moodle_access", data: e.mail }) }));
+    }
   }
 }
 
@@ -182,7 +188,8 @@ export function notify(db: Writer, event: NotifyEvent, now: Date = new Date()): 
       .all();
     if (inserted.length === 0) continue;
     written += 1;
-    if (!d.mail || d.userId === actorId || !isEmailKind(event.kind) || !emailEnabled(db, d.userId, event.kind)) continue;
+    if (!d.mail || d.userId === actorId) continue;
+    if (!isMandatoryMailKind(event.kind) && (!isEmailKind(event.kind) || !emailEnabled(db, d.userId, event.kind))) continue;
     try {
       const spec = d.mail();
       enqueueMail(db, user.email, spec.template as TemplateName, spec.data as TemplateData<TemplateName>, { createdBy: actorId, dedupeKey: d.dedupeKey }, now);

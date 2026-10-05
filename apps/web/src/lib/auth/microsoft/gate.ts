@@ -97,12 +97,13 @@ function adminSetUpn(tx: Tx, user: User): boolean {
 }
 
 /**
- * Refresh the profile and bind the object id on the first Microsoft sign-in (audited); it is never overwritten. A user
+ * Stamp the sign-in and bind the object id on the first Microsoft sign-in (audited); it is never overwritten. A user
  * without a Moodle account also keeps the UPN as username: a later Moodle binding must match it (moodle-binding.ts).
+ * The name is not refreshed: people choose their own (S33, Profile); Microsoft's is used only for a new account.
  */
 function touch(tx: Tx, ctx: Context, user: User, extra: Partial<typeof users.$inferInsert> = {}): void {
   const bind = user.msOid === null ? { msOid: ctx.identity.oid, ...(user.moodleUserId === null ? { username: ctx.identity.upn } : {}) } : {};
-  tx.update(users).set({ fullName: ctx.identity.name, lastLoginAt: ctx.now, ...bind, ...extra }).where(eq(users.id, user.id)).run();
+  tx.update(users).set({ lastLoginAt: ctx.now, ...bind, ...extra }).where(eq(users.id, user.id)).run();
   if (user.msOid === null) {
     const meta = { via: "microsoft", ...(adminSetUpn(tx, user) ? { viaAdminSetUpn: true } : {}) };
     audit(tx, { actorId: user.id, action: "auth.ms_bound", target: `user:${user.id}`, meta }, ctx.now);

@@ -10,6 +10,7 @@ import { resolveManualToken } from "@/lib/auth/uniid/manual";
 import { loginErrorMessage } from "@/lib/auth/uniid/messages";
 import { resolveMoodleIdentity } from "@/lib/auth/uniid/moodle-identity";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
+import { taltechSignInEnabled } from "@/lib/auth/taltech";
 import { getDb } from "@/lib/db/db";
 
 export interface ManualLoginState {
@@ -28,7 +29,8 @@ const ERRORS: Record<string, string> = {
 
 /** Manual fallback: verify the pasted `moodlemobile://token=…` link, then the same gate as the relay sign-in. */
 export async function manualLogin(_prev: ManualLoginState, formData: FormData): Promise<ManualLoginState> {
-  if (!manualLoginEnabled(getDb())) return { error: "Manual sign-in is turned off on this server." };
+  // the DB setting and ROSGRADER_MANUAL_LOGIN count only while the operator's TalTech sign-in flag is on
+  if (!taltechSignInEnabled() || !manualLoginEnabled(getDb())) return { error: "Manual sign-in is turned off on this server." };
   const wait = manualLimiter().take(clientKey(await headers()));
   if (wait > 0) return { error: loginErrorMessage("rate_limited", wait) };
   const wwwroot = moodleUrl();

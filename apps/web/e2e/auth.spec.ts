@@ -1,4 +1,6 @@
 import { type Browser, expect, type Page, test } from "@playwright/test";
+import { acceptInvite, inviteByEmail, skipWelcome } from "./support/accounts";
+import { newContext } from "./support/contexts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -13,27 +15,20 @@ async function signInAsAdmin(page: Page) {
   await expect(page).toHaveURL(/\/admin\/overview$/);
 }
 
-async function createGraderInvite(page: Page): Promise<string> {
-  await page.goto("/admin/users");
-  await page.getByRole("button", { name: "Invite" }).click();
-  await expect(page.getByRole("radio", { name: /Grader/ })).toBeChecked();
-  await page.getByRole("radio", { name: /send the link myself/ }).check();
-  await page.getByRole("button", { name: "Create grader invite link" }).click();
-  const link = await page.getByTestId("invite-link").inputValue();
-  expect(link).toMatch(/\/invite\/[\w-]{43}$/);
-  await page.keyboard.press("Escape");
+async function createGraderInvite(page: Page, email: string): Promise<string> {
+  const link = (await inviteByEmail(page, { email, mode: "link" }))!;
+  expect(link).toMatch(/^\/invite\/[\w-]{43}$/);
   return link;
 }
 
-async function redeemInFreshContext(browser: Browser, link: string, email: string) {
-  const context = await browser.newContext();
+/** S33: the invite page is the accept form (name + password); the new account lands on /welcome, then home. */
+async function redeemInFreshContext(browser: Browser, link: string, name: string) {
+  const context = await newContext(browser);
   const page = await context.newPage();
   await page.goto(link);
   await expect(page.getByRole("heading", { name: "Grader" })).toBeVisible();
-  await page.getByRole("link", { name: /Continue to sign in/ }).click();
-  await expect(page).toHaveURL(/\/login\?invite=/);
-  await expect(page.getByText(/joining as/)).toBeVisible();
-  await devSignIn(page, email);
+  await acceptInvite(page, link, { name });
+  await skipWelcome(page);
   return { context, page };
 }
 
@@ -47,8 +42,8 @@ test("bootstrap admin invites a grader who joins with the grader nav", async ({ 
   await expect(adminNav.getByRole("link", { name: "Users & invites" })).toBeVisible();
   await expect(adminNav.getByRole("link", { name: "Audit log" })).toBeVisible();
 
-  const link = await createGraderInvite(page);
-  const { context, page: grader } = await redeemInFreshContext(browser, link, "new.grader@example.test");
+  const link = await createGraderInvite(page, "new.grader@example.test");
+  const { context, page: grader } = await redeemInFreshContext(browser, link, "New Grader");
   await expect(grader).toHaveURL(/\/queue$/);
   const graderNav = grader.getByRole("navigation", { name: "Grader navigation" });
   await expect(graderNav.getByRole("link", { name: "My queue" })).toBeVisible();
@@ -67,8 +62,8 @@ test("bootstrap admin invites a grader who joins with the grader nav", async ({ 
 
 test("an invite link works only once", async ({ page, browser }) => {
   await signInAsAdmin(page);
-  const link = await createGraderInvite(page);
-  const first = await redeemInFreshContext(browser, link, "grader.once@example.test");
+  const link = await createGraderInvite(page, "grader.once@example.test");
+  const first = await redeemInFreshContext(browser, link, "Grader Once");
   await expect(first.page).toHaveURL(/\/queue$/);
   await first.context.close();
 

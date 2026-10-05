@@ -2,9 +2,9 @@ import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { auditLog, invites, users } from "@/lib/db/schema";
-import { BOOTSTRAP_EMAIL, identity, insertUser, memoryDb, testEnv } from "@/test/helpers";
+import { BOOTSTRAP_EMAIL, identity, insertUser, memoryDb, testEnv, legacyInvite } from "@/test/helpers";
 import { admitIdentity } from "./gate";
-import { createInvite, revokeInvite } from "./invites";
+import { revokeInvite } from "./invites";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -63,7 +63,7 @@ describe("admitIdentity", () => {
     expect(entry.meta).toMatchObject({ reason: "not_invited" });
   });
 
-  it("admits an active user, refreshing the profile; the Moodle token is never kept on the user (S14)", () => {
+  it("admits an active user, keeping the name they chose (S33); the Moodle token is never kept on the user (S14)", () => {
     const existing = insertUser(db, "grader", { email: "grader.alpha@example.test", fullName: "Old" });
     const result = admitIdentity(
       db,
@@ -71,7 +71,7 @@ describe("admitIdentity", () => {
     );
     expect(result).toEqual({ ok: true, userId: existing.id, via: "existing" });
     const user = db.select().from(users).where(eq(users.id, existing.id)).get()!;
-    expect(user.fullName).toBe("Grader Alpha");
+    expect(user.fullName).toBe("Old");
     expect(user.lastLoginAt).toBeInstanceOf(Date);
     expect(user.encMoodleToken).toBeNull();
   });
@@ -84,7 +84,7 @@ describe("admitIdentity", () => {
 
   it("creates a user with the invite's role and marks the invite used", () => {
     const actor = adminActor();
-    const { link, invite } = createInvite(db, actor, { role: "grader" });
+    const { link, invite } = legacyInvite(db, actor, { role: "grader" });
     const result = admitIdentity(db, identity({ email: "new.grader@example.test" }), tokenOf(link));
     expect(result).toMatchObject({ ok: true, via: "invite" });
     const user = db.select().from(users).where(eq(users.email, "new.grader@example.test")).get()!;
@@ -95,7 +95,7 @@ describe("admitIdentity", () => {
   });
 
   it("creates an admin from an admin invite", () => {
-    const { link } = createInvite(db, adminActor(), { role: "admin" });
+    const { link } = legacyInvite(db, adminActor(), { role: "admin" });
     admitIdentity(db, identity({ email: "second.admin@example.test" }), tokenOf(link));
     expect(db.select().from(users).where(eq(users.email, "second.admin@example.test")).get()?.role).toBe("admin");
   });
@@ -107,7 +107,7 @@ describe("admitIdentity", () => {
 
   it("refuses an expired invite", () => {
     const created = new Date("2026-10-01T10:00:00Z");
-    const { link } = createInvite(db, adminActor(), { role: "grader", expiresInDays: 7 }, created);
+    const { link } = legacyInvite(db, adminActor(), { role: "grader", expiresInDays: 7 }, created);
     const later = new Date(created.getTime() + 7 * DAY + 1);
     const result = admitIdentity(db, identity(), tokenOf(link), later);
     expect(result).toEqual({ ok: false, reason: "invite_expired" });
@@ -116,27 +116,27 @@ describe("admitIdentity", () => {
 
   it("refuses a revoked invite", () => {
     const actor = adminActor();
-    const { link, invite } = createInvite(db, actor, { role: "grader" });
+    const { link, invite } = legacyInvite(db, actor, { role: "grader" });
     revokeInvite(db, actor, invite.id);
     expect(admitIdentity(db, identity(), tokenOf(link))).toEqual({ ok: false, reason: "invite_revoked" });
   });
 
   it("allows an invite to be used only once", () => {
-    const { link } = createInvite(db, adminActor(), { role: "grader" });
+    const { link } = legacyInvite(db, adminActor(), { role: "grader" });
     expect(admitIdentity(db, identity(), tokenOf(link))).toMatchObject({ ok: true });
     expect(admitIdentity(db, identity(), tokenOf(link))).toEqual({ ok: false, reason: "invite_used" });
     expect(db.select().from(users).all()).toHaveLength(2);
   });
 
   it("refuses a bound invite for a different email", () => {
-    const { link } = createInvite(db, adminActor(), { role: "grader", boundEmail: "bound@example.test" });
+    const { link } = legacyInvite(db, adminActor(), { role: "grader", boundEmail: "bound@example.test" });
     const result = admitIdentity(db, identity({ email: "other@example.test" }), tokenOf(link));
     expect(result).toEqual({ ok: false, reason: "email_mismatch" });
     expect(db.select().from(users).all()).toHaveLength(1);
   });
 
   it("accepts a bound invite regardless of email case", () => {
-    const { link } = createInvite(db, adminActor(), { role: "grader", boundEmail: "Bound.Person@Example.test" });
+    const { link } = legacyInvite(db, adminActor(), { role: "grader", boundEmail: "Bound.Person@Example.test" });
     const result = admitIdentity(db, identity({ email: "BOUND.person@example.TEST" }), tokenOf(link));
     expect(result).toMatchObject({ ok: true, via: "invite" });
     expect(db.select().from(users).where(eq(users.email, "bound.person@example.test")).get()).toBeTruthy();
@@ -145,7 +145,7 @@ describe("admitIdentity", () => {
   it("does not let a deactivated user in through a fresh invite", () => {
     const actor = adminActor();
     insertUser(db, "grader", { email: "gone@example.test", active: false });
-    const { link } = createInvite(db, actor, { role: "grader" });
+    const { link } = legacyInvite(db, actor, { role: "grader" });
     expect(admitIdentity(db, identity({ email: "gone@example.test" }), tokenOf(link))).toEqual({
       ok: false,
       reason: "deactivated",
@@ -153,7 +153,7 @@ describe("admitIdentity", () => {
   });
 
   it("refuses cleanly and rolls back the new user if the invite claim loses a race", () => {
-    const { link } = createInvite(db, adminActor(), { role: "grader" });
+    const { link } = legacyInvite(db, adminActor(), { role: "grader" });
     db.run(sql`CREATE TRIGGER lose_race BEFORE UPDATE ON invites BEGIN SELECT RAISE(IGNORE); END`);
     const result = admitIdentity(db, identity({ email: "racer@example.test" }), tokenOf(link));
     expect(result).toEqual({ ok: false, reason: "invite_used" });
@@ -163,7 +163,7 @@ describe("admitIdentity", () => {
   });
 
   it("audits every refusal with its reason", () => {
-    const { link, invite } = createInvite(db, adminActor(), { role: "grader", boundEmail: "a@example.test" });
+    const { link, invite } = legacyInvite(db, adminActor(), { role: "grader", boundEmail: "a@example.test" });
     admitIdentity(db, identity({ email: "b@example.test" }), tokenOf(link));
     const refusal = db.select().from(auditLog).where(eq(auditLog.action, "auth.refused")).get()!;
     expect(refusal.meta).toMatchObject({ reason: "email_mismatch", inviteId: invite.id });
@@ -185,7 +185,7 @@ describe("invites and their creator's rights", () => {
 
   it("refuses an invite whose creator was deactivated behind the revocation", () => {
     const { a } = twoAdmins();
-    const { link } = createInvite(db, a, { role: "admin" });
+    const { link } = legacyInvite(db, a, { role: "admin" });
     db.update(users).set({ active: false }).where(eq(users.id, a.id)).run();
     expect(admitIdentity(db, identity(), tokenOf(link))).toEqual({ ok: false, reason: "invite_revoked" });
     expect(db.select().from(users).all()).toHaveLength(2);
@@ -193,7 +193,7 @@ describe("invites and their creator's rights", () => {
 
   it("refuses an invite whose creator is no longer an admin", () => {
     const { a } = twoAdmins();
-    const { link } = createInvite(db, a, { role: "grader" });
+    const { link } = legacyInvite(db, a, { role: "grader" });
     db.update(users).set({ role: "grader" }).where(eq(users.id, a.id)).run();
     expect(admitIdentity(db, identity(), tokenOf(link))).toEqual({ ok: false, reason: "invite_revoked" });
   });
@@ -211,9 +211,9 @@ describe("binding accounts to the Moodle identity", () => {
   it("binds moodleUserId and username on first login and keeps them", () => {
     insertUser(db, "grader", { email: "g@example.test", username: "placeholder", moodleUserId: null });
     admitIdentity(db, identity({ email: "g@example.test", moodleUserId: 7001, username: "gfirst", fullName: "G First" }));
-    expect(userByEmail("g@example.test")).toMatchObject({ moodleUserId: 7001, username: "gfirst", fullName: "G First" });
+    expect(userByEmail("g@example.test")).toMatchObject({ moodleUserId: 7001, username: "gfirst" });
     admitIdentity(db, identity({ email: "g@example.test", moodleUserId: 7001, username: "renamed", fullName: "G Renamed" }));
-    expect(userByEmail("g@example.test")).toMatchObject({ moodleUserId: 7001, username: "gfirst", fullName: "G Renamed" });
+    expect(userByEmail("g@example.test")).toMatchObject({ moodleUserId: 7001, username: "gfirst" });
   });
 
   it("refuses a matching email with a different Moodle account, audited", () => {
@@ -234,7 +234,7 @@ describe("binding accounts to the Moodle identity", () => {
   it("refuses an invite for a Moodle account already bound to another user", () => {
     const admin = insertUser(db, "admin");
     insertUser(db, "grader", { email: "first@example.test", moodleUserId: 5555 });
-    const { link } = createInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
+    const { link } = legacyInvite(db, { id: admin.id, role: "admin" }, { role: "grader" });
     const result = admitIdentity(db, identity({ email: "second@example.test", moodleUserId: 5555 }), tokenOf(link));
     expect(result).toEqual({ ok: false, reason: "identity_mismatch" });
     expect(userByEmail("second@example.test")).toBeUndefined();
@@ -257,13 +257,13 @@ describe("binding accounts to the Moodle identity", () => {
 
     it("admits an invite bound to the Moodle username", () => {
       const actor = adminActor();
-      const { link } = createInvite(db, actor, { role: "grader", boundEmail: LOGIN });
+      const { link } = legacyInvite(db, actor, { role: "grader", boundEmail: LOGIN });
       expect(admitIdentity(db, login(), tokenOf(link))).toMatchObject({ ok: true, via: "invite" });
     });
 
     it("still refuses an invite bound to neither the profile email nor the username", () => {
       const actor = adminActor();
-      const { link } = createInvite(db, actor, { role: "grader", boundEmail: "someone.else@example.test" });
+      const { link } = legacyInvite(db, actor, { role: "grader", boundEmail: "someone.else@example.test" });
       expect(admitIdentity(db, login(), tokenOf(link))).toEqual({ ok: false, reason: "email_mismatch" });
     });
 

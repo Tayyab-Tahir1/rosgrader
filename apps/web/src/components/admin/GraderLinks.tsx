@@ -36,7 +36,7 @@ function Suggestions({ suggestions, resolve, disabled }: { suggestions: LinkSugg
         {suggestions.map((s) => (
           <li key={s.id} className="flex flex-wrap items-center gap-2">
             <span>
-              {s.user} (Moodle username {s.username}) signed in with a self-set Moodle email matching {s.rows} imported {s.rows === 1 ? "row" : "rows"} (
+              {s.user} (Moodle username {s.username}) has a self-set Moodle email matching {s.rows} imported {s.rows === 1 ? "row" : "rows"} (
               <span className="font-mono text-xs">{s.email}</span>) — link?
             </span>
             <form action={action} className="flex gap-1">

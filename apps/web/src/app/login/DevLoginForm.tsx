@@ -22,7 +22,7 @@ export function DevLoginForm({ identities, invite, next }: { identities: readonl
         <FlaskConical className="size-4 text-warn" aria-hidden /> Development sign-in
       </h2>
       <p className="mt-1 text-[0.8125rem] text-ink-2">
-        Stands in for Uni-ID on this dev server. The invite-only gate still applies.
+        Stands in for the real sign-in on this dev server. The invite-only gate still applies.
       </p>
       <div className="mt-3 grid gap-1.5">
         {identities.map((id) => (

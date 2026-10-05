@@ -32,7 +32,6 @@ const ROLE_CHOICES = [
   { value: "admin", label: "Admin", icon: ShieldCheck, body: "Everything: all students and grades, allocation, users, exports, publishing." },
 ] as const;
 
-/** Admin invite flow: choose the role first, optionally bind an email, pick expiry, then copy the one-time link. */
 /** A workbook grader without an account the invite can be "for" (their history moves to the new user). */
 export interface PendingGraderChoice {
   id: number;
@@ -46,6 +45,7 @@ interface InviteFlowProps {
   pendingGraders?: PendingGraderChoice[];
 }
 
+/** Admin invite flow: choose the role first, then the person's email (always required), expiry, and email or copy the one-time link. */
 export function InviteFlow({ action, defaultOpen = false, initialState = {}, pendingGraders = [] }: InviteFlowProps) {
   const [open, setOpen] = useState(defaultOpen);
   const [formKey, setFormKey] = useState(0);
@@ -76,7 +76,7 @@ function InviteForm({ action, initialState, pendingGraders }: { action: InviteAc
     <form action={formAction} className="grid gap-5">
       <DialogHeader>
         <DialogTitle>Invite someone</DialogTitle>
-        <DialogDescription>They sign in with TalTech Uni-ID through a one-time link.</DialogDescription>
+        <DialogDescription>They get a one-time link to create their password.</DialogDescription>
       </DialogHeader>
       <fieldset className="grid gap-2">
         <legend className="mb-2 text-[0.8125rem] font-medium">1. Role</legend>
@@ -109,17 +109,10 @@ function InviteForm({ action, initialState, pendingGraders }: { action: InviteAc
         </label>
       </fieldset>
       <div className="grid gap-1.5">
-        <Label htmlFor="boundEmail">{mode === "email" ? "3. Their TalTech email" : "3. Their TalTech email (optional)"}</Label>
-        <Input
-          id="boundEmail"
-          name="boundEmail"
-          type="email"
-          required={mode === "email"}
-          placeholder={mode === "email" ? "The link is emailed here" : "Only this account can use the link"}
-          aria-describedby="boundEmail-help"
-        />
+        <Label htmlFor="boundEmail">3. Their email (Gmail or TalTech) — they sign in with it</Label>
+        <Input id="boundEmail" name="boundEmail" type="email" required placeholder="name@example.com" autoComplete="off" aria-describedby="boundEmail-help" />
         <p id="boundEmail-help" className="text-xs text-ink-3">
-          {mode === "email" ? "The invitation is tied to this address: only this account can use the link." : "Leave empty to let whoever opens the link join."}
+          {mode === "email" ? "The link is emailed here." : "Send the link only to this person."} The account is created with this address.
         </p>
       </div>
       <div className="grid gap-1.5">
@@ -143,7 +136,7 @@ function InviteForm({ action, initialState, pendingGraders }: { action: InviteAc
             ))}
           </NativeSelect>
           <p id="pendingGraderId-help" className="text-xs text-ink-3">
-            Their rows from the imported workbook move to them when they first sign in; rows someone else holds now stay as history.
+            Their rows from the imported workbook move to them when they accept; rows someone else holds now stay as history.
           </p>
         </div>
       )}

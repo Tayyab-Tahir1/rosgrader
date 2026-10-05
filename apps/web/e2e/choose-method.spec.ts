@@ -29,11 +29,13 @@ async function approve(request: APIRequestContext, email: string) {
 
 async function uniIdSignIn(page: Page, email: string) {
   await page.getByLabel("Uni-ID email").fill(email);
-  await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("form", { name: "Sign in with your TalTech account" }).getByRole("button", { name: "Sign in" }).click();
+  const form = page.getByRole("form", { name: "Sign in with your TalTech account" });
+  await form.getByLabel("Password").fill(PASSWORD);
+  await form.getByRole("button", { name: "Sign in" }).click();
 }
 
-async function graderInvite(browser: Browser): Promise<string> {
+/** S33: every invite is for an email — here the synthetic Uni-ID account that redeems it. */
+async function graderInvite(browser: Browser, email: string): Promise<string> {
   const admin = await (await newContext(browser)).newPage();
   await admin.goto("/login");
   await admin.getByRole("button", { name: /Admin Bootstrap/ }).click();
@@ -41,6 +43,7 @@ async function graderInvite(browser: Browser): Promise<string> {
   await admin.goto("/admin/users");
   await admin.getByRole("button", { name: "Invite" }).click();
   await admin.getByRole("radio", { name: /send the link myself/ }).check();
+  await admin.getByLabel(/Their email/).fill(email);
   await admin.getByRole("button", { name: "Create grader invite link" }).click();
   return admin.getByTestId("invite-link").inputValue();
 }
@@ -56,7 +59,7 @@ const chooser = (page: Page) => page.getByRole("list", { name: "Verification met
 const methodCookie = async (context: BrowserContext) => (await context.cookies()).find((c) => c.name === METHOD_COOKIE);
 
 test("password → passkey → other ways → chooser → Authenticator → number → approve → signed in; the type is remembered", async ({ page, browser, request }) => {
-  const link = await graderInvite(browser);
+  const link = await graderInvite(browser, EMAIL);
   await page.goto(link);
   await page.getByRole("link", { name: /Continue to sign in/ }).click();
   await uniIdSignIn(page, EMAIL);
@@ -106,7 +109,7 @@ test("SMS: the code we texted signs in, and SMS is remembered", async ({ page })
 });
 
 test("a passkey with no other way, Microsoft not configured: the self-help message, never the manual sign-in", async ({ page, browser }) => {
-  const link = await graderInvite(browser);
+  const link = await graderInvite(browser, "relay.passkey@example.test");
   await page.goto(link);
   await page.getByRole("link", { name: /Continue to sign in/ }).click();
   await uniIdSignIn(page, "relay.passkey@example.test");
@@ -136,7 +139,7 @@ test.describe("screens", () => {
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: path.join(OUT, `s16-${name}-${width}-${scheme}.png`), animations: "disabled", fullPage: true });
     await page.getByRole("button", { name: "Cancel sign-in" }).click();
-    await expect(page.getByLabel("Password")).toBeVisible();
+    await expect(page.getByRole("form", { name: "Sign in with your TalTech account" }).getByLabel("Password")).toBeVisible();
   }
 
   test("chooser, SMS code view and call wait at 1440 and 390, light and dark", async ({ browser }) => {

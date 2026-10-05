@@ -557,3 +557,93 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - Additions logged later still show, and other admins keep seeing theirs.
 - **Review (Opus)**: clean.
 - **Evidence**: 3 new unit tests (2 mutations caught); unit 1975 ✓; lint and typecheck clean; governance e2e ✓ (it now also clicks Dismiss and reloads).
+
+## 2026-10-05 — S33 email + password sign-in, authenticator two-step, invite clean-up, Moodle watch — accepted, released as v1.1.0
+- **Why:** TalTech users were refused at invite acceptance. The bound email had to equal the typed Uni-ID email
+  (`uniid/precheck.ts:35`) and also the Moodle profile email or username (`gate.ts:132`), and TalTech has short and
+  long address forms.
+- **What the user asked for:**
+  - email + password for people, with TalTech person sign-in removed
+  - invites to any email (Gmail or TalTech), and a link to create a password
+  - optional authenticator-app two-step: offered after the password is created (Skip), and in Profile to set up,
+    change or turn off
+  - self-service and admin password links
+  - "create your password" links for joined users and the new invite mail for pending invites, sent when an admin
+    clicks
+  - delete and clear revoked or expired invites
+  - people choose their own name
+  - a Moodle connection that stays intact while admins rarely sign in
+  - release v1.1
+- **Owners:** supervisor `email-password-signin-auth-app`; local Opus (medium) workers in parallel in one worktree
+  (`IAS0220_grading-s33`, branch `s33-password-signin`): `rosgrader-s33a-core` (lib, migration 0026, mail, runbook)
+  and `rosgrader-s33b-ui` (pages, components, e2e). Briefs: `docs/briefs/S33-password-signin.md`, `S33a-core.md`,
+  `S33b-ui.md`, `S33-fixes.md`.
+- **Built:**
+  - **Migration 0026** (level 26 → 27): `user_passwords`, `user_totp`, `password_tokens`, plus `invites.instructions`
+    and `moodle_connections.token_seen_at` / `token_valid_until`.
+  - **Passwords:**
+    - scrypt (N=2^15, r=8, p=3), at most 2 hashes at a time with a queue cap of 20, and a fixed dummy hash for
+      timing.
+    - Policy: 12–128 characters, not containing the email local part.
+    - Sign-in by email or unique username.
+    - Limits: per client 20 per 15 min; per login, failures only, 10 per 15 min, reserved before the hash.
+    - Failed sign-ins are audited as an HMAC target.
+  - **TOTP** (RFC 6238 in-repo, ±1 step, atomic replay guard):
+    - secrets encrypted, with a pending secret on setup
+    - the setup password is needed except within 15 min of creation
+    - change and turn off need the password
+    - 20 failed codes per day cap
+    - `twostep_failed` notice
+    - admin reset: graders by any admin, admins by the senior admin, and never your own
+  - **Password links:** 1 h self-service, 7 days from an admin or bulk. They are voided on every password set and on
+    two-step enable, and the purpose is decided when the link is used.
+  - **Accepting an invite** creates the user (email = username) with a password and the S19 history claim.
+  - **Invites:** the email is required. Delete and clear apply only to revoked or expired invites. Bulk resend
+    covers only old-instruction invites.
+  - **Moodle:**
+    - `connectUnbound` binding for admins without a Moodle account
+    - the watch checks every 6 h; alerts go out on expiry, on a stopped sync (with a daily reminder) and on aging
+      (14 days before the estimated key expiry)
+    - key reuse handled (Moodle returns the same still-valid token)
+    - "valid until" can be entered from Moodle's Security keys page
+    - Tallinn-time dates
+  - **TalTech person sign-in:** reachable only with the operator env `ROSGRADER_TALTECH_SIGNIN=1`. The relay connect
+    purpose is unchanged.
+  - **UI:** /login (+ code step), /login/forgot, /password/<token>, the invite accept form (refused while signed in),
+    /welcome two-step offer, Profile name + Sign-in & security, the no-password banner (hidden for dev sessions),
+    Admin → Users (Sign-in column, Send password link, Reset two-step, "Move to passwords" card, Delete / Clear
+    revoked & expired), Settings sign-in text, Moodle connection health/key/stopped panel, the admin stopped banner,
+    and the grader paused notice.
+  - **e2e:** three runs: main (production-like, flag off), microsoft, and legacy (flag on, Microsoft unset). There is
+    a new `password.spec.ts` (13 tests) and per-context `x-forwarded-for` client keys.
+- **Reviews (Opus):**
+  - Design review before dispatch: 20 items folded into the briefs. Notable: scrypt memory under `MemoryMax=2G`,
+    password-link redaction in the outbox, cookie `kind`, username uniqueness, and the `Origin: null` behaviour of
+    server actions (verified in `next/dist/server/app-render/action-handler.js`).
+  - **Security review of the lib:** 1 HIGH (a stale set-up link skipped two-step; PoC), 3 MEDIUM, 5 LOW → fixed.
+    The re-review found 2 regressions (R1 a cached busy dummy hash, an enumeration oracle; R2 concurrent guesses past
+    the per-login limit) and 1 UI LOW → fixed.
+  - **Code review of the UI:** 0 CRITICAL/HIGH; 5 MEDIUM and 10 LOW → all fixed.
+  - Found in e2e: Microsoft sign-in still overwrote a chosen name → fixed in `microsoft/gate.ts`.
+- **Evidence (supervisor, final worktree state, 2026-10-05 21:04–21:20, load 2–9):**
+  - `npm run lint` (0 warnings) ✓ · `npm run typecheck` ✓
+  - `npm test`: 222 files / **2100** ✓
+  - `npm run test:clock`: 2100 ✓ at each of 3 dates
+  - `npm run build` ✓
+  - `npm run test:e2e`: main **144 passed** / 137 opt-in skipped (5.5 m) · microsoft **8 passed** · legacy **13
+    passed** · 0 failed
+  - root `test:deploy` **259/259** · `test:release` **22/22**
+  - journal: 27 tags (DB level 27)
+  - no console.log/TODO in changed files; largest file `schema.ts` at 776 lines
+  - S33a lib alone: 1876 ✓
+- **Accepted trade-offs:**
+  - an attacker's failed guesses can still lock one login for at most 15 min (failures-only per-login limit)
+  - no backup codes, by the user's choice: a lost phone means an admin resets two-step
+  - safe mode still suppresses account mail to non-allowlisted addresses
+  - publishing keeps using the reviewer's own Moodle connection
+- **User steps after `rosgrader --update v1.1.0` on lab:**
+  1. Profile → Sign-in & security → create a password (or use "Forgot password?").
+  2. Reconnect Moodle. If Moodle returns the same key, reset it first in Moodle → Preferences → Security keys, then
+     enter its "Valid until".
+  3. Admin → Users → "Email set-up links" and "Resend them".
+  4. Clear the revoked and expired invites.
