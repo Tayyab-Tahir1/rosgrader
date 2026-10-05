@@ -163,7 +163,13 @@ export async function testAiKey(
     if (candidates.length === 0) throw new DomainError("no_model", "This provider doesn't list its models — type the model name, then test again.");
     // a preset steps past models it no longer offers to a suitable listed one; a custom server tests only its own pick
     const { model } = await withModelFallback(canSwitchModel(key.provider) ? candidates : candidates.slice(0, 1), (m) =>
-      createProvider({ id: key.provider, apiKey: key.apiKey, model: m, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env }).chat({ system: "Reply with the single word OK.", messages: [{ role: "user", content: "Say OK." }], maxTokens: 5 }),
+      createProvider({ id: key.provider, apiKey: key.apiKey, model: m, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env })
+        .chat({ system: "Reply with the single word OK.", messages: [{ role: "user", content: "Say OK." }], maxTokens: 5 })
+        .catch((error: unknown) => {
+          // a reasoning model can spend the tiny budget thinking and return no text: it still answered, so the key works
+          if (error instanceof AiProviderError && error.status === 200 && /empty answer/.test(error.message)) return null;
+          throw error;
+        }),
     );
     finishUsage(db, slot, { ok: true, model });
     return { ok: true, model, models };
