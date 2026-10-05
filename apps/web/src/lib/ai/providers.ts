@@ -269,6 +269,7 @@ function httpFailure(status: number, body: string, apiKey: string, custom = fals
   if (status === 401 || status === 403) return new AiProviderError(status, `The provider rejected the key (HTTP ${status}). Check that it is correct and still active.${detail ? ` Provider says: ${detail}` : ""}`);
   if (status === 404) return new AiProviderError(status, `The provider doesn't know that model or address (HTTP 404).${detail ? ` Provider says: ${detail}` : ""}`);
   if (status === 429) return new AiProviderError(status, `The provider's rate limit or free quota is used up (HTTP 429). Wait a bit or pick another model.${detail ? ` Provider says: ${detail}` : ""}`);
+  if (BUSY_STATUSES.has(status)) return new AiProviderError(status, `The AI provider is overloaded or having trouble right now (HTTP ${status}). Wait a minute and try again.${detail ? ` Provider says: ${detail}` : ""}`);
   return new AiProviderError(status, `The provider returned HTTP ${status}.${detail ? ` ${detail}` : ""}`);
 }
 
@@ -406,6 +407,14 @@ export function isModelUnavailable(error: unknown): boolean {
   if (!(error instanceof AiProviderError)) return false;
   if (error.status === 404) return true;
   return error.status === 400 && /model\b.{0,160}?\b(not found|does not exist|decommission|no longer|retired|shut down|deprecated)/i.test(error.message);
+}
+
+/** Statuses meaning "this model can't answer right now" (overloaded, upstream down): another model may well answer. */
+const BUSY_STATUSES = new Set([500, 502, 503, 504, 529]);
+
+/** True when the provider was overloaded or briefly failing for that model — not a lasting reason to change it. */
+export function isModelBusy(error: unknown): boolean {
+  return error instanceof AiProviderError && error.status !== null && BUSY_STATUSES.has(error.status);
 }
 
 /** The provider says outright that the model was retired or closed, as opposed to a 404 that may pass. */

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { aiKeys, aiUsage } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { AiProviderError, canSwitchModel, candidateModels, isModelRetired, isModelUnavailable, listModels } from "./providers";
+import { AiProviderError, canSwitchModel, candidateModels, isModelBusy, isModelRetired, isModelUnavailable, listModels } from "./providers";
 import { requestSuggestions, testAiKey } from "./suggest";
 import { saveAiKey, setAiModel } from "./vault";
 
@@ -16,13 +16,16 @@ const T0 = new Date("2026-10-05T10:00:00Z");
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 const gone = (model: string) => new Response(JSON.stringify({ error: { message: `models/${model} is not found for API version v1beta, or is not supported for generateContent.` } }), { status: 404 });
 
-/** A provider that lists `listed` (null: no listing) and answers chats only for the models in `alive`. */
-function provider(listed: string[] | null, alive: string[], answer = "OK") {
+const overloaded = () => new Response(JSON.stringify({ error: { code: 503, message: "The model is overloaded. Please try again later.", status: "UNAVAILABLE" } }), { status: 503 });
+
+/** A provider that lists `listed` (null: no listing) and answers chats only for the models in `alive`; `busy` ones answer 503. */
+function provider(listed: string[] | null, alive: string[], answer = "OK", busy: string[] = []) {
   const chats: string[] = [];
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/models")) return listed === null ? new Response("{}", { status: 404 }) : ok({ data: listed.map((id) => ({ id: `models/${id}` })) });
     const model = String(JSON.parse(String(init?.body)).model);
     chats.push(model);
+    if (busy.includes(model)) return overloaded();
     return alive.includes(model) ? ok({ choices: [{ message: { content: answer } }], usage: { prompt_tokens: 5, completion_tokens: 2 } }) : gone(model);
   });
   return { fetch, chats };
@@ -225,5 +228,46 @@ describe("model ids from a provider", () => {
     expect(() => setAiModel(db, userId, "groq", "bad id")).toThrow(/valid model name/);
     setAiModel(db, userId, "groq", "openai/gpt-oss-120b");
     expect(db.select().from(aiKeys).all()[0].model).toBe("openai/gpt-oss-120b");
+  });
+});
+
+describe("an overloaded model (HTTP 503)", () => {
+  it("is busy for 5xx overload statuses only", () => {
+    for (const st of [500, 502, 503, 504, 529]) expect(isModelBusy(new AiProviderError(st, "x"))).toBe(true);
+    for (const st of [400, 401, 404, 429]) expect(isModelBusy(new AiProviderError(st, "x"))).toBe(false);
+    expect(isModelBusy(new AiProviderError(null, "x"))).toBe(false);
+  });
+
+  it("a key test steps past an overloaded model to the next suitable one", async () => {
+    const p = provider(["gemini-3.8-flash", "gemini-3.5-flash"], ["gemini-3.5-flash"], "OK", ["gemini-3.8-flash"]);
+    const r = await testAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: null, baseUrl: null }, { fetch: p.fetch, now: T0 });
+    expect(r.model).toBe("gemini-3.5-flash");
+    expect(p.chats).toEqual(["gemini-3.8-flash", "gemini-3.5-flash"]);
+  });
+
+  it("says plainly to wait when every model is overloaded", async () => {
+    const p = provider(["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash"], [], "OK", ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash"]);
+    await expect(testAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: null, baseUrl: null }, { fetch: p.fetch, now: T0 })).rejects.toThrow(/overloaded or having trouble right now \(HTTP 503\)\. Wait a minute/);
+    expect(p.chats).toHaveLength(3);
+  });
+
+  it("suggestions borrow another model for this request and keep the grader's saved model", async () => {
+    const answer = JSON.stringify({ suggestions: [{ rowKeyNorm: "Comments", suggestedOption: "Good", confidence: 0.8, reason: "clear" }], narrative: "Fine." });
+    saveAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: "gemini-3.8-flash" }, {}, T0);
+    const p = provider(["gemini-3.8-flash", "gemini-3.5-flash"], ["gemini-3.5-flash"], answer, ["gemini-3.8-flash"]);
+    const rows = [{ key: "Comments", keyNorm: "Comments", title: "Code comments", row: null, options: ["Good", "Missing"], evidence: [] }];
+    const ctx = { student: { fullName: "Jaan Tamm", firstName: "Jaan", lastName: "Tamm", email: null, code: null, moodleUserId: null, username: null }, grader: { fullName: "Mari Kask", email: null, code: null, moodleUserId: null, username: null }, others: [] };
+    const r = await requestSuggestions(db, { userId, taskTitle: "Task 4.1", rows, files: [], screenshots: [], ctx }, { fetch: p.fetch, now: T0 });
+    expect(r.suggestions).toHaveLength(1);
+    expect(r.model).toBe("gemini-3.5-flash");
+    expect(r.modelSwitch).toBeNull();
+    expect(r.trimmed).toContain("gemini-3.8-flash was busy, so gemini-3.5-flash answered");
+    expect(db.select().from(aiKeys).all()[0].model).toBe("gemini-3.8-flash");
+  });
+
+  it("a custom server's overload is reported, not worked around", async () => {
+    const p = provider(["other-model"], ["other-model"], "OK", ["mine"]);
+    await expect(testAiKey(db, userId, { provider: "custom", apiKey: KEY, model: "mine", baseUrl: "https://llm.example.test/v1" }, { fetch: p.fetch, now: T0 })).rejects.toThrow(/HTTP 503/);
+    expect(p.chats).toEqual(["mine"]);
   });
 });
