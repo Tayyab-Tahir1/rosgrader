@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.4 — 2026-10-05
+
+### Features
+
+- install ROSGrader into a folder of your choice (ROSGRADER_ROOT)
+
+### Fixes
+
+- keep a root-aware CLI and check units before stopping anything
+
 ## v1.0.3 — 2026-10-05
 
 ### Fixes
