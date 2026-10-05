@@ -5,7 +5,7 @@ import { type Actor, DomainError } from "@/lib/auth/types";
 import { decrypt, encrypt } from "@/lib/crypto";
 import type { Db } from "@/lib/db/db";
 import { aiKeys, aiUsage, appSettings } from "@/lib/db/schema";
-import { CHATGPT_PLAN_ID, presetOf, resolveBaseUrl } from "./providers";
+import { CHATGPT_PLAN_ID, presetOf, resolveBaseUrl, isValidModelId } from "./providers";
 
 /** A grader's saved key as the UI may see it: never the key itself, not even a fragment of it. */
 export interface AiKeyView {
@@ -69,7 +69,9 @@ export function hasAiKey(db: Pick<Db, "select">, userId: number): boolean {
 
 /** Update only the chosen model of an existing key. */
 export function setAiModel(db: Db, userId: number, provider: string, model: string | null): void {
-  const changed = db.update(aiKeys).set({ model: model?.trim() || null }).where(and(eq(aiKeys.userId, userId), eq(aiKeys.provider, provider))).returning({ id: aiKeys.id }).all();
+  const clean = model?.trim() || null;
+  if (clean && !isValidModelId(clean)) throw new DomainError("invalid_model", "That isn't a valid model name.");
+  const changed = db.update(aiKeys).set({ model: clean }).where(and(eq(aiKeys.userId, userId), eq(aiKeys.provider, provider))).returning({ id: aiKeys.id }).all();
   if (changed.length === 0) throw new DomainError("no_key", "Save a key for that provider first.");
 }
 

@@ -15,6 +15,8 @@ export interface AiPanelResult {
   notes?: string[];
   provider?: string;
   model?: string;
+  /** The saved model was no longer offered; this one answered and is saved for next time. */
+  modelSwitch?: { from: string; to: string } | null;
   imagesSent?: number;
   usage?: { requests: number; last24h: number };
 }

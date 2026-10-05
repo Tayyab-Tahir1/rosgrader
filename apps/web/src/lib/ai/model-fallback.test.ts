@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/db";
 import { aiKeys, aiUsage } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { AiProviderError, candidateModels, isModelUnavailable } from "./providers";
+import { AiProviderError, canSwitchModel, candidateModels, isModelRetired, isModelUnavailable, listModels } from "./providers";
 import { requestSuggestions, testAiKey } from "./suggest";
-import { saveAiKey } from "./vault";
+import { saveAiKey, setAiModel } from "./vault";
 
 /**
  * S29: providers retire models (Groq's llama-3.3-70b-versatile in Aug 2026; Gemini 2.5 closed to new users in Sep 2026),
@@ -53,15 +53,22 @@ describe("candidateModels", () => {
     expect(c).not.toContain("meta-llama/llama-guard-4-12b");
   });
 
-  it("keeps the grader's own model first when the provider still lists it, and drops it when it doesn't", () => {
-    expect(candidateModels("groq", ["openai/gpt-oss-120b", "qwen/qwen3.6-27b"], "qwen/qwen3.6-27b")[0]).toBe("qwen/qwen3.6-27b");
-    expect(candidateModels("groq", ["openai/gpt-oss-120b"], "llama-3.3-70b-versatile")).toEqual(["openai/gpt-oss-120b"]);
+  it("tries the grader's own model first, then falls through to the listed ones", () => {
+    expect(candidateModels("groq", ["openai/gpt-oss-120b", "qwen/qwen3.6-27b"], "qwen/qwen3.6-27b")).toEqual(["qwen/qwen3.6-27b", "openai/gpt-oss-120b"]);
+    expect(candidateModels("groq", ["openai/gpt-oss-120b"], "llama-3.3-70b-versatile")).toEqual(["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]);
   });
 
   it("without a model list, tries the grader's model, then the preset default", () => {
     expect(candidateModels("groq", [], "my-model")).toEqual(["my-model", "openai/gpt-oss-120b"]);
     expect(candidateModels("gemini", [], null)).toEqual(["gemini-flash-latest"]);
     expect(candidateModels("custom", [], null)).toEqual([]);
+  });
+
+  it("never ranks a custom server's list: its typed model, else its first listed one", () => {
+    expect(candidateModels("custom", ["paid-big", "cheap-small"], null)).toEqual(["paid-big"]);
+    expect(candidateModels("custom", ["paid-big", "cheap-small"], "mine")).toEqual(["mine"]);
+    expect(canSwitchModel("custom")).toBe(false);
+    for (const p of ["gemini", "groq", "openai", "openrouter"]) expect(canSwitchModel(p)).toBe(true);
   });
 });
 
@@ -74,6 +81,13 @@ describe("isModelUnavailable", () => {
     expect(isModelUnavailable(new AiProviderError(429, "quota"))).toBe(false);
     expect(isModelUnavailable(new AiProviderError(null, "unreachable"))).toBe(false);
     expect(isModelUnavailable(new Error("model not found"))).toBe(false);
+    // OpenAI's parameter error mentions the model but is not about it
+    expect(isModelUnavailable(new AiProviderError(400, "The provider returned HTTP 400. Unsupported parameter: 'max_tokens' is not supported with this model."))).toBe(false);
+  });
+
+  it("tells an outright retirement from a 404 that may pass", () => {
+    expect(isModelRetired(new AiProviderError(404, "The provider doesn't know that model or address (HTTP 404). Provider says: This model models/gemini-2.5-flash is no longer available to new users."))).toBe(true);
+    expect(isModelRetired(new AiProviderError(404, "The provider doesn't know that model or address (HTTP 404). Provider says: No endpoints found for x."))).toBe(false);
   });
 });
 
@@ -97,6 +111,19 @@ describe("testAiKey picks a model the key can use", () => {
     const p = provider(["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash"], []);
     await expect(testAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: null, baseUrl: null }, { fetch: p.fetch, now: T0 })).rejects.toThrow(/HTTP 404/);
     expect(p.chats).toHaveLength(3);
+  });
+
+  it("a model the grader typed that is no longer offered falls through to a suitable one", async () => {
+    const p = provider(["openai/gpt-oss-120b"], ["openai/gpt-oss-120b"]);
+    const r = await testAiKey(db, userId, { provider: "groq", apiKey: KEY, model: "llama-3.3-70b-versatile", baseUrl: null }, { fetch: p.fetch, now: T0 });
+    expect(r.model).toBe("openai/gpt-oss-120b");
+    expect(p.chats).toEqual(["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]);
+  });
+
+  it("a custom server tests only its own model", async () => {
+    const p = provider(["other-model"], ["other-model"]);
+    await expect(testAiKey(db, userId, { provider: "custom", apiKey: KEY, model: "gone-model", baseUrl: "https://llm.example.test/v1" }, { fetch: p.fetch, now: T0 })).rejects.toThrow(/HTTP 404/);
+    expect(p.chats).toEqual(["gone-model"]);
   });
 
   it("does not try other models when the key itself is refused", async () => {
@@ -123,6 +150,7 @@ describe("suggestions heal a retired model", () => {
     const p = provider(["openai/gpt-oss-120b", "whisper-large-v3"], ["openai/gpt-oss-120b"], answer);
     const r = await run(p.fetch);
     expect(r.model).toBe("openai/gpt-oss-120b");
+    expect(r.modelSwitch).toEqual({ from: "llama-3.3-70b-versatile", to: "openai/gpt-oss-120b" });
     expect(r.suggestions).toHaveLength(1);
     expect(p.chats).toEqual(["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]);
     expect(storedModel()).toBe("openai/gpt-oss-120b");
@@ -141,10 +169,60 @@ describe("suggestions heal a retired model", () => {
     expect(storedModel()).toBe("gemini-3.5-flash");
   });
 
+  it("keeps the grader's model on a 404 while the provider still lists it (a host may be briefly down)", async () => {
+    saveAiKey(db, userId, { provider: "groq", apiKey: KEY, model: "qwen/qwen3.6-27b" }, {}, T0);
+    const p = provider(["qwen/qwen3.6-27b", "openai/gpt-oss-120b"], ["openai/gpt-oss-120b"], answer);
+    await expect(run(p.fetch)).rejects.toThrow(/HTTP 404/);
+    expect(p.chats).toEqual(["qwen/qwen3.6-27b"]);
+    expect(storedModel()).toBe("qwen/qwen3.6-27b");
+  });
+
+  it("switches a still-listed model when the provider says it is no longer available", async () => {
+    saveAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: "gemini-2.5-flash" }, {}, T0);
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/models")) return ok({ data: [{ id: "models/gemini-2.5-flash" }, { id: "models/gemini-3.5-flash" }] });
+      const model = String(JSON.parse(String(init?.body)).model);
+      if (model === "gemini-2.5-flash") return new Response(JSON.stringify({ error: { message: "This model models/gemini-2.5-flash is no longer available to new users." } }), { status: 404 });
+      return ok({ choices: [{ message: { content: answer } }], usage: { prompt_tokens: 5, completion_tokens: 2 } });
+    });
+    const r = await run(fetch);
+    expect(r.modelSwitch).toEqual({ from: "gemini-2.5-flash", to: "gemini-3.5-flash" });
+    expect(storedModel()).toBe("gemini-3.5-flash");
+  });
+
+  it("never switches a custom server's model", async () => {
+    saveAiKey(db, userId, { provider: "custom", apiKey: KEY, model: "gone-model", baseUrl: "https://llm.example.test/v1" }, {}, T0);
+    const p = provider(["other-model"], ["other-model"], answer);
+    await expect(run(p.fetch)).rejects.toThrow(/HTTP 404/);
+    expect(p.chats).toEqual(["gone-model"]);
+    expect(storedModel()).toBe("gone-model");
+  });
+
+  it("reports the original error when the model list can't be read either", async () => {
+    saveAiKey(db, userId, { provider: "groq", apiKey: KEY, model: "llama-3.3-70b-versatile" }, {}, T0);
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/models")) return new Response("{}", { status: 500 });
+      return gone(String(JSON.parse(String(init?.body)).model));
+    });
+    await expect(run(fetch)).rejects.toThrow(/HTTP 404/);
+    expect(storedModel()).toBe("llama-3.3-70b-versatile");
+  });
+
   it("leaves the key alone when the error is not about the model", async () => {
     saveAiKey(db, userId, { provider: "groq", apiKey: KEY, model: "openai/gpt-oss-120b" }, {}, T0);
     const fetch = vi.fn(async (url: string) => (url.endsWith("/models") ? ok({ data: [{ id: "qwen/qwen3.6-27b" }] }) : new Response("{}", { status: 429 })));
     await expect(run(fetch)).rejects.toThrow(/HTTP 429/);
     expect(storedModel()).toBe("openai/gpt-oss-120b");
+  });
+});
+
+describe("model ids from a provider", () => {
+  it("drops listed ids that are not plain model names, and refuses to save one", async () => {
+    const fetch = vi.fn(async () => ok({ data: [{ id: "models/gemini-3.5-flash" }, { id: "bad id with spaces" }, { id: "x".repeat(201) }, { id: "<script>" }, { id: "openai/gpt-oss-120b:free" }] }));
+    expect(await listModels({ id: "gemini", apiKey: KEY, fetch })).toEqual(["gemini-3.5-flash", "openai/gpt-oss-120b:free"]);
+    saveAiKey(db, userId, { provider: "groq", apiKey: KEY }, {}, T0);
+    expect(() => setAiModel(db, userId, "groq", "bad id")).toThrow(/valid model name/);
+    setAiModel(db, userId, "groq", "openai/gpt-oss-120b");
+    expect(db.select().from(aiKeys).all()[0].model).toBe("openai/gpt-oss-120b");
   });
 });

@@ -373,33 +373,51 @@ function modelScore(provider: string, id: string): number {
 }
 
 /**
- * The models to try, best first: the grader's own pick while the provider still lists it, then the listed chat
- * models by rank. Without a list (a server that can't list), the grader's pick and then the preset default.
- * Providers retire models (S29: Groq's llama-3.3-70b-versatile, Gemini 2.5 for new keys), so a stale default must
+ * The models to try, best first: the grader's own pick (or the preset default) while it is still on offer, then
+ * the provider's listed chat models by rank — so an unavailable model falls through to a suitable one. A custom
+ * server is unknown territory: only the typed model, else its first listed one, and nothing is ranked.
+ * Providers retire models (S29: Groq's llama-3.3-70b-versatile, Gemini 2.5 for new keys), so a stale name must
  * never be the only option.
  */
 export function candidateModels(provider: string, listed: readonly string[], preferred: string | null): string[] {
+  if (provider === "custom") return preferred ? [preferred] : listed.slice(0, 1);
   const out: string[] = [];
   const add = (m: string | null | undefined) => {
     if (m && !out.includes(m)) out.push(m);
   };
+  add(preferred);
   if (listed.length === 0) {
-    add(preferred);
     add(presetOf(provider)?.defaultModel);
     return out;
   }
-  if (preferred && listed.includes(preferred)) add(preferred);
   const chat = listed.filter((id) => !NOT_CHAT.test(id));
   // a stable sort keeps the provider's own order among equals
-  for (const id of [...chat].sort((a, b) => modelScore(provider, b) - modelScore(provider, a))) add(id);
+  for (const id of [...chat].sort((x, y) => modelScore(provider, y) - modelScore(provider, x))) add(id);
   return out;
+}
+
+/** Providers whose model may be switched automatically: the presets, never a custom server (its list is unknown). */
+export function canSwitchModel(provider: string): boolean {
+  return provider !== "custom" && presetOf(provider) !== undefined;
 }
 
 /** True when the provider refused the *model* (unknown, retired or closed to new keys), not the key or the quota. */
 export function isModelUnavailable(error: unknown): boolean {
   if (!(error instanceof AiProviderError)) return false;
   if (error.status === 404) return true;
-  return error.status === 400 && /model/i.test(error.message) && /not found|does not exist|decommission|no longer|not supported|unavailable|retired/i.test(error.message);
+  return error.status === 400 && (MODEL_RETIRED.test(error.message) || /model\b[^.]{0,160}\b(not found|does not exist)/i.test(error.message));
+}
+
+/** The provider says outright that the model was retired or closed, as opposed to a 404 that may pass. */
+const MODEL_RETIRED = /decommission|no longer available|no longer supported|retired|shut down|deprecated/i;
+export function isModelRetired(error: unknown): boolean {
+  return error instanceof AiProviderError && MODEL_RETIRED.test(error.message);
+}
+
+/** A model id as it may be stored and sent: what providers use, nothing a hostile list could smuggle in. */
+const MODEL_ID = /^[\w.:/@+-]{1,200}$/;
+export function isValidModelId(id: string): boolean {
+  return MODEL_ID.test(id);
 }
 
 /** Models the provider offers (`GET {base}/models`); an empty list when it doesn't support listing. */
@@ -412,7 +430,7 @@ export async function listModels(opts: { id: string; apiKey: string; baseUrl?: s
       models?: { id?: string; name?: string }[];
     };
     const raw = json.data ?? json.models ?? [];
-    const ids = raw.map((m) => ((m as { id?: string }).id ?? (m as { name?: string }).name ?? "").replace(/^models\//, "")).filter(Boolean);
+    const ids = raw.map((m) => String((m as { id?: string }).id ?? (m as { name?: string }).name ?? "").replace(/^models\//, "")).filter(isValidModelId);
     return [...new Set(ids)].sort().slice(0, 300);
   } catch (error) {
     if (error instanceof AiProviderError && (error.status === 404 || error.status === 405 || error.status === null)) return [];
