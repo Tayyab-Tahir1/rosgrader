@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.6 — 2026-10-05
+
+### Features
+
+- let each admin dismiss the admin-additions notice
+
 ## v1.0.5 — 2026-10-05
 
 ### Fixes
