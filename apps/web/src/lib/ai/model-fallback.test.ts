@@ -10,7 +10,7 @@ import { saveAiKey, setAiModel } from "./vault";
  * S29: providers retire models (Groq's llama-3.3-70b-versatile in Aug 2026; Gemini 2.5 closed to new users in Sep 2026),
  * and a retired model answers 404. A key test and a suggestion must pick a model the key can use, not a stale default.
  */
-const KEY = "sk-test-fallback-0123456789abcdef";
+const KEY = "test-fallback-0123456789abcdef";
 const T0 = new Date("2026-10-05T10:00:00Z");
 
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
@@ -326,6 +326,24 @@ describe("a model name from another provider (HTTP 400)", () => {
     const p = gemini(["gemini-3.5-flash", "gemini-2.5-flash"], true);
     await expect(testAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: null, baseUrl: null }, { fetch: p.fetch, now: T0 })).rejects.toThrow(/HTTP 400/);
     expect(p.chats).toEqual(["gemini-3.5-flash"]);
+  });
+
+  it("S34: an OpenAI key saved under Gemini is named as such before anything is sent", async () => {
+    saveAiKey(db, userId, { provider: "gemini", apiKey: "sk-proj-fake0123456789abcdef", model: "gpt-6-luna" }, {}, T0);
+    const p = gemini(["gemini-3.5-flash"]);
+    await expect(run(p.fetch)).rejects.toThrow(
+      "Your saved Google Gemini key looks like an OpenAI key. In Profile → AI assistant, delete it and add the key again.",
+    );
+    expect(p.fetch).not.toHaveBeenCalled();
+    expect(db.select().from(aiUsage).all()).toHaveLength(0);
+  });
+
+  it("S34: Gemini's bad-key 400 (its error comes as a JSON array) says the key was rejected", async () => {
+    saveAiKey(db, userId, { provider: "gemini", apiKey: KEY, model: "gemini-3.5-flash" }, {}, T0);
+    const body = JSON.stringify([{ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }]);
+    const fetch: FetchMock = vi.fn(async () => new Response(body, { status: 400 }));
+    await expect(run(fetch)).rejects.toThrow("The provider rejected the key (HTTP 400). Check that it is correct and still active. Provider says: API key not valid. Please pass a valid API key.");
+    expect(storedModel()).toBe("gemini-3.5-flash");
   });
 
   it("isUnlistedModelRefusal needs a list, a 400/404 and a model missing from it", () => {

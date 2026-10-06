@@ -50,6 +50,8 @@ test("the profile walks a grader through adding a key: pick, test, choose a mode
   await panel.getByLabel("3. Paste the key").fill(FAKE_AI_KEY);
   await panel.getByTestId("ai-test-key").click();
   await expect(panel.getByTestId("ai-test-ok")).toContainText("2 models available");
+  // S34: testing must not reset the form — the provider shown is the one "Save key" sends
+  await expect(panel.getByLabel("1. Provider")).toHaveValue("custom");
   await panel.getByTestId("ai-model-select").selectOption("fake-model");
   await panel.getByTestId("ai-save-key").click();
   await expect(panel.getByTestId("ai-saved")).toBeVisible();

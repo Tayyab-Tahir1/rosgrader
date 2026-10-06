@@ -112,6 +112,22 @@ export function detectProvider(key: string): QuickProvider | null {
   return null;
 }
 
+/**
+ * Why a key can't be used with the chosen preset (its prefix says another provider issued it), or null when it can.
+ * A custom server takes any key: self-hosted gateways often issue "sk-" keys. A new preset whose keys also start with
+ * "sk-" (DeepSeek, Mistral…) needs its own rule in `detectProvider` first, or its keys are refused here.
+ */
+export function keyProviderMismatch(provider: string, key: string, when: "selected" | "saved" = "selected"): string | null {
+  if (provider === "custom") return null;
+  const detected = detectProvider(key);
+  if (!detected || detected === provider) return null;
+  const is = presetOf(detected)!.label;
+  const picked = presetOf(provider)?.label ?? provider;
+  const a = (label: string) => (/^[aeiou]/i.test(label) ? `an ${label}` : `a ${label}`);
+  if (when === "saved") return `Your saved ${picked} key looks like ${a(is)} key. In Profile → AI assistant, delete it and add the key again.`;
+  return `This looks like ${a(is)} key, but ${picked} is selected. Choose ${is} as the provider, or paste ${a(picked)} key.`;
+}
+
 export type AiFailureKind = "wrong_key" | "quota" | "network" | "rate_limited" | "other";
 
 /** A failed key test, in words a grader can act on. Unknown errors never show their own text. */
@@ -260,13 +276,16 @@ function httpFailure(status: number, body: string, apiKey: string, custom = fals
   if (custom) return customFailure(status, body, apiKey);
   let detail = "";
   try {
-    const j = JSON.parse(body) as { error?: { message?: string } | string; message?: string };
+    type ErrorBody = { error?: { message?: string } | string; message?: string };
+    const parsed = JSON.parse(body) as ErrorBody | ErrorBody[];
+    // Gemini's OpenAI-compatible endpoint wraps its error in an array
+    const j = (Array.isArray(parsed) ? parsed[0] : parsed) ?? {};
     detail = typeof j.error === "string" ? j.error : (j.error?.message ?? j.message ?? "");
   } catch {
     detail = body;
   }
   detail = scrubError(detail, apiKey);
-  if (status === 401 || status === 403) return new AiProviderError(status, `The provider rejected the key (HTTP ${status}). Check that it is correct and still active.${detail ? ` Provider says: ${detail}` : ""}`);
+  if (status === 401 || status === 403 || (status === 400 && /api key/i.test(detail))) return new AiProviderError(status, `The provider rejected the key (HTTP ${status}). Check that it is correct and still active.${detail ? ` Provider says: ${detail}` : ""}`);
   if (status === 404) return new AiProviderError(status, `The provider doesn't know that model or address (HTTP 404).${detail ? ` Provider says: ${detail}` : ""}`);
   if (status === 429) return new AiProviderError(status, `The provider's rate limit or free quota is used up (HTTP 429). Wait a bit or pick another model.${detail ? ` Provider says: ${detail}` : ""}`);
   if (BUSY_STATUSES.has(status)) return new AiProviderError(status, `The AI provider is overloaded or having trouble right now (HTTP ${status}). Wait a minute and try again.${detail ? ` Provider says: ${detail}` : ""}`);

@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, ExternalLink, Sparkles, Trash2 } from "lucide-react";
-import { useActionState, useState } from "react";
+import { type FormEvent, startTransition, useActionState, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -55,6 +55,15 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
   // S31: a model list belongs to the provider it was loaded for — never offer one provider's models for another.
   const models = test.provider === provider ? (test.models ?? []) : [];
   const tested = test.provider === provider ? test.model : undefined;
+  // S34: no `action` prop — React 19 resets a form after its action, and the reset put the Provider list back on its
+  // first option while the state kept the picked one, so "Save" sent an OpenAI key as Gemini. Submit by hand instead.
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    // saving needs the Save button itself: a browser that can't name the submitter only tests
+    const intent = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("data-intent");
+    const fd = new FormData(e.currentTarget);
+    startTransition(() => (intent === "save" ? runSave(fd) : runTest(fd)));
+  };
 
   return (
     <section id="ai" aria-labelledby="ai-title" className="grid max-w-xl gap-4 rounded-[var(--panel-radius)] border border-rule p-4" data-testid="ai-assistant">
@@ -85,7 +94,7 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
 
       <details className="group rounded-[var(--p-radius-1)] border border-rule" data-testid="ai-more-options">
         <summary className="cursor-pointer px-3 py-2 text-[0.8125rem] font-medium text-ink-2 select-none hover:text-ink">More options — another provider, a custom server or a specific model</summary>
-        <form action={runSave} className="grid gap-3 border-t border-rule p-3" data-testid="ai-add-key">
+        <form method="post" onSubmit={submit} className="grid gap-3 border-t border-rule p-3" data-testid="ai-add-key">
           <fieldset className="grid gap-1.5">
             <Label htmlFor="ai-provider">1. Provider</Label>
             <NativeSelect id="ai-provider" name="provider" value={provider} onChange={(e) => {
@@ -141,10 +150,10 @@ export function AiAssistant({ presets, saved, usage, courseDefault }: { presets:
             <p className="text-xs text-ink-3">Test the key to load the provider&apos;s model list; leave the model empty to use the default.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" formAction={runTest} variant="outline" disabled={testing || apiKey.length === 0} data-testid="ai-test-key">
+            <Button type="submit" data-intent="test" variant="outline" disabled={testing || apiKey.length === 0} data-testid="ai-test-key">
               {testing ? "Testing…" : "Test key"}
             </Button>
-            <Button type="submit" disabled={saving || apiKey.length === 0} data-testid="ai-save-key">
+            <Button type="submit" data-intent="save" disabled={saving || apiKey.length === 0} data-testid="ai-save-key">
               Save key
             </Button>
           </div>

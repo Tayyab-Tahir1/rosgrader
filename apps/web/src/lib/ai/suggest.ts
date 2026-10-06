@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelBusy, isModelRetired, isModelUnavailable, isUnlistedModelRefusal, listModels, modelSupportsVision } from "./providers";
+import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelBusy, isModelRetired, isModelUnavailable, isUnlistedModelRefusal, keyProviderMismatch, listModels, modelSupportsVision } from "./providers";
 import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, parseAnswer, type Suggestion } from "./prompt";
 import type { RedactionContext } from "./redact";
 import { finishUsage, reserveUsage, resolveAiKey, setAiModel } from "./vault";
@@ -42,6 +42,9 @@ export async function requestSuggestions(
   const now = deps.now ?? new Date();
   if (input.rows.length === 0) throw new DomainError("no_rows", "Nothing needs you right now — every row has an answer.");
   const key = resolveAiKey(db, input.userId, input.provider);
+  // S34: a key saved under the wrong provider only ever earns a bare HTTP 400 — say what is wrong instead
+  const mismatch = keyProviderMismatch(key.provider, key.apiKey, "saved");
+  if (mismatch) throw new DomainError("key_mismatch", mismatch);
   let model = key.model;
   const wantImages = (input.sendScreenshots ?? false) && input.screenshots.length > 0;
   const result: SuggestResult = { suggestions: [], narrative: null, rejected: 0, trimmed: [], provider: key.provider, model, modelSwitch: null, imagesSent: 0, usage: { promptTokens: 0, completionTokens: 0, requests: 0 } };
