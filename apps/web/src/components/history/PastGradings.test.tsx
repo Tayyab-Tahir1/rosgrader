@@ -31,11 +31,23 @@ describe("PastGradings", () => {
     expect(head).toHaveTextContent("Imported · earlier grading");
     expect(head.querySelector("[title]")).toHaveAttribute("title", "Imported (responses sheet)");
     expect(head.nextElementSibling).toHaveTextContent("To the student: Good structure.");
-    expect(container.querySelector("details")).not.toHaveAttribute("open");
+    expect(list.querySelector("li details")).not.toHaveAttribute("open");
     expect(list).toHaveTextContent("To the student: Good structure.");
     expect(list).toHaveTextContent("<script>alert(1)</script>");
     expect(container.querySelector("script, b")).toBeNull();
     expect(screen.queryByTestId("past-grading-teachers")).toBeNull();
+  });
+
+  it("S34: the section starts collapsed to its header — the count and the newest grade — and opens on a click", () => {
+    render(<PastGradings items={[g({ id: 2, grade: 80, when: "20 Mar 09:00", latest: true }), g()]} />);
+    const section = screen.getByTestId("past-gradings").querySelector("details")!;
+    const toggle = screen.getByTestId("past-gradings-toggle");
+    expect(section).not.toHaveAttribute("open");
+    expect(toggle).toHaveTextContent("Past gradings 2");
+    expect(toggle).toHaveTextContent("latest 80 points · 20 Mar 09:00");
+    expect(screen.getByRole("heading", { name: /Past gradings/ })).toBeInTheDocument();
+    toggle.click();
+    expect(section).toHaveAttribute("open");
   });
 
   it("shows the teachers' comment only when the admin copy carries it; nothing when empty", () => {

@@ -243,6 +243,10 @@ test("3. a grader with the student allocated now sees it while reviewing; the ad
   const past = page.getByTestId("past-gradings");
   await expect(past.or(openAnyway)).toBeVisible();
   if (await openAnyway.isVisible()) await openAnyway.click();
+  // collapsed to its header until opened (S34)
+  await expect(past.getByTestId("past-grading-head").first()).toBeHidden();
+  await past.getByTestId("past-gradings-toggle").click();
+  await expect(past.getByTestId("past-grading-head").first()).toBeVisible();
   await expect(past).toContainText("72.50 points");
   await expect(past.getByTitle("Imported (responses sheet)").first()).toContainText("Imported");
   await expect(past).toContainText("To the student: Synthetic comment to the student.");
