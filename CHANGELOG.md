@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.2 — 2026-10-06
+
+### Features
+
+- mark a notification read on click and group them by date
+- collapse past gradings on the student page
+
+### Fixes
+
+- say how to renew a Moodle key without the Security keys page
+- keep the AI key under the provider it was tested with
+
 ## v1.1.1 — 2026-10-06
 
 No user-facing changes.
