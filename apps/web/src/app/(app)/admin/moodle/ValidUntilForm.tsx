@@ -11,7 +11,7 @@ export function ValidUntilForm({ current, estimated }: { current: string; estima
   const [state, action, pending] = useActionState<ValidUntilState, FormData>(setValidUntilAction, {});
   return (
     <form action={action} className="grid max-w-md gap-1.5" aria-label="Moodle key expiry">
-      <Label htmlFor="validUntil">Valid until, as shown in Moodle → Preferences → Security keys</Label>
+      <Label htmlFor="validUntil">Valid until — optional, only if your Moodle shows it under Preferences → Security keys</Label>
       <div className="flex flex-wrap gap-2">
         <Input id="validUntil" name="validUntil" type="date" defaultValue={estimated ? "" : current} required className="w-44" />
         <Button type="submit" name="intent" value="date" size="sm" variant="outline" disabled={pending}>
