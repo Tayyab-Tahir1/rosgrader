@@ -15,7 +15,7 @@ import { loadScores, scoreKey } from "./repo";
 import { updateTaskSettings } from "./settings";
 import { SheetsApiError } from "@/lib/google/sheets";
 import { appendGradeToSheet, findGradeRow, SENDING_STALE_MS, type SheetsPort, sheetRetryable } from "./sheet-append";
-import { currentGrade, loadGradeDraft, olderSheetNotice, saveGrade, saveGradeDraft } from "./save";
+import { currentGrade, identityAnswers, loadGradeDraft, olderSheetNotice, saveGrade, saveGradeDraft } from "./save";
 import { assignFixtureRubric } from "./testing/rubric";
 import { markApproved } from "@/lib/review/testing";
 
@@ -446,6 +446,69 @@ describe("grade save", () => {
       sheet.setMode("ok");
       expect(await appendGradeToSheet(db, r.grade.id, sheet.p, new Date(t0.getTime() + SENDING_STALE_MS + 1))).toEqual({ status: "appended", sheetRow: 2 });
       expect(sheet.rows).toHaveLength(1);
+    });
+  });
+
+  describe("S35: a Grader dropdown of names (Task 3.2)", () => {
+    const setUp = () => {
+      const course = db.select().from(courses).get()!;
+      const t = makeTask(db, course.id, "Task 3.2", 32, new Date("2026-10-01T10:00:00Z"));
+      const versionId = assignFixtureRubric(db, A(), t.id, "task-3.2");
+      const rubric = getVersionForGrading(db, A(), versionId);
+      // the fixture's Student number item lists codes: give the student one of them
+      const studentUnit = unitsOf(rubric).find((u) => u.role === "student_code")!;
+      db.update(students).set({ code: studentUnit.options[0].label }).where(eq(students.id, w.studentId)).run();
+      makeSubmission(db, t.id, w.studentId, { at: new Date("2026-09-30T12:00:00Z"), late: false });
+      const graderKey = unitsOf(rubric).find((u) => u.role === "grader_code")!.key;
+      return { taskId: t.id, versionId, rubric, graderKey };
+    };
+
+    it("files the grade under the grader's name option, not the first option, when the list has no codes", () => {
+      const x = setUp();
+      makeAllocation(db, x.taskId, w.studentId, w.g.id);
+      const r = saveGrade(db, G(), { taskId: x.taskId, studentId: w.studentId, answers: complete(x.rubric), rubricVersionId: x.versionId });
+      expect(r.grade.answers[x.graderKey]).toBe("Grader Alpha");
+    });
+
+    it("a grader without a code is matched by name too", () => {
+      const x = setUp();
+      db.update(users).set({ graderCode: null }).where(eq(users.id, w.g.id)).run();
+      makeAllocation(db, x.taskId, w.studentId, w.g.id);
+      const r = saveGrade(db, G(), { taskId: x.taskId, studentId: w.studentId, answers: complete(x.rubric), rubricVersionId: x.versionId });
+      expect(r.grade.answers[x.graderKey]).toBe("Grader Alpha");
+    });
+
+    it("a grader the list doesn't name is told so, and nothing is saved", () => {
+      const x = setUp();
+      db.update(users).set({ graderCode: "900003" }).where(eq(users.id, w.other.id)).run();
+      makeAllocation(db, x.taskId, w.studentId, w.other.id);
+      const O = { id: w.other.id, role: "grader" as const };
+      expect(() => saveGrade(db, O, { taskId: x.taskId, studentId: w.studentId, answers: complete(x.rubric), rubricVersionId: x.versionId })).toThrow(
+        "You aren't on this sheet's “Grader” list — an admin can add the name under Grading sheets",
+      );
+      expect(db.select().from(grades).all()).toEqual([]);
+    });
+
+    it("identityAnswers: a full name, else the one option that is a word of it; codes still come first", () => {
+      const x = setUp();
+      const withOptions = (labels: string[]): Rubric =>
+        ({
+          ...x.rubric,
+          sections: x.rubric.sections.map((sec) => ({
+            ...sec,
+            items: sec.items.map((i) => ("role" in i && i.role === "grader_code" ? { ...i, options: labels.map((label, n) => ({ id: `o${n}`, label, points: 0 })) } : i)),
+          })),
+        }) as Rubric;
+      const firstNames = withOptions(["Laura", "Tayyab", "Ivan"]);
+      expect(identityAnswers(firstNames, { graderCode: "256962", fullName: "Tayyab Tahir" }, null)[x.graderKey]).toBe("Tayyab");
+      expect(identityAnswers(firstNames, { graderCode: null, fullName: "ivan" }, null)[x.graderKey]).toBe("Ivan");
+      // no match: the bare code (refused on save), never a look-alike or the first option
+      expect(identityAnswers(firstNames, { graderCode: "256962", fullName: "Juhan Tamm" }, null)[x.graderKey]).toBe("256962");
+      expect(identityAnswers(firstNames, { graderCode: null, fullName: "Juhan Tamm" }, null)[x.graderKey]).toBeUndefined();
+      // two options both a word of the name: ambiguous, so not guessed
+      expect(identityAnswers(withOptions(["Tayyab", "Tahir"]), { graderCode: "256962", fullName: "Tayyab Tahir" }, null)[x.graderKey]).toBe("256962");
+      // a list of codes still matches the code first
+      expect(identityAnswers(withOptions(["256962 — T. Tahir", "Tayyab"]), { graderCode: "256962", fullName: "Tayyab Tahir" }, null)[x.graderKey]).toBe("256962 — T. Tahir");
     });
   });
 });

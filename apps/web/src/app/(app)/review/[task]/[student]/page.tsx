@@ -229,7 +229,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
         if (key && ev) evidenceByKey[key] = { path: ev.path, line: ev.line ?? null, excerpt: ev.excerpt ?? null };
       }
     }
-    const identity = identityAnswers(rubric, user.graderCode, student.code);
+    const identity = identityAnswers(rubric, user, student.code);
     const draft = canGrade && !current ? loadGradeDraft(db, user.id, taskId, studentId) : undefined;
     const initial: Answers = current ? (current.answers as Answers) : seedAnswers(rubric, auto, { ...((draft?.answers as Answers) ?? {}), ...identity });
     const graderName = current ? currentGrade(db, taskId, studentId)?.graderName : null;

@@ -21,27 +21,56 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export const DRAFT_MAX_BYTES = 256 * 1024;
 
-/** Units the app fills itself: the grader's code and the student's code. */
-export function identityAnswers(rubric: Rubric, graderCode: string | null, studentCode: string | null): Answers {
+/** Who the grade is filed under: their code, and their name for a sheet whose Grader item lists names. */
+export interface IdentityGrader {
+  graderCode: string | null;
+  fullName: string | null;
+}
+
+/** Units the app fills itself: the grader's code (or name option) and the student's code. */
+export function identityAnswers(rubric: Rubric, grader: IdentityGrader | null, studentCode: string | null): Answers {
   const out: Answers = {};
   for (const u of unitsOf(rubric)) {
-    if (u.role === "grader_code" && graderCode) out[u.key] = identityValue(u, graderCode);
-    if (u.role === "student_code" && studentCode) out[u.key] = identityValue(u, studentCode);
+    const value = u.role === "grader_code" ? graderValue(u, grader) : u.role === "student_code" && studentCode ? identityValue(u, studentCode) : null;
+    if (value) out[u.key] = value;
   }
   return out;
 }
 
+const words = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const fold = (s: string) => s.normalize("NFKC").trim().toLocaleLowerCase("et");
+
+/** The one option that is the code, else the one label that has the code as a whole word ("900001 — Jane Doe"). */
+function codeOption(u: Unit, code: string): string | null {
+  const exact = u.options.find((o) => o.label.trim() === code);
+  if (exact) return exact.label;
+  const tokens = u.options.filter((o) => words(o.label).includes(code));
+  return tokens.length === 1 ? tokens[0].label : null;
+}
+
+/** The one option that is the grader's full name, else the one that is a single word of it ("Tayyab"). */
+function nameOption(u: Unit, fullName: string | null): string | null {
+  if (!fullName?.trim()) return null;
+  const full = u.options.filter((o) => fold(o.label) === fold(fullName));
+  if (full.length === 1) return full[0].label;
+  const parts = new Set(words(fullName).map(fold));
+  const part = u.options.filter((o) => parts.has(fold(o.label)));
+  return part.length === 1 ? part[0].label : null;
+}
+
 /**
- * Dropdown identity items (Task 3.2) need one of their own options: the label that is the code, else the one
- * label that has the code as a whole token ("900001 — Jane Doe"). Anything else stays the bare code, which
+ * Dropdown identity items need one of their own options. Anything unmatched stays the bare code, which
  * `validateAnswers` then refuses as an unknown option rather than filing the grade under a look-alike.
  */
 function identityValue(u: Unit, code: string): string {
-  if (u.options.length === 0) return code;
-  const exact = u.options.find((o) => o.label.trim() === code);
-  if (exact) return exact.label;
-  const tokens = u.options.filter((o) => o.label.split(/[^\p{L}\p{N}]+/u).includes(code));
-  return tokens.length === 1 ? tokens[0].label : code;
+  return u.options.length === 0 ? code : (codeOption(u, code) ?? code);
+}
+
+/** S35: a Grader dropdown may list codes or names (Task 3.2 lists first names); a text item takes the code. */
+function graderValue(u: Unit, grader: IdentityGrader | null): string | null {
+  if (!grader) return null;
+  if (u.options.length === 0) return grader.graderCode;
+  return (grader.graderCode ? codeOption(u, grader.graderCode) : null) ?? nameOption(u, grader.fullName) ?? grader.graderCode;
 }
 
 export interface SaveCounts {
@@ -133,11 +162,21 @@ export function saveGradeIn(tx: Tx, actor: Actor, input: SaveGradeInput, now = n
     const grader = existing && existing.graderId !== user.id ? tx.select().from(users).where(eq(users.id, existing.graderId)).get() : user;
     if (!grader) throw new DomainError("grader_not_found", "The grader of this grade no longer exists");
     const identityUnits = unitsOf(rubric).filter((u) => u.role === "grader_code" || u.role === "student_code");
-    if (identityUnits.some((u) => u.role === "grader_code") && !grader.graderCode) {
-      throw new DomainError(
-        "no_grader_code",
-        grader.id === user.id ? "Set your grader code in your profile first — it goes on every grade" : `${grader.fullName} has no grader code — set it under Graders first`,
-      );
+    const identity = identityAnswers(rubric, grader, student.code);
+    for (const u of identityUnits.filter((x) => x.role === "grader_code")) {
+      const value = own(identity, u.key);
+      if (value === undefined) {
+        throw new DomainError(
+          "no_grader_code",
+          grader.id === user.id ? "Set your grader code in your profile first — it goes on every grade" : `${grader.fullName} has no grader code — set it under Graders first`,
+        );
+      }
+      if (u.options.length > 0 && !u.options.some((o) => o.label === value)) {
+        throw new DomainError(
+          "grader_not_on_sheet",
+          `${grader.id === user.id ? "You aren't" : `${grader.fullName} isn't`} on this sheet's “${u.title}” list — an admin can add the name under Grading sheets`,
+        );
+      }
     }
     if (identityUnits.some((u) => u.role === "student_code") && !student.code) {
       throw new DomainError("no_student_code", "This student has no student code yet — sync the course or set it under Students first");
@@ -145,7 +184,7 @@ export function saveGradeIn(tx: Tx, actor: Actor, input: SaveGradeInput, now = n
     // App-filled keys: whatever was posted for them is dropped, then the app's values go in.
     const answers: Record<string, unknown> = { ...input.answers };
     for (const u of identityUnits) delete answers[u.key];
-    Object.assign(answers, identityAnswers(rubric, grader.graderCode, student.code));
+    Object.assign(answers, identity);
     const check = validateAnswers(rubric, answers);
     if (!check.ok) {
       const parts = [

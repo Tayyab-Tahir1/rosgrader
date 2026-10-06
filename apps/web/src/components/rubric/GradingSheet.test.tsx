@@ -167,6 +167,16 @@ describe("GradingSheet — complete mode", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Needs you/ }));
     expect(screen.getAllByTestId("sheet-unit").map((e) => e.dataset.unitKey)).not.toContain(grader.key);
   });
+
+  it("S35: a dropdown value the list lacks shows as itself, not as the first option", () => {
+    const markers = unit("Visual markers on wheels");
+    render(<Harness initial={{ ...complete(), [markers.key]: "256962" }} />);
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    const select = within(rowOf(markers.key)).getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).toBe("256962");
+    expect(select.selectedOptions[0]).toHaveTextContent("256962 — not on this list");
+    expect(screen.getByTestId("sheet-submit")).toBeDisabled();
+  });
 });
 
 describe("GradingSheet — view mode", () => {
