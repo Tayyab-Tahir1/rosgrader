@@ -648,7 +648,7 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   3. Admin → Users → "Email set-up links" and "Resend them".
   4. Clear the revoked and expired invites.
 
-## 2026-10-06 — S34 AI key form, collapsible past gradings, notifications click-to-read and grouping, Moodle renewal wording — released as v1.1.1
+## 2026-10-06 — S34 AI key form, collapsible past gradings, notifications click-to-read and grouping, Moodle renewal wording — merged (PR #49), released as v1.1.2
 - **Why:**
   - An AI suggestion answered "The provider returned HTTP 400." The lab's `ai_usage` and audit rows showed a key tested
     as OpenAI (07:31:53Z) but saved as Gemini (07:32:20Z), with the model `gpt-6-luna`. Cause: React 19 resets a form
@@ -677,5 +677,22 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   and typecheck clean; build ✓; full `npm run test:e2e` 144 + 8 + 13 ✓ (before the wording change), then
   `password.spec.ts` 13 ✓ after it. A code-reviewer pass found nothing critical or high; its medium and low points
   were applied.
-- **User action on lab:** `rosgrader --update v1.1.1`. Then, in Profile → AI assistant, delete the Gemini key that
+- **User action on lab:** `rosgrader --update v1.1.2` (v1.1.1 was tagged before PR #49 merged and holds no changes). Then, in Profile → AI assistant, delete the Gemini key that
   holds the OpenAI key and add it again (the quick setup detects the provider).
+
+## 2026-10-06 — S35 a Grader dropdown of names (Task 3.2)
+- **Why:** grading the one Task 3.2 student, the sheet showed "Laura" as grader and refused Submit ("Some answers
+  don't match the sheet's options"). On the lab, the Task 3.2 sheet's Grader item is a dropdown of first names
+  (Laura, Bauka, Idris, Youcef, Tayyab, Ivan, Juhan, Dimitris). `identityAnswers` matched only grader codes, so it
+  stored the bare code `256962`, which isn't an option. The browser then showed the first option, and validation
+  refused the value. Graders without a code (Ivan, Dimitris) were refused outright. The Student number item matched.
+- **Built:**
+  - `identityAnswers` takes the grader (code and full name). A Grader dropdown takes the option for the code first,
+    then the option equal to the full name, then the one option that is a single word of it ("Tayyab" for
+    "Tayyab Tahir"). Ambiguous or missing matches are never guessed.
+  - `saveGrade` refuses a grader the list doesn't name with "You aren't on this sheet's “Grader” list — an admin can
+    add the name under Grading sheets", and no longer needs a code when the name matches.
+  - A dropdown value that isn't on the list shows as "<value> — not on this list" instead of the first option.
+- **Evidence:** 5 new tests: save under the name option, no code but a matching name, an unnamed grader refused,
+  `identityAnswers` matching rules, and the off-list display. The display test showed the first option ("On both
+  wheels") without the fix. Unit 2119 ✓; lint and typecheck clean; build ✓; full `npm run test:e2e` 144 + 8 + 13 ✓.
