@@ -130,11 +130,14 @@ function OptionChips({ unit, name, labelId, value, readOnly, showPoints, onChang
 }
 
 function DropdownControl({ unit, name, labelId, value, readOnly, onChange }: ControlProps) {
+  const current = typeof value === "string" ? value : "";
+  // S35: a value the list lacks is shown as itself — a browser would otherwise show the first option ("Laura")
+  const offList = current !== "" && !unit.options.some((o) => o.label === current);
   return (
     <NativeSelect
       id={name}
       aria-labelledby={labelId}
-      value={typeof value === "string" ? value : ""}
+      value={current}
       disabled={readOnly}
       onChange={(e) => onChange(e.target.value)}
       className="w-full max-w-sm"
@@ -142,6 +145,11 @@ function DropdownControl({ unit, name, labelId, value, readOnly, onChange }: Con
       <option value="" disabled>
         Choose…
       </option>
+      {offList && (
+        <option value={current} disabled>
+          {current} — not on this list
+        </option>
+      )}
       {unit.options.map((o) => (
         <option key={o.label} value={o.label}>
           {o.label}
