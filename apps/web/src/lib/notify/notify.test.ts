@@ -5,7 +5,7 @@ import { mailOutbox, notifications, users } from "@/lib/db/schema";
 import { makeCourse, makeStudents, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { renderQueued } from "@/lib/mail/outbox";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { listNotifications, markAllRead, unreadCount } from "./inbox";
+import { listNotifications, markAllRead, openNotification, unreadCount } from "./inbox";
 import { EMAIL_KINDS } from "./kinds";
 import { notify } from "./notify";
 import { emailEnabled, emailPrefsOf, setEmailPref } from "./prefs";
@@ -205,5 +205,36 @@ describe("inbox", () => {
     markAllRead(db, w.grader.id, T0);
     expect(unreadCount(db, w.grader.id)).toBe(0);
     expect(unreadCount(db, other.id)).toBe(2);
+  });
+
+  it("S34: opening one notification marks only that one read and leads to its page", () => {
+    const w = world();
+    const other = makeUser(db, "grader", "Grader B", "gb@example.test");
+    notify(db, { kind: "assigned", taskId: w.task.id, actionKey: "run:8", actorId: w.admin.id, counts: new Map([[w.grader.id, 1]]) }, T0);
+    notify(db, { kind: "assigned", taskId: w.task.id, actionKey: "run:9", actorId: w.admin.id, counts: new Map([[w.grader.id, 1]]) }, new Date(T0.getTime() + 1000));
+    const [newest, older] = listNotifications(db, w.grader.id);
+    const later = new Date(T0.getTime() + 5000);
+    // someone else's id, an unknown one and a malformed one change nothing
+    expect(openNotification(db, other.id, newest.id, later)).toBe("/notifications");
+    expect(openNotification(db, w.grader.id, 99_999, later)).toBe("/notifications");
+    expect(openNotification(db, w.grader.id, Number.NaN, later)).toBe("/notifications");
+    expect(unreadCount(db, w.grader.id)).toBe(2);
+
+    expect(openNotification(db, w.grader.id, newest.id, later)).toBe(`/queue/${w.task.id}`);
+    const after = listNotifications(db, w.grader.id);
+    expect(after.find((n) => n.id === newest.id)!.readAt).toEqual(later);
+    expect(after.find((n) => n.id === older.id)!.readAt).toBeNull();
+    expect(unreadCount(db, w.grader.id)).toBe(1);
+    // opening it again keeps the first read time
+    openNotification(db, w.grader.id, newest.id, new Date(T0.getTime() + 9000));
+    expect(listNotifications(db, w.grader.id).find((n) => n.id === newest.id)!.readAt).toEqual(later);
+  });
+
+  it("S34: an unsafe stored link still leads only back to the list", () => {
+    const w = world();
+    db.insert(notifications).values({ userId: w.grader.id, kind: "assigned", payload: { title: "t", body: "b", link: "//evil.example" }, dedupeKey: "unsafe", createdAt: T0 }).run();
+    const [n] = listNotifications(db, w.grader.id);
+    expect(openNotification(db, w.grader.id, n.id, T0)).toBe("/notifications");
+    expect(unreadCount(db, w.grader.id)).toBe(0);
   });
 });

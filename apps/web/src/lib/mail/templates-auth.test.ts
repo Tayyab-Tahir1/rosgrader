@@ -63,8 +63,10 @@ describe("S33 mail templates", () => {
     expect(renderTemplate("moodle_access", { kind: "expired", link: `${base}/admin/moodle` }).subject).toBe("Your Moodle connection expired — reconnect");
     const estimated = renderTemplate("moodle_access", { kind: "aging", link: `${base}/admin/moodle`, expiresBy: "2026-12-20T08:00:00.000Z", estimated: true }).text;
     expect(estimated).toContain("Your Moodle key expires around 20 December 2026 (estimated).");
-    expect(estimated).toContain("Preferences → Security keys, reset or remove the key next to 'Moodle mobile web service', then connect again");
-    expect(estimated).toContain("this also signs your Moodle phone app out");
+    // S34: reconnecting after expiry is the way; the Security keys page is optional (many accounts lack it)
+    expect(estimated).toContain("Moodle makes a new key only once this one expires");
+    expect(estimated).toContain("only if your Moodle has Preferences → Security keys; many accounts don't");
+    expect(estimated).toContain("This also signs your Moodle phone app out");
     expect(renderTemplate("moodle_access", { kind: "aging", link: `${base}/admin/moodle`, expiresBy: "2026-12-20T08:00:00.000Z", estimated: false }).text).toContain("(as Moodle shows)");
   });
 

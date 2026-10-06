@@ -222,17 +222,20 @@ const MOODLE_ACCESS_TEXT = {
     paragraphs: ["Submissions are still not synced for any grader, because no admin has a working Moodle connection.", "One admin needs to reconnect Moodle in Admin → Moodle connection."],
   },
   aging: {
-    subject: "Renew your Moodle key now — it takes a minute and avoids a gap for graders",
-    paragraphs: ["Your Moodle key expires soon. Renew it before graders notice."],
+    subject: "Your Moodle key expires soon — be ready to connect again",
+    paragraphs: ["Your Moodle key expires soon. Connect again when it does, so graders don't notice a gap."],
   },
 } as const;
 
-/** Moodle reuses a still-valid key, so a plain reconnect brings back the same expiry: the key must be reset first. */
+/**
+ * Moodle reuses a still-valid key, so a plain reconnect brings back the same expiry. Early renewal needs the Security
+ * keys page, which many accounts (TalTech teachers among them) don't have: for them, reconnecting after expiry is the way.
+ */
 function agingParagraphs(expiresBy: string, estimated: boolean): string[] {
   return [
     `Your Moodle key expires around ${fmtDay(expiresBy)} (${estimated ? "estimated" : "as Moodle shows"}).`,
-    "To renew it: in Moodle open Preferences → Security keys, reset or remove the key next to 'Moodle mobile web service', then connect again in ROSGrader → Admin → Moodle connection.",
-    "Note: this also signs your Moodle phone app out.",
+    "Moodle makes a new key only once this one expires. ROSGrader emails you then: connect again in ROSGrader → Admin → Moodle connection, which takes a minute and gives a fresh 12 weeks.",
+    "To renew early instead (only if your Moodle has Preferences → Security keys; many accounts don't): reset or remove the key next to 'Moodle mobile web service' there, then connect again. This also signs your Moodle phone app out.",
   ];
 }
 

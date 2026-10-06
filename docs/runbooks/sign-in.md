@@ -71,8 +71,11 @@ does not extend it). So **connecting again before the key expires brings back th
 - ROSGrader notices this ("same key") and keeps the key's first-seen date. It estimates the expiry as first seen +
   `ROSGRADER_MOODLE_TOKEN_DAYS` (default 84), or uses the date the admin entered from Moodle (Preferences → Security
   keys shows "Valid until"). The admin is reminded 14 days before.
-- **To renew early:** in Moodle open **Preferences → Security keys**, reset or remove the key next to "Moodle mobile
-  web service", then connect again in ROSGrader → Admin → Moodle connection. This also signs your Moodle phone app
-  out (sign in there again).
-- **After deploying v1.1.0:** check the key's "Valid until" in Moodle and enter it in Admin → Moodle connection, or
-  renew it as above for a fresh 12 weeks.
+- **Renewal:** when the key expires, ROSGrader notifies and emails the admin; connecting again in Admin → Moodle
+  connection then gives a fresh key. Many accounts (TalTech teachers included) have **no Security keys page**
+  (`user/managetoken.php` shows only with RSS enabled or the `moodle/webservice:createtoken` capability), so they
+  can't renew early and can't read "Valid until" — the estimate stands.
+- **To renew early (only if your Moodle has Preferences → Security keys):** reset or remove the key next to "Moodle
+  mobile web service", then connect again. This also signs your Moodle phone app out (sign in there again).
+- **After deploying v1.1.0:** if your Moodle shows Security keys, enter the key's "Valid until" in Admin → Moodle
+  connection (or renew it as above); otherwise nothing to do.

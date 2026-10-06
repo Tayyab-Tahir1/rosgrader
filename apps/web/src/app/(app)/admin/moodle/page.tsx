@@ -66,8 +66,9 @@ export default async function MoodleConnectionPage({ searchParams }: PageProps<"
       )}
       {same === "1" && mine && (
         <p role="status" data-testid="moodle-same-token" className="mx-5 mt-4 rounded-[var(--panel-radius)] border border-warn/50 bg-warn-bg px-3 py-2 text-[0.8125rem]">
-          Moodle gave back your existing key — it still expires around {formatDate(mine.expiresBy)}. To get a fresh 12 weeks: in Moodle open
-          Preferences → Security keys, reset the key next to “Moodle mobile web service”, then connect again.
+          Moodle gave back your existing key — it still expires around {formatDate(mine.expiresBy)}. Moodle makes a new key only once this one
+          expires; ROSGrader then tells you to connect again. Only if your Moodle shows Preferences → Security keys (many accounts don&apos;t) can you
+          renew early: reset the key next to “Moodle mobile web service” there, then connect again.
         </p>
       )}
       {disconnected === "1" && (
@@ -114,9 +115,9 @@ export default async function MoodleConnectionPage({ searchParams }: PageProps<"
               </dl>
               {mine && <ValidUntilForm current={tallinnDateInputValue(mine.expiresBy)} estimated={mine.estimated} />}
               <p className="max-w-xl text-xs text-ink-3">
-                Moodle reuses a key that still works, so reconnecting alone doesn&apos;t extend it. For a fresh key: in Moodle open Preferences →
-                Security keys, reset the key next to “Moodle mobile web service”, then connect again. Resetting it also signs the Moodle phone
-                app out.
+                Moodle reuses a key that still works, so reconnecting alone doesn&apos;t extend it. When it expires, ROSGrader notifies and emails you:
+                connect again here for a fresh 12 weeks. Only if your Moodle shows Preferences → Security keys (many accounts don&apos;t) can you renew
+                early: reset the key next to “Moodle mobile web service”, then connect again. That also signs the Moodle phone app out.
               </p>
               <form action={disconnectAction}>
                 <Button type="submit" variant="destructive" size="sm">

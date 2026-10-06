@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DomainError } from "@/lib/auth/types";
-import { AiProviderError, classifyAiFailure, detectProvider, presetBaseUrlOverride, resolveBaseUrl } from "./providers";
+import { AiProviderError, classifyAiFailure, detectProvider, keyProviderMismatch, presetBaseUrlOverride, resolveBaseUrl } from "./providers";
 
 describe("detectProvider", () => {
   it.each([
@@ -19,6 +19,21 @@ describe("detectProvider", () => {
 
   it("checks sk-or- before sk- so OpenRouter keys are never sent to OpenAI", () => {
     expect(detectProvider("sk-or-anything-at-all")).toBe("openrouter");
+  });
+});
+
+describe("keyProviderMismatch", () => {
+  it("refuses a recognisable key under another preset (S34: an OpenAI key was saved as Gemini)", () => {
+    expect(keyProviderMismatch("gemini", "sk-proj-fake0000000000000000000000")).toBe(
+      "This looks like an OpenAI key, but Google Gemini is selected. Choose OpenAI as the provider, or paste a Google Gemini key.",
+    );
+    expect(keyProviderMismatch("openai", "sk-or-v1-fake0000000000000000000000")).toMatch(/OpenRouter key, but OpenAI is selected/);
+  });
+
+  it("accepts a matching or unrecognisable key, and anything on a custom server", () => {
+    expect(keyProviderMismatch("gemini", "AIzaSyFAKE0000000000000000000000000000")).toBeNull();
+    expect(keyProviderMismatch("groq", "fake-key-1234567890-abcdef")).toBeNull();
+    expect(keyProviderMismatch("custom", "sk-proj-fake0000000000000000000000")).toBeNull();
   });
 });
 

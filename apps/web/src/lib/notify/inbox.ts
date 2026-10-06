@@ -26,6 +26,8 @@ export interface InboxItem {
   readAt: Date | null;
 }
 
+const safeLink = (link: string) => (APP_PATH.test(link) ? link : "/notifications");
+
 /** A user's own notifications, newest first (`/notifications`). */
 export function listNotifications(db: Pick<Db, "select">, userId: number, limit = INBOX_LIMIT): InboxItem[] {
   return db
@@ -41,7 +43,7 @@ export function listNotifications(db: Pick<Db, "select">, userId: number, limit 
       title: n.payload.title,
       body: n.payload.body,
       // stored links are app paths; anything else is never rendered as a link target
-      link: APP_PATH.test(n.payload.link) ? n.payload.link : "/notifications",
+      link: safeLink(n.payload.link),
       createdAt: n.createdAt,
       readAt: n.readAt,
     }));
@@ -63,4 +65,20 @@ export function markAllRead(db: Pick<Db, "update">, userId: number, now: Date = 
     .set({ readAt: now })
     .where(and(eq(notifications.userId, userId), isNull(notifications.readAt)))
     .run();
+}
+
+/**
+ * A click on one notification (S34): marks it read — only one the user may see — and returns where it leads, a plain
+ * app path. An unknown, foreign or hidden id changes nothing and leads back to the list.
+ */
+export function openNotification(db: Pick<Db, "select" | "update">, userId: number, id: number, now: Date = new Date()): string {
+  if (!Number.isSafeInteger(id) || id < 1) return "/notifications";
+  const row = db
+    .select({ payload: notifications.payload, readAt: notifications.readAt })
+    .from(notifications)
+    .where(and(visible(db, userId), eq(notifications.id, id)))
+    .get();
+  if (!row) return "/notifications";
+  if (!row.readAt) db.update(notifications).set({ readAt: now }).where(and(eq(notifications.id, id), eq(notifications.userId, userId))).run();
+  return safeLink(row.payload.link);
 }

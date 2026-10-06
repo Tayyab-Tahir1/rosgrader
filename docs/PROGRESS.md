@@ -647,3 +647,35 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
      enter its "Valid until".
   3. Admin → Users → "Email set-up links" and "Resend them".
   4. Clear the revoked and expired invites.
+
+## 2026-10-06 — S34 AI key form, collapsible past gradings, notifications click-to-read and grouping, Moodle renewal wording — released as v1.1.1
+- **Why:**
+  - An AI suggestion answered "The provider returned HTTP 400." The lab's `ai_usage` and audit rows showed a key tested
+    as OpenAI (07:31:53Z) but saved as Gemini (07:32:20Z), with the model `gpt-6-luna`. Cause: React 19 resets a form
+    after its `action`/`formAction` runs, and the reset put the controlled Provider list back on its first option
+    (Gemini) while the state kept OpenAI. "Save key" then sent the OpenAI key as Gemini. Reproduced in jsdom and in
+    Chromium. Gemini's bad-key error comes as a JSON array, so the detail was dropped and only "HTTP 400" was shown.
+  - The user asked for a collapsible "Past gradings" section on the student page, click-to-read notifications, and
+    notifications organised into collapsible date groups.
+  - The Moodle "Security keys" page (`user/managetoken.php`) doesn't exist for TalTech teachers, so the renewal
+    instructions were wrong.
+- **Built:**
+  - Profile → AI assistant → More options submits by hand (`onSubmit` + `startTransition`), so nothing resets. Test is
+    the default when the submitter can't be named.
+  - `keyProviderMismatch` refuses a recognisable key under another preset at Test and Save. Suggestions name a saved
+    mismatched key before calling the provider.
+  - `httpFailure` reads array-wrapped error bodies; a 400 that mentions an API key reads "rejected the key".
+  - Past gradings start collapsed to "Past gradings N · latest … · date".
+  - Notification titles link to `/notifications/<id>` (a GET route that marks only the user's own visible notification
+    read and 303s to its safe app path; a plain `<a>`, so no prefetch).
+  - `/notifications` groups by Tallinn day: Today / Yesterday / Earlier this week / one group per month. Recent groups,
+    and older ones with unread items, start open.
+  - The Moodle page, the aging alert and mail, and the runbook now say: reconnect after expiry; renew early only if
+    the Security keys page exists.
+- **Evidence:** new tests for the form reset, key mismatch, Gemini array error, `openNotification` (own, foreign,
+  unknown, unsafe link), period grouping (DST, future, year boundary) and the collapsed section. Unit 2114 ✓; lint
+  and typecheck clean; build ✓; full `npm run test:e2e` 144 + 8 + 13 ✓ (before the wording change), then
+  `password.spec.ts` 13 ✓ after it. A code-reviewer pass found nothing critical or high; its medium and low points
+  were applied.
+- **User action on lab:** `rosgrader --update v1.1.1`. Then, in Profile → AI assistant, delete the Gemini key that
+  holds the OpenAI key and add it again (the quick setup detects the provider).

@@ -10,7 +10,7 @@ import { requestSuggestions, testAiKey } from "./suggest";
 import { assertWithinRateLimit, deleteAiKey, getAiDefaults, hasAiKey, listAiKeys, resolveAiKey, saveAiKey, setAiDefaults, usageSummary } from "./vault";
 
 const TINY = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="; // a real 1×1 PNG
-const KEY = "sk-test-0123456789abcdef-SECRET";
+const KEY = "test-0123456789abcdef-SECRET";
 const T0 = new Date("2026-10-01T10:00:00Z");
 
 /** Synthetic identities: the fixture the redaction tests assert against. */
