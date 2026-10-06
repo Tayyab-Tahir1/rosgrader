@@ -65,7 +65,17 @@ test("Distribute: the grader's bell and notifications page show the new students
   await expect(grader).toHaveURL(/\/notifications$/);
   const item = grader.getByTestId("notification").filter({ hasText: /new students? in Task 3\.1/ }).first();
   await expect(item).toHaveAttribute("data-unread", "true");
-  await grader.getByRole("button", { name: "Mark all read" }).click();
+  // grouped by period, today's group open (S34)
+  await expect(grader.getByTestId("notification-group").first()).toHaveAttribute("open", "");
+  await expect(grader.getByTestId("notification-group").first().locator("summary")).toContainText("Today");
+  // a click on one opens its page and marks that one read (S34)
+  const unread = Number((await grader.getByTestId("notifications-bell").getAttribute("aria-label"))?.match(/(\d+) unread/)?.[1]);
+  await item.getByRole("link").click();
+  await expect(grader).toHaveURL(/\/queue\//);
+  await expect(grader.getByTestId("notifications-bell")).toHaveAttribute("aria-label", unread > 1 ? `Notifications, ${unread - 1} unread` : "Notifications");
+  await grader.goto("/notifications");
+  await expect(item).not.toHaveAttribute("data-unread", "true");
+  if (unread > 1) await grader.getByRole("button", { name: "Mark all read" }).click();
   await expect(grader.getByTestId("notification").first()).not.toHaveAttribute("data-unread", "true");
   await expect(grader.getByTestId("notifications-bell")).toHaveAttribute("aria-label", "Notifications");
   // the queue shows the grade-by date (due date + 7 days by default)
