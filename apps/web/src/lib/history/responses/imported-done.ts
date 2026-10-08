@@ -1,12 +1,21 @@
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
-import { pendingGraders, sheetGradings, submissions, users } from "@/lib/db/schema";
+import { allocations, externalGrades, gradingMarks, pendingGraders, sheetGradings, submissions, users } from "@/lib/db/schema";
 import { UNKNOWN_GRADER } from "./visible";
+import { WORKBOOK_GRADER } from "./workbook-grader";
+
+export { WORKBOOK_GRADER };
 
 /**
  * S27: an imported responses-sheet grading completes the student for that task — "graded (imported)" — unless the
  * current submission is newer than the grading (a resubmission: to do again). An app grade always wins; callers check
  * their own `grades` first. Imported gradings are never published, appended or exported as app grades.
+ *
+ * S39: a student marked Done in the imported grading workbook (Excel) counts the same way when no responses-sheet
+ * grading exists — graded outside the app, e.g. Task 3.2 before the app was used. Its points come from Moodle's grade
+ * history (`external_grades`, refreshed hourly) once Moodle has them; until then the grade is null. A Done mark is
+ * graded whatever comes later, as distribution, the overview and the reminders have always read it (the mark has no
+ * grading time to compare a resubmission with); a resubmission still notifies the holder.
  */
 
 type Reader = Pick<Db, "select">;
@@ -14,6 +23,8 @@ type Reader = Pick<Db, "select">;
 export interface ImportedGrading {
   taskId: number;
   studentId: number;
+  /** S39: the responses sheet, or a Done mark in the grading workbook (points from Moodle). */
+  source: "sheet" | "excel";
   grade: number | null;
   gradedAt: Date;
   /** The user's or workbook name's; never the sheet's email (graders see this). */
@@ -26,6 +37,67 @@ export const importedKey = (taskId: number, studentId: number) => `${taskId}:${s
 
 /** The latest imported grading per (task, student) of `taskIds`, keyed by `importedKey`. */
 export function importedGradings(db: Reader, taskIds: readonly number[]): Map<string, ImportedGrading> {
+  const out = sheetImports(db, taskIds);
+  for (const [key, g] of workbookImports(db, taskIds, out)) out.set(key, g);
+  return out;
+}
+
+function submissionTimes(db: Reader, taskIds: readonly number[]): Map<string, Date | null> {
+  return new Map(
+    db
+      .select({ taskId: submissions.taskId, studentId: submissions.studentId, at: submissions.timemodified })
+      .from(submissions)
+      .where(inArray(submissions.taskId, [...taskIds]))
+      .all()
+      .map((s) => [importedKey(s.taskId, s.studentId), s.at]),
+  );
+}
+
+/** S39: Done marks from the grading workbook that no responses-sheet grading (`sheet`) covers. Named by the holder. */
+function workbookImports(db: Reader, taskIds: readonly number[], sheet: ReadonlyMap<string, ImportedGrading>): Map<string, ImportedGrading> {
+  const out = new Map<string, ImportedGrading>();
+  if (taskIds.length === 0) return out;
+  const marks = db
+    .select()
+    .from(gradingMarks)
+    .where(and(inArray(gradingMarks.taskId, [...taskIds]), eq(gradingMarks.done, true)))
+    .all()
+    .filter((m) => !sheet.has(importedKey(m.taskId, m.studentId)));
+  if (marks.length === 0) return out;
+  const holders = new Map(
+    db
+      .select({ taskId: allocations.taskId, studentId: allocations.studentId, name: users.fullName })
+      .from(allocations)
+      .innerJoin(users, eq(users.id, allocations.graderId))
+      .where(inArray(allocations.taskId, [...taskIds]))
+      .all()
+      .map((a) => [importedKey(a.taskId, a.studentId), a.name]),
+  );
+  const points = new Map(
+    db
+      .select({ taskId: externalGrades.taskId, studentId: externalGrades.studentId, grade: externalGrades.grade })
+      .from(externalGrades)
+      .where(and(inArray(externalGrades.taskId, [...taskIds]), eq(externalGrades.source, "moodle")))
+      .all()
+      .map((g) => [importedKey(g.taskId, g.studentId), g.grade]),
+  );
+  for (const m of marks) {
+    const key = importedKey(m.taskId, m.studentId);
+    out.set(key, {
+      taskId: m.taskId,
+      studentId: m.studentId,
+      source: "excel",
+      grade: points.get(key) ?? null,
+      gradedAt: m.updatedAt,
+      graderName: holders.get(key) ?? WORKBOOK_GRADER,
+      resubmitted: false,
+    });
+  }
+  return out;
+}
+
+
+function sheetImports(db: Reader, taskIds: readonly number[]): Map<string, ImportedGrading> {
   const out = new Map<string, ImportedGrading>();
   if (taskIds.length === 0) return out;
   const rows = db
@@ -37,14 +109,7 @@ export function importedGradings(db: Reader, taskIds: readonly number[]): Map<st
     .orderBy(desc(sheetGradings.gradedAt), desc(sheetGradings.id))
     .all();
   if (rows.length === 0) return out;
-  const modified = new Map(
-    db
-      .select({ taskId: submissions.taskId, studentId: submissions.studentId, at: submissions.timemodified })
-      .from(submissions)
-      .where(inArray(submissions.taskId, [...taskIds]))
-      .all()
-      .map((s) => [importedKey(s.taskId, s.studentId), s.at]),
-  );
+  const modified = submissionTimes(db, taskIds);
   for (const { s, userName, pendingName } of rows) {
     const key = importedKey(s.taskId, s.studentId);
     if (out.has(key)) continue;
@@ -55,6 +120,7 @@ export function importedGradings(db: Reader, taskIds: readonly number[]): Map<st
     out.set(key, {
       taskId: s.taskId,
       studentId: s.studentId,
+      source: "sheet",
       grade: s.grade,
       gradedAt,
       graderName: userName ?? pendingName ?? UNKNOWN_GRADER,

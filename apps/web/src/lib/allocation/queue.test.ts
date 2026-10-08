@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocationDrops, allocations, auditLog, courses, gradeAdjustments, grades, gradingMarks, scoreOverrides, users } from "@/lib/db/schema";
+import { allocationDrops, allocations, auditLog, courses, externalGrades, gradeAdjustments, grades, gradingMarks, scoreOverrides, users } from "@/lib/db/schema";
 import { feedbackHashOf } from "@/lib/review/state";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { eq } from "drizzle-orm";
@@ -128,6 +128,20 @@ describe("grader queue", () => {
     const [ra, rb] = loadQueue(db, actor(w.alpha), w.t2.id);
     expect(ra.similarity).toMatchObject({ studentId: c.id, name: "Student 03", level: "strong", score: 0.83 });
     expect(rb.similarity).toBeNull();
+  });
+
+  it("S39: a student marked Done in the imported grading workbook is graded, with Moodle's points once there", () => {
+    const [a, b] = w.s;
+    for (const st of [a, b]) {
+      makeSubmission(db, w.t2.id, st.id, { at: new Date(due.getTime() - DAY) });
+      makeAllocation(db, w.t2.id, st.id, w.alpha.id);
+    }
+    db.insert(gradingMarks).values({ taskId: w.t2.id, studentId: a.id, done: true, source: "excel", updatedAt: due }).run();
+    const rows = loadQueue(db, actor(w.alpha), w.t2.id);
+    expect(rows.map((r) => r.state)).toEqual(["graded", "to-do"]);
+    expect(rows[0].imported).toMatchObject({ source: "excel", grade: null, graderName: "Grader Alpha", resubmitted: false });
+    db.insert(externalGrades).values({ taskId: w.t2.id, studentId: a.id, source: "moodle", grade: 9, importedAt: due }).run();
+    expect(loadQueue(db, actor(w.alpha), w.t2.id)[0].imported?.grade).toBe(9);
   });
 
   it("marks students this grader graded on earlier tasks (and who else did), ordered last by default", () => {

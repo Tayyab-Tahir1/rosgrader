@@ -58,6 +58,17 @@ describe("importMoodleGradeHistory (Moodle grades kept as history)", () => {
     expect(db.select().from(externalGrades).all()).toHaveLength(2);
   });
 
+  it("S39: the hourly background pull is audited only when something changed, marked automatic", async () => {
+    const audits = () => db.select().from(auditLog).where(eq(auditLog.action, "history.moodle_import")).all();
+    await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN, new Date(), { automatic: true });
+    expect(audits().map((a) => a.meta)).toEqual([expect.objectContaining({ created: 2, automatic: true })]);
+    await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN, new Date(), { automatic: true });
+    expect(audits()).toHaveLength(1);
+    // a click in Admin → Import/Export is always audited
+    await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
+    expect(audits()).toHaveLength(2);
+  });
+
   it("can never publish: no app grades, outbox mail or publish log, no Moodle write, and no publishing code imported", async () => {
     await importMoodleGradeHistory({ db, moodle: fake.client }, admin, courseId, GOOD_TOKEN);
     expect(db.select().from(grades).all()).toHaveLength(0);

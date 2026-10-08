@@ -54,6 +54,8 @@ export async function importMoodleGradeHistory(
   courseId: number,
   token: string,
   now: Date = new Date(),
+  /** S39: the hourly background pull (audited only when something changed). */
+  opts: { automatic?: boolean } = {},
 ): Promise<GradeHistoryResult> {
   const { db } = deps;
   assertAdmin(db, actor);
@@ -143,7 +145,9 @@ export async function importMoodleGradeHistory(
       tx.delete(externalGrades).where(eq(externalGrades.id, e.id)).run();
       result.removed += 1;
     }
-    audit(tx, { actorId: actor.id, action: "history.moodle_import", target: `course:${courseId}`, meta: { ...result } }, now);
+    if (!opts.automatic || result.created + result.updated + result.removed > 0) {
+      audit(tx, { actorId: actor.id, action: "history.moodle_import", target: `course:${courseId}`, meta: { ...result, ...(opts.automatic ? { automatic: true } : {}) } }, now);
+    }
     return result;
   });
 }

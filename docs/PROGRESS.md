@@ -833,3 +833,39 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - A code-reviewer pass found no critical or high issues; its medium finding (the banner's share ignored a higher
     actual count) and test gaps are fixed, and its weak-assertion note exposed the water-filling bug above.
 
+## 2026-10-08 — S39 Excel Done marks count as graded; points from Moodle
+- **Why (user request):** Task 3.2 was graded before the app was used. The imported grading workbook marks 51 of its
+  60 students Done, but every grader's queue showed them ungraded. The Done marks were stored (`grading_marks`; they
+  already kept those students from being handed out again). However, queues, the allocation board, the overview and
+  the reminders only knew app grades and responses-sheet gradings.
+- **Built:**
+  - `importedGradings` (lib/history/responses/imported-done.ts) also returns a workbook Done mark as an imported
+    grading (`source: "excel"`) when no responses-sheet grading exists:
+    - named by the student's current holder on the task;
+    - graded whatever comes later, as distribution, the overview and the reminders already read Done marks (the mark
+      has no grading time to compare a resubmission with); a resubmission still notifies the holder;
+    - the points are Moodle's (`external_grades`, source moodle) once Moodle has them, else null.
+  - Every reader of imported gradings follows: queue state "graded", board/overview done counts, review and
+    reminder progress, the submissions page. They are never published, appended or exported, as before.
+  - The chip reads "Graded · points pending", then "8.5 · Moodle", with a title naming the workbook. The overview
+    label names the source.
+  - The 15-minute pass now also reads Moodle's grades into the grade history once an hour per course, on the senior
+    admin's authority, under a timeout. It is audited only when something changed (`automatic: true`); the Admin →
+    Import/Export button is still audited every time. Only a successful read starts the hour.
+  - The allocation board's chip reads "Already graded outside the app".
+- **Evidence:** new tests:
+  - workbook marks: holder, workbook fallback, Moodle points, not-done ignored, stays graded after a later submission,
+    sheet wins
+  - the queue's graded state with points
+  - chip labels
+  - quiet background grade import, and the hourly pull: throttle, retry after failure, no admin
+  - The real workbook was parsed locally with the app's parser (counts only): Task 3.2, 60 rows, 51 Done.
+  - The code-reviewer pass found no critical issues. Its 2 high findings shared one root: an Excel "resubmitted" rule
+    based on the mark's update time could be masked by a later re-import, and it disagreed with distribution. A Done
+    mark is now graded everywhere. Medium and low findings fixed:
+    - the hourly pull retries after a failure, and has tests
+    - fewer queries
+    - the holder is named "held by"
+    - a client-safe constant
+    - the board wording
+

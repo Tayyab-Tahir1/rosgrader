@@ -1,4 +1,5 @@
 import { History, RotateCcw } from "lucide-react";
+import { WORKBOOK_GRADER } from "@/lib/history/responses/workbook-grader";
 import { cn } from "@/lib/utils";
 
 /**
@@ -14,7 +15,18 @@ export interface ImportedView {
 
 const fmt = (n: number) => String(Math.round(n * 100) / 100);
 
-export function importedView(g: { grade: number | null; gradedAt: Date; graderName: string; resubmitted: boolean }, date: (d: Date) => string): ImportedView {
+export function importedView(
+  g: { source?: "sheet" | "excel"; grade: number | null; gradedAt: Date; graderName: string; resubmitted: boolean },
+  date: (d: Date) => string,
+): ImportedView {
+  // S39: Done in the grading workbook; the points come from Moodle once it has them
+  if (g.source === "excel") {
+    return {
+      label: g.grade === null ? "Graded · points pending" : `${fmt(g.grade)} · Moodle`,
+      title: `Marked done in the grading workbook${g.graderName === WORKBOOK_GRADER ? "" : ` (held by ${g.graderName})`}, imported ${date(g.gradedAt)}; ${g.grade === null ? "the points show once Moodle has them" : "points from Moodle"} — not an app grade`,
+      resubmitted: g.resubmitted,
+    };
+  }
   return {
     label: g.grade === null ? "Imported · no grade" : `${fmt(g.grade)} · imported`,
     title: `Graded on the responses sheet by ${g.graderName} on ${date(g.gradedAt)} — not an app grade`,
