@@ -35,6 +35,10 @@ app adds a per-user limit of **30 requests per hour** (`ROSGRADER_AI_RATE_PER_HO
 
 ## What is sent
 
+**File names (S42).** The checker and the AI read a required file or screenshot name the way a grader does: the same
+words in the same order, with at most one extra word and a couple of small typos (`robot_mujoco_colision.png` for
+`robot_collision.png`); numbers must match. Such a file counts as there, with "name differs" noted.
+
 **What the AI answers (S41).** Only rows that reading the files settles: file and folder names, the package layout,
 launch files, node/topic/parameter names, values in code, XML or config files, whether a required file or screenshot
 is present, comments. Rows that need building or running the code, watching the robot, or judging a plot, video or
@@ -48,13 +52,34 @@ version, so a resubmission asks again.
 
 ## Reference solutions (S41)
 
-**Admin → Settings → Reference solutions** holds each course's model-solution repository — a public GitHub link,
+**Admin → Settings → Reference solutions** holds each course's model-solution repository — a GitHub link,
 by default `https://github.com/Centre-for-Biorobotics/ias0220_mujoco`. The app reads the repository's text files
 (no git needed: GitHub's file list, then each file, six at a time; up to 400 files of ≤ 200 kB and 5 MB in all — files
 over the caps are left out and counted on the settings page). It checks once a day from the 15-minute background pass
 (one request when nothing changed); **Refresh now** checks at once. A failed check is shown there, the earlier files
 stay in use, and it is tried again an hour later. A repository too big for GitHub to list in one request is refused.
 Changing the link while a check runs discards that check. An empty link turns it off for the course.
+
+**A private repository (S42)** needs a read-only access token; without one GitHub answers as if the repository didn't
+exist ("If it is private, save an access token for it"). Someone with access to the repository creates it:
+
+1. GitHub → your picture → **Settings → Developer settings → Personal access tokens → Fine-grained tokens →
+   Generate new token**.
+2. **Resource owner**: the organisation (e.g. `Centre-for-Biorobotics`). **Repository access**: *Only select
+   repositories* → the reference repository. **Permissions → Repository permissions → Contents: Read-only** (Metadata
+   read-only is added by itself). Nothing else. Pick an **expiration** (e.g. the end of the semester).
+3. If the organisation reviews fine-grained tokens, an organisation owner approves it (Settings → Personal access
+   tokens → Pending requests) before it works.
+4. Copy the token (`github_pat_…`) and paste it into **Access token** for the course → **Save token**. The app checks
+   the repository at once and shows "Up to date: N files" or what GitHub said ("refused the access token", "isn't
+   allowed to read this repository").
+
+The token is stored encrypted (like the graders' AI keys, `ROSGRADER_SECRET_KEY`), is never shown again or written
+to the audit log (only "saved"/"removed"), and is sent only to GitHub. With a token the files are read through
+GitHub's API (`/git/blobs/<id>`), not the raw-file host. **Replace token** before it expires (an expired one shows
+"GitHub refused the access token … save a new one"); **Remove token** forgets it; turning the reference off (empty link)
+or linking a repository of another owner forgets it too. If the server's secret key changes, the saved token can't be read and the page asks to save it
+again.
 
 Each task uses the files matching its number — "Task 4.1" takes the files in a `task4` folder and those named for it
 (`task4_1.launch.py`), not those named for another part (`task4_2…`). **Task settings → Reference files for the AI**
