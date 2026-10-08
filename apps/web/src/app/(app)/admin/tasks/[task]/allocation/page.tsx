@@ -1,5 +1,6 @@
 import { CalendarClock } from "lucide-react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { AllocationBoard, GraderLoads } from "@/components/allocation/AllocationBoard";
 import { DistributeButton } from "@/components/allocation/DistributeButton";
 import { RemindGradersButton } from "@/components/allocation/RemindGradersButton";
@@ -39,7 +40,8 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
           <>
             {board.counts.allocated} assigned · {board.graders.reduce((n, g) => n + g.graded, 0)} graded · {board.pool.length} in the pool ·{" "}
             {board.counts.waiting_extension} on extension · {board.counts.draft} drafts · {board.counts.not_submitted} not submitted.
-            {board.lastRun && ` Last ${board.lastRun.kind.replace("_", " ")} by ${board.lastRun.by}, ${shortDateTime(board.lastRun.at)}.`}
+            {board.lastRun &&
+              ` Last ${board.lastRun.kind.replace("_", " ")} ${board.lastRun.automatic ? "made automatically" : `by ${board.lastRun.by}`}, ${shortDateTime(board.lastRun.at)}.`}
             {readOnly && " Read-only: the course is archived or the assignment was removed from Moodle."}
           </>
         }
@@ -58,6 +60,17 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
         }
       />
       <TaskTabs taskId={taskId} active="allocation" />
+      {!readOnly && board.autoDistribute && (
+        <p role="status" data-testid="auto-on" className="mx-5 mt-3 rounded-[var(--panel-radius)] border border-accent/30 bg-accent-soft px-3 py-2 text-[0.8125rem] text-ink-2">
+          <strong className="font-medium text-ink">Automatic distribution is on</strong> for this course: new submissions are handed out within 15
+          minutes of arriving, until the grade-by date. Graders still busy with an earlier queue catch up once it is done, so
+          loads can differ for a while. Dropped students still wait here for you. Switch it in{" "}
+          <Link href="/admin/settings#distribution" className="font-medium text-accent hover:underline">
+            Admin → Settings
+          </Link>
+          .
+        </p>
+      )}
       {!readOnly && unjoined.students > 0 && (
         <p role="status" data-testid="unjoined-history" className="mx-5 mt-3 rounded-[var(--panel-radius)] border border-warn/40 bg-warn-bg px-3 py-2 text-[0.8125rem] text-warn">
           {unjoined.students} {unjoined.students === 1 ? "student has" : "students have"} imported history with {unjoined.names.join(", ")}, not yet joined —

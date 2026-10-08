@@ -7,6 +7,7 @@ import type { Db } from "@/lib/db/db";
 import {
   allocationDrops,
   allocations,
+  courses,
   courseStudents,
   distributionRuns,
   type DistributionKind,
@@ -73,7 +74,10 @@ export interface Board {
   counts: Record<Eligibility["state"], number> & { allocated: number };
   /** Distribute is the first split of a task; afterwards only "Distribute new" / "Rebalance dropped". */
   distributed: boolean;
-  lastRun: { kind: DistributionKind; at: Date; by: string } | null;
+  /** S37: `automatic` = made by automatic distribution (then `by` is the senior admin on whose authority it ran). */
+  lastRun: { kind: DistributionKind; at: Date; by: string; automatic: boolean } | null;
+  /** S37: automatic distribution is on for the task's course. */
+  autoDistribute: boolean;
 }
 
 /** Every active user grades — admins included, no opt-out (PLAN §3). */
@@ -250,7 +254,8 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
     waiting: waiting.sort((a, b) => a.until.getTime() - b.until.getTime()),
     counts,
     distributed: allAllocs.length > 0 || lastRun !== undefined,
-    lastRun: lastRun ? { kind: lastRun.kind, at: lastRun.createdAt, by: names.get(lastRun.createdBy) ?? "Unknown" } : null,
+    lastRun: lastRun ? { kind: lastRun.kind, at: lastRun.createdAt, by: names.get(lastRun.createdBy) ?? "Unknown", automatic: lastRun.automatic } : null,
+    autoDistribute: db.select({ on: courses.autoDistribute }).from(courses).where(eq(courses.id, courseId)).get()?.on ?? false,
   };
 }
 
@@ -273,8 +278,11 @@ export interface Preview {
   fingerprint: string;
 }
 
-/** Build the plan for a Distribute / Distribute new / Rebalance dropped click (no writes). */
-export function previewDistribution(db: Reader, actor: Actor, taskId: number, kind: DistributionKind, now = new Date()): Preview {
+/**
+ * Build the plan for a Distribute / Distribute new / Rebalance dropped click (no writes). S37: `busy` graders (automatic
+ * distribution only) sit the plan out while others can take the students.
+ */
+export function previewDistribution(db: Reader, actor: Actor, taskId: number, kind: DistributionKind, now = new Date(), busy: ReadonlySet<number> = new Set()): Preview {
   const board = loadBoard(db, actor, taskId, now);
   if (board.task.removed) throw new DomainError("task_removed", "This assignment was removed from Moodle");
   if (kind === "distribute" && board.distributed) {
@@ -283,7 +291,13 @@ export function previewDistribution(db: Reader, actor: Actor, taskId: number, ki
   const entries = board.pool.filter((p) => (kind === "rebalance" ? p.kind !== "new" : p.kind === "new"));
   const counts = new Map(board.graders.map((g) => [g.id, g.courseTotal]));
   const extras = extrasOfPreviousTask(db, taskId, board.task.courseId);
-  const graders: PlanGrader[] = board.graders.map((g) => ({ id: g.id, load: g.load, courseTotal: counts.get(g.id) ?? 0, gotExtraLast: extras.has(g.id) }));
+  const graders: PlanGrader[] = board.graders.map((g) => ({
+    id: g.id,
+    load: g.load,
+    courseTotal: counts.get(g.id) ?? 0,
+    gotExtraLast: extras.has(g.id),
+    ...(busy.has(g.id) ? { busy: true } : {}),
+  }));
   const pairs = pairDistances(new Map(entries.map((e) => [e.studentId, e.prior])));
   const planStudents: PlanStudent[] = entries.map((e) => ({
     id: e.studentId,
@@ -309,46 +323,68 @@ export function applyDistribution(db: Db, actor: Actor, taskId: number, kind: Di
       throw new DomainError("preview_stale", "The allocation changed since the preview — review the new preview and apply again");
     }
     if (preview.plan.assignments.length === 0) throw new DomainError("nothing_to_assign", "Nobody to assign");
-    for (const a of preview.plan.assignments) {
-      const held = tx.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, a.studentId))).get();
-      if (held) {
-        // a deactivated grader's student (Rebalance): move it
-        tx.update(allocations)
-          .set({ graderId: a.graderId, assignedBy: admin.id, assignedAt: now, overrideConfirmed: false, openedAt: null })
-          .where(eq(allocations.id, held.id))
-          .run();
-      } else {
-        tx.insert(allocations).values({ taskId, studentId: a.studentId, graderId: a.graderId, assignedBy: admin.id, assignedAt: now }).run();
-      }
-      if (kind === "rebalance") {
-        tx.update(allocationDrops)
-          .set({ resolvedAt: now, resolvedBy: admin.id, resolvedTo: a.graderId })
-          .where(and(eq(allocationDrops.taskId, taskId), eq(allocationDrops.studentId, a.studentId), isNull(allocationDrops.resolvedAt)))
-          .run();
-      }
-    }
-    const counts: Record<string, number> = {};
-    for (const a of preview.plan.assignments) counts[a.graderId] = (counts[a.graderId] ?? 0) + 1;
-    // who now holds the +1 on this task (the next task's split rotates on it)
-    const run = tx
-      .insert(distributionRuns)
-      .values({ taskId, kind, counts, extraGraderIds: preview.plan.extras, createdBy: admin.id, createdAt: now })
-      .returning({ id: distributionRuns.id })
-      .get();
-    audit(
-      tx,
-      {
-        actorId: admin.id,
-        action: `allocation.${kind}`,
-        target: `task:${taskId}`,
-        meta: { assigned: preview.plan.assignments.length, repeats: preview.plan.repeats, counts, unassigned: preview.plan.unassigned },
-      },
-      now,
-    );
-    const perGrader = new Map(Object.entries(counts).map(([g, n]) => [Number(g), n]));
-    notify(tx, { kind: "assigned", taskId, actionKey: `run:${run.id}`, actorId: admin.id, counts: perGrader }, now);
+    commitPlan(tx, admin.id, taskId, kind, preview.plan, false, now);
     return preview.plan;
   });
+}
+
+/**
+ * Write a plan: allocations, the run record (who holds the +1), audit and the graders' "assigned" notifications. Runs
+ * inside the caller's transaction, after its checks. S37: `automatic` runs are made by automatic distribution on the
+ * senior admin's authority (`adminId`).
+ */
+export function commitPlan(tx: Pick<Db, "select" | "insert" | "update">, adminId: number, taskId: number, kind: DistributionKind, plan: Plan, automatic: boolean, now: Date): void {
+  for (const a of plan.assignments) {
+    const held = tx.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, a.studentId))).get();
+    if (held) {
+      // a deactivated grader's student (Rebalance): move it
+      tx.update(allocations)
+        .set({ graderId: a.graderId, assignedBy: adminId, assignedAt: now, overrideConfirmed: false, openedAt: null })
+        .where(eq(allocations.id, held.id))
+        .run();
+    } else {
+      tx.insert(allocations).values({ taskId, studentId: a.studentId, graderId: a.graderId, assignedBy: adminId, assignedAt: now }).run();
+    }
+    if (kind === "rebalance") {
+      tx.update(allocationDrops)
+        .set({ resolvedAt: now, resolvedBy: adminId, resolvedTo: a.graderId })
+        .where(and(eq(allocationDrops.taskId, taskId), eq(allocationDrops.studentId, a.studentId), isNull(allocationDrops.resolvedAt)))
+        .run();
+    }
+  }
+  const counts: Record<string, number> = {};
+  for (const a of plan.assignments) counts[a.graderId] = (counts[a.graderId] ?? 0) + 1;
+  // who now holds the +1 on this task (the next task's split rotates on it)
+  const run = tx
+    .insert(distributionRuns)
+    .values({ taskId, kind, counts, extraGraderIds: plan.extras, createdBy: adminId, createdAt: now, automatic })
+    .returning({ id: distributionRuns.id })
+    .get();
+  audit(
+    tx,
+    {
+      actorId: adminId,
+      action: `allocation.${kind}`,
+      target: `task:${taskId}`,
+      meta: {
+        assigned: plan.assignments.length,
+        repeats: plan.repeats,
+        counts,
+        unassigned: plan.unassigned,
+        ...(automatic ? { automatic: true } : {}),
+        ...(plan.deferred.length > 0 ? { deferred: plan.deferred } : {}),
+      },
+    },
+    now,
+  );
+  const perGrader = new Map(Object.entries(counts).map(([g, n]) => [Number(g), n]));
+  notify(
+    tx,
+    automatic
+      ? { kind: "assigned", taskId, actionKey: `auto:${taskId}:run:${run.id}`, actorId: null, counts: perGrader }
+      : { kind: "assigned", taskId, actionKey: `run:${run.id}`, actorId: adminId, counts: perGrader },
+    now,
+  );
 }
 
 /**

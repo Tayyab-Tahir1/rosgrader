@@ -5,7 +5,9 @@ import { Section } from "@/components/admin/UserTables";
 import { GoLiveDialog } from "@/components/safety/GoLiveDialog";
 import { PageHeader } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
-import { requireAdmin } from "@/lib/auth/server";
+import { actorOf, requireAdmin } from "@/lib/auth/server";
+import type { Actor } from "@/lib/auth/types";
+import type { Course } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/db";
 import { formatDateTime } from "@/lib/format";
 import { maskEmail, maskValue, safeMailTo, safeMoodleCourses, safeSheetIds } from "@/lib/safety/config";
@@ -20,7 +22,8 @@ import { signInOptions } from "@/lib/auth/signin-options";
 import { taltechSignInEnabled } from "@/lib/auth/taltech";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { courseLabel, listCourses } from "../../_lib/context";
-import { goLiveAction, goSafeAction, setAiDefaultsAction, setReviewerAction, setSignInOptionAction } from "./actions";
+import { waitingForDistribution } from "@/lib/allocation/auto";
+import { goLiveAction, goSafeAction, setAiDefaultsAction, setAutoDistributeAction, setReviewerAction, setSignInOptionAction } from "./actions";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -57,9 +60,40 @@ function SignInSwitch({ option, on, locked, label, help }: { option: "password" 
   );
 }
 
+function AutoDistributeCourse({ course, me }: { course: Course; me: Actor }) {
+  const on = course.autoDistribute;
+  const waiting = on ? null : waitingForDistribution(getDb(), me, course.id);
+  return (
+    <form action={setAutoDistributeAction} className="flex flex-wrap items-start justify-between gap-3 border-b border-rule pb-3 last:border-b-0 last:pb-0" data-testid="auto-course">
+      <input type="hidden" name="courseId" value={course.id} />
+      <input type="hidden" name="enabled" value={on ? "0" : "1"} />
+      <span className="grid max-w-[64ch] gap-0.5">
+        <span>
+          <strong className="font-medium">{courseLabel(course)}</strong>: automatic distribution is{" "}
+          <strong data-testid="auto-status">{on ? "on" : "off"}</strong>
+        </span>
+        <span className="text-xs text-ink-2">
+          {on
+            ? "New submissions are handed out within 15 minutes of arriving — before the deadline, at it, and late work until the grade-by date. Graders still grading an earlier task get new students once that queue is done (or its grade-by date passes), then catch up. Dropped students still wait for an admin."
+            : "Admins distribute on each task's allocation page and are reminded an hour after the deadline while submissions wait."}
+        </span>
+        {waiting && waiting.ready > 0 && (
+          <span className="text-xs text-ink-2" data-testid="auto-waiting">
+            Turning it on hands out the {waiting.ready} submission{waiting.ready === 1 ? "" : "s"} waiting now:{" "}
+            {waiting.tasks.map((t) => `${t.title} (${t.ready})`).join(", ")}.
+          </span>
+        )}
+      </span>
+      <Button type="submit" variant="outline" size="sm">
+        {on ? "Turn off" : "Turn on"}
+      </Button>
+    </form>
+  );
+}
+
 export default async function SettingsPage({ searchParams }: PageProps<"/admin/settings">) {
   const me = await requireAdmin();
-  const { switched, ai, aierror, reviewer, reviewerror, signin: signinSaved } = await searchParams;
+  const { switched, ai, aierror, reviewer, reviewerror, signin: signinSaved, auto, assigned, autoerror } = await searchParams;
   const db = getDb();
   const signin = signInOptions(db);
   const manualLogin = manualLoginEnabled(db);
@@ -215,6 +249,32 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
                 )}
               </form>
             ))}
+          </div>
+        </Section>
+      </section>
+      <section id="distribution" data-testid="auto-settings">
+        <Section
+          title="Automatic distribution"
+          description="Hand submissions out to graders as they arrive, with the same fair split and rotation as Distribute, sparing graders who are still busy with an earlier queue. Off: fully manual. Any admin can switch it."
+        >
+          <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]">
+            {auto === "on" && (
+              <p role="status" className="text-pass" data-testid="auto-saved">
+                Automatic distribution is on{Number(assigned) > 0 ? ` — ${assigned} submission${assigned === "1" ? "" : "s"} handed out now` : ""}.
+              </p>
+            )}
+            {auto === "off" && (
+              <p role="status" className="text-pass" data-testid="auto-saved">
+                Automatic distribution is off: distribution is manual again.
+              </p>
+            )}
+            {typeof autoerror === "string" && <p role="alert" className="text-danger">{autoerror}</p>}
+            {courseRows.filter(({ course }) => course.status === "active").length === 0 && <p className="text-ink-2">No active course.</p>}
+            {courseRows
+              .filter(({ course }) => course.status === "active")
+              .map(({ course }) => (
+                <AutoDistributeCourse key={course.id} course={course} me={actorOf(me)} />
+              ))}
           </div>
         </Section>
       </section>

@@ -166,6 +166,8 @@ export function e2eServers({ microsoft, taltech = microsoft }: { microsoft: bool
         ROSGRADER_RESPONSES_SYNC_SCHEDULE: "0",
         // no background Moodle connection checks either (S33): specs never wait on the watch
         ROSGRADER_MOODLE_WATCH_SCHEDULE: "0",
+        // nor the 15-minute distribution pass (S37): specs run it through the e2e seam
+        ROSGRADER_DISTRIBUTION_SCHEDULE: "0",
         // Safe mode (S5): "0" leaves the decision to the admin setting, which starts as safe — so the whole suite runs
         // in safe mode (grades are test grades) with only the synthetic sandbox targets allowlisted.
         ROSGRADER_SAFE_MODE: "0",

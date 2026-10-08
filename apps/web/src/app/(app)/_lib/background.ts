@@ -1,4 +1,5 @@
 import "server-only";
+import { ensureDistributionScheduler } from "@/lib/allocation/auto-scheduler";
 import { getDb } from "@/lib/db/db";
 import { sweepSkippedSheetRows } from "@/lib/grades/sheet-append";
 import { ensureMailWorker } from "@/lib/mail/worker";
@@ -26,6 +27,7 @@ export function ensureBackgroundWork(): void {
   ensureRetentionScheduler();
   ensureResponsesSyncScheduler();
   ensureMoodleWatchScheduler();
+  ensureDistributionScheduler();
   if (!globalForSweep.rosgraderSheetSweeper) {
     globalForSweep.rosgraderSheetSweeper = setInterval(() => void sweepSheetRows(), SWEEP_MS);
     globalForSweep.rosgraderSheetSweeper.unref?.();

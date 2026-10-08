@@ -120,6 +120,8 @@ export const courses = sqliteTable(
     reviewerUserId: integer("reviewer_user_id").references((): AnySQLiteColumn => users.id),
     /** When the first admin chose them; a chosen user counts only while their `adminSince` is not later (a re-promoted admin was not chosen again). */
     reviewerChosenAt: timestamp("reviewer_chosen_at"),
+    /** S37: hand out new submissions to graders without an admin (Admin → Settings); off = fully manual, with reminders. */
+    autoDistribute: integer("auto_distribute", { mode: "boolean" }).notNull().default(false),
     createdAt: timestamp("created_at").notNull(),
     lastSyncedAt: timestamp("last_synced_at"),
     archivedAt: timestamp("archived_at"), // S13: when it was archived (retention counts from here)
@@ -562,6 +564,8 @@ export const distributionRuns = sqliteTable(
     createdBy: integer("created_by")
       .notNull()
       .references(() => users.id),
+    /** S37: made by automatic distribution (`created_by` is then the first admin, on whose authority it runs). */
+    automatic: integer("automatic", { mode: "boolean" }).notNull().default(false),
     createdAt: timestamp("created_at").notNull(),
   },
   (t) => [index("distribution_runs_task_idx").on(t.taskId)],

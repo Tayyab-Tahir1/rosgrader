@@ -733,3 +733,55 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - A code-reviewer pass found no critical issues. Its 2 high and 5 medium findings were fixed (focus after a step,
     width caps, student-scoped cache key, cache accounting and in-flight dedup, exact slot handoff, 10-minute instead
     of day-long caching, pinch not zooming the page), plus most low ones.
+
+## 2026-10-08 — S37 automatic distribution, busy graders, deadline reminders
+- **Why (user request):**
+  - Graders start grading before the deadline, so admins wanted submissions handed out as they arrive, with a
+    Settings switch that makes it fully manual again.
+  - With it off, admins wanted a reminder after the deadline ("N ready to distribute").
+  - A lone arrival had to respect rotation, and graders still busy with an earlier queue should get new work only once
+    that queue is done or its grade-by date has passed.
+  - User choices: assign each submission as it arrives; the deadline message an hour after the deadline; late work
+    assigned as it arrives; a per-course switch only; busy = open earlier queue; the busy check ends at that queue's
+    grade-by date; busy graders may fall behind and catch up.
+- **Built:**
+  - **Planner** (`distribute.ts`): the +1 slots are now part of the min-cost flow, with the rotation rank as a
+    tie-break (costs ×10 000, so no rank sum outweighs a repeat). A student placed alone goes to a grader with room
+    who did not grade them last. `busy` graders sit the plan out while others can take the students (`deferred`).
+  - **`lib/allocation/auto.ts`:**
+    - `autoDistributeTask` runs in an immediate transaction, on tasks in scope (grade-by date not passed), and only
+      when unallocated work exists.
+    - `busyGraders`, `setAutoDistribute` (audited `course.auto_distribute`), `waitingForDistribution`, and
+      `autoDistributeCourse` (right after the switch goes on).
+    - `runDistributionChecks` with deadline messages, deduplicated by task, deadline and slot.
+  - **`auto-scheduler.ts`:** every 15 min. It syncs active courses that are older than 10 min, then runs the checks
+    and kicks the mail worker. It starts in `src/instrumentation.ts` and in `ensureBackgroundWork`;
+    `ROSGRADER_DISTRIBUTION_SCHEDULE=0` turns it off (e2e).
+  - `commitPlan` was extracted from `applyDistribution`. Migration 0027 adds `courses.auto_distribute` and
+    `distribution_runs.automatic`.
+  - **Notifications:**
+    - Automatic runs keep one "assigned" row per grader, task and Tallinn day. It holds the day's total and is unread
+      again on each update, with one email.
+    - New email kind `distribution` (admins only) with template `distribution_status`.
+  - **UI:**
+    - Admin → Settings has an "Automatic distribution" section, which lists what switching on hands out now.
+    - The allocation page shows a banner while the switch is on and labels the last run "made automatically".
+- **Evidence:**
+  - New tests:
+    - planner: lone arrival avoids a repeat, rotation tie-break, one-by-one arrivals stay even, busy sit-out,
+      400 randomised ±1 cases
+    - auto: off by default, per-arrival runs, rotation, drops stay manual, one row/one mail per day, summary,
+      manual reminders and their week, scope, archived course, busy graders (sit out, catch up, returned grade,
+      grade-by end, all busy, manual Distribute unaffected), Settings switch
+    - scheduler: Moodle failure isolated, env switch
+    - migration 0027
+    - e2e `auto-distribution.spec.ts`
+  - The code-reviewer pass found no critical or high issues. Fixed from its findings:
+    - in-app flood (rows coalesced)
+    - per-task errors when switching on
+    - old tasks handed out on switch-on (scope = grade-by)
+    - summary missed if the first hours fail (now any time in the week)
+    - instrumentation guard and try/catch
+    - cheap pre-check before building the board
+    - a property test for ±1
+
