@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.0 — 2026-10-08
+
+### Features
+
+- resizable review panes and a full-screen screenshot viewer
+
+### Performance
+
+- let the browser keep submission files and serve screenshot previews
+
 ## v1.1.3 — 2026-10-06
 
 ### Fixes
