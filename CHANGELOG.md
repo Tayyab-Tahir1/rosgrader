@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.0 — 2026-10-08
+
+### Features
+
+- let the AI check read reference solutions and the form's instructions
+
 ## v1.5.0 — 2026-10-08
 
 ### Features
