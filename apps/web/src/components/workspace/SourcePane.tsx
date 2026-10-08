@@ -7,6 +7,8 @@ import type { CopyPeer } from "@/components/similarity/types";
 import { CodeViewer } from "@/components/review/CodeViewer";
 import type { CopySection } from "@/lib/checker-client/regions";
 import { CopyCodeViewer } from "./CopyCodeViewer";
+import { fileUrl } from "./file-url";
+import { ShotImage } from "./ShotImage";
 import type { WsEntry } from "./types";
 
 /** Copy review of the open file: who matches it, where, and how to compare. */
@@ -20,10 +22,25 @@ export interface FileCopyInfo {
  * Code (line anchors from evidence) or image of one submission file, fetched from the review's file route. A file
  * that matches other students gets a notice bar and its copied sections highlighted.
  */
-export function SourcePane({ base, entry, line, copy, scrollTo }: { base: string; entry: WsEntry | null; line?: number; copy?: FileCopyInfo; scrollTo?: { line: number; seq: number } | null }) {
+export function SourcePane({
+  base,
+  version = null,
+  entry,
+  line,
+  copy,
+  scrollTo,
+}: {
+  base: string;
+  /** The submission version: lets the browser keep the file (S36). */
+  version?: string | null;
+  entry: WsEntry | null;
+  line?: number;
+  copy?: FileCopyInfo;
+  scrollTo?: { line: number; seq: number } | null;
+}) {
   const [state, setState] = useState<{ path: string; text?: string; error?: string } | null>(null);
   const peerMap = useMemo(() => new Map((copy?.peers ?? []).map((p) => [p.studentId, p])), [copy?.peers]);
-  const url = entry ? `${base}/file?path=${encodeURIComponent(entry.path)}` : null;
+  const url = entry ? fileUrl(base, entry.path, { v: version }) : null;
   useEffect(() => {
     if (!entry || entry.kind !== "text" || !url) return;
     let cancelled = false;
@@ -40,8 +57,7 @@ export function SourcePane({ base, entry, line, copy, scrollTo }: { base: string
   if (entry.kind === "image") {
     return (
       <figure className="m-4 inline-block max-w-full border border-rule">
-        {/* eslint-disable-next-line @next/next/no-img-element -- same-origin, auth-checked route; not a static asset */}
-        <img src={url} alt={`Screenshot ${entry.path}`} className="max-h-[70vh] max-w-full object-contain" />
+        <ShotImage src={fileUrl(base, entry.path, { v: version, w: 1600 })} alt={`Screenshot ${entry.path}`} className="max-h-[70vh] max-w-full object-contain" eager />
         <figcaption className="border-t border-rule px-2 py-1 font-mono text-xs text-ink-2">{entry.path}</figcaption>
       </figure>
     );

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { AnalysisRunner } from "@/components/workspace/AnalysisRunner";
 import { FilesFetcher } from "@/components/workspace/FilesFetcher";
 import { ReviewClient, type ReviewSheet } from "@/components/workspace/ReviewClient";
+import { PANES_COOKIE, parsePanes } from "@/components/workspace/panes";
 import { LAYOUT_COOKIE } from "@/components/workspace/SheetHost";
 import type { WsEntry, WsEvidence } from "@/components/workspace/types";
 import { assertStudentAccess, loadTask } from "@/lib/allocation/access";
@@ -315,6 +316,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     <ReviewClient
       shell={{
         base: `/review/${taskId}/${studentId}`,
+        fileVersion: view?.version ?? null,
+        initialPanes: parsePanes((await cookies()).get(PANES_COOKIE)?.value),
         queueHref: `/queue/${taskId}`,
         title: (
           <span key="title" className="contents">

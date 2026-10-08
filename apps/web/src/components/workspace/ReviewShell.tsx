@@ -2,7 +2,7 @@
 
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileCode2, FolderTree, Image as ImageIcon, ScanSearch, Terminal } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useMemo, useRef, useState } from "react";
 import { CopyPopup } from "@/components/similarity/CopyPopup";
 import { type CompareRequest, MAX_COLUMNS_PEERS, strongestPeers } from "@/components/similarity/types";
 import { Button } from "@/components/ui/button";
@@ -10,9 +10,14 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { bestFile, copyCountsByPath, firstMatch, type PeerMatch, peersForFile, sectionsForFile } from "@/lib/checker-client/regions";
 import { BuildLog } from "./BuildLog";
+import { fileUrl } from "./file-url";
 import { FileTreePane } from "./FileTreePane";
+import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
+import { PaneResizer } from "./PaneResizer";
+import { clampPane, DEFAULT_PANES, formatPanes, MIN_MAIN, PANES_COOKIE, type PaneSizes } from "./panes";
 import { ReportPanel } from "./ReportPanel";
 import { SimilarityPanel } from "./SimilarityPanel";
+import { ShotImage } from "./ShotImage";
 import { type FileCopyInfo, SourcePane } from "./SourcePane";
 import { entryFor, type WsAnalysis, type WsEntry, type WsEvidence } from "./types";
 
@@ -40,6 +45,10 @@ export interface ReviewShellProps {
   focus?: { path: string; line: number | null; seq: number } | null;
   /** Open the compare view (notice bar, section popovers, first-open pop-up). */
   onCompare: (request: CompareRequest) => void;
+  /** The submission version the files belong to: lets the browser keep them (S36). */
+  fileVersion?: string | null;
+  /** Pane widths the person chose (the panes cookie); defaults when absent. */
+  initialPanes?: PaneSizes;
 }
 
 /** The review workspace: file tree · code / screenshots / build log / similarity · report + grading sheet. */
@@ -57,7 +66,47 @@ export function ReviewShell(props: ReviewShellProps) {
   const [line, setLine] = useState<number | undefined>();
   const [tab, setTab] = useState("code");
   const [jump, setJump] = useState<{ path: string; line: number; seq: number } | null>(null);
-  const images = entries.filter((e) => e.kind === "image");
+  const images = useMemo(() => entries.filter((e) => e.kind === "image"), [entries]);
+  const v = props.fileVersion ?? null;
+  const shots = useMemo<LightboxImage[]>(
+    () => images.map((img) => ({ path: img.path, preview: fileUrl(props.base, img.path, { v, w: 1600 }), full: fileUrl(props.base, img.path, { v }) })),
+    [images, props.base, v],
+  );
+  // S36: a screenshot opens full screen; null = closed
+  const [shot, setShot] = useState<number | null>(null);
+  const openShot = (path: string) => {
+    const i = images.findIndex((img) => img.path === path);
+    if (i >= 0) setShot(i);
+  };
+
+  // S36: resizable panes — widths in px once dragged (null = the layout default), saved in a cookie
+  const [panes, setPanes] = useState<PaneSizes>(props.initialPanes ?? DEFAULT_PANES);
+  // the newest widths, for saving when a drag ends (the last move may not have rendered yet)
+  const latestPanes = useRef(panes);
+  const grid = useRef<HTMLDivElement>(null);
+  const filesAside = useRef<HTMLElement>(null);
+  const sheetAside = useRef<HTMLElement>(null);
+  const widthOf = (el: HTMLElement | null) => el?.getBoundingClientRect().width ?? 0;
+  const savePanes = (next: PaneSizes) => {
+    document.cookie = `${PANES_COOKIE}=${formatPanes(next)}; path=/; max-age=31536000; samesite=lax`;
+  };
+  const resize = (which: keyof PaneSizes, px: number, done: boolean) => {
+    // the code / screenshots column keeps at least MIN_MAIN px
+    const total = widthOf(grid.current);
+    const other = which === "files" ? widthOf(sheetAside.current) : widthOf(filesAside.current);
+    const room = total > 0 ? total - other - MIN_MAIN : px;
+    const next = { ...latestPanes.current, [which]: clampPane(which, Math.min(px, room)) };
+    latestPanes.current = next;
+    setPanes(next);
+    if (done) savePanes(next);
+  };
+  const resetPane = (which: keyof PaneSizes) => {
+    const next = { ...latestPanes.current, [which]: null };
+    latestPanes.current = next;
+    setPanes(next);
+    savePanes(next);
+  };
+  const paneVars = { "--files-w": panes.files ? `${panes.files}px` : undefined, "--sheet-w": panes.sheet ? `${panes.sheet}px` : undefined } as CSSProperties;
   const similar = useMemo(() => analysis.similarity.filter((s) => s.level !== "none" && !s.stale), [analysis.similarity]);
   const resubmitted = useMemo(() => analysis.similarity.filter((s) => s.level !== "none" && s.stale), [analysis.similarity]);
   const flagged = similar.length;
@@ -107,6 +156,7 @@ export function ReviewShell(props: ReviewShellProps) {
       setFile(hit);
       setLine(props.focus.line ?? undefined);
       setTab(hit.kind === "image" ? "screens" : "code");
+      if (hit.kind === "image" && !props.fullSheet) openShot(hit.path);
       // the full sheet hides the code pane: evidence opens in a drawer over it
       if (props.fullSheet) setDrawer(true);
     }
@@ -120,6 +170,7 @@ export function ReviewShell(props: ReviewShellProps) {
     setFile(hit);
     setLine(e.line ?? undefined);
     setTab(hit.kind === "image" ? "screens" : "code");
+    if (hit.kind === "image") openShot(hit.path);
   };
   const select = (e: WsEntry) => {
     setJump(null);
@@ -128,6 +179,7 @@ export function ReviewShell(props: ReviewShellProps) {
     setLine(undefined);
     setTab(e.kind === "image" ? "screens" : "code");
     setFilesOpen(false);
+    if (e.kind === "image") openShot(e.path);
   };
 
   const filesPane = (
@@ -204,20 +256,37 @@ export function ReviewShell(props: ReviewShellProps) {
               </DialogHeader>
               <div className="relative min-h-0 overflow-auto">
                 {file?.kind === "image" ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- same-origin, auth-checked route
-                  <img src={`${props.base}/file?path=${encodeURIComponent(file.path)}`} alt={`Screenshot ${file.path}`} className="w-full object-contain p-4" />
+                  <button type="button" className="block w-full cursor-zoom-in p-4" onClick={() => openShot(file.path)} aria-label={`Open screenshot ${file.path} full screen`}>
+                    <ShotImage src={fileUrl(props.base, file.path, { v, w: 1600 })} alt={`Screenshot ${file.path}`} className="w-full object-contain" eager />
+                  </button>
                 ) : (
-                  <SourcePane base={props.base} entry={file} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
+                  <SourcePane base={props.base} version={v} entry={file} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
                 )}
               </div>
             </DialogContent>
           </Dialog>
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_22rem] max-md:grid-cols-1 max-md:grid-rows-[minmax(22rem,62dvh)_auto] max-md:overflow-y-auto lg:grid-cols-[12rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[14rem_minmax(0,1fr)_27rem]">
-          <aside className="relative min-h-0 overflow-auto border-r border-rule bg-bg max-lg:hidden" aria-label="Files">
+        <div
+          ref={grid}
+          style={paneVars}
+          data-testid="workspace-grid"
+          className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_0_min(var(--sheet-w,22rem),45vw)] max-md:grid-cols-1 max-md:grid-rows-[minmax(22rem,62dvh)_auto] max-md:overflow-y-auto lg:grid-cols-[min(var(--files-w,12rem),22vw)_0_minmax(0,1fr)_0_min(var(--sheet-w,24rem),40vw)] 2xl:grid-cols-[min(var(--files-w,14rem),22vw)_0_minmax(0,1fr)_0_min(var(--sheet-w,27rem),40vw)]"
+        >
+          <aside ref={filesAside} className="relative min-h-0 overflow-auto border-r border-rule bg-bg max-lg:hidden" aria-label="Files">
             {filesPane}
           </aside>
+          <PaneResizer
+            pane="files"
+            edge="start"
+            label="Resize the file list"
+            width={panes.files}
+            measure={() => widthOf(filesAside.current)}
+            onResize={(px, done) => resize("files", px, done)}
+            onCommit={() => savePanes(latestPanes.current)}
+            onReset={() => resetPane("files")}
+            className="max-lg:hidden"
+          />
           <Dialog open={filesOpen} onOpenChange={setFilesOpen}>
             <DialogContent className="top-0 left-0 grid h-dvh max-w-sm translate-x-0 translate-y-0 grid-rows-[auto_minmax(0,1fr)] gap-0 rounded-none p-0 lg:hidden" data-testid="files-dialog">
               <DialogHeader className="border-b border-rule px-4 py-3">
@@ -247,18 +316,27 @@ export function ReviewShell(props: ReviewShellProps) {
               <span className="ml-auto min-w-0 self-center truncate px-2 font-mono text-xs text-ink-3 max-lg:hidden">{tab === "code" ? file?.path : ""}</span>
             </TabsList>
             <TabsContent value="code" className="min-h-0 overflow-hidden">
-              <SourcePane base={props.base} entry={file && file.kind !== "image" ? file : null} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
+              <SourcePane base={props.base} version={v} entry={file && file.kind !== "image" ? file : null} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
             </TabsContent>
             <TabsContent value="screens" className="relative min-h-0 overflow-auto p-4">
               {images.length === 0 ? (
                 <p className="text-[0.8125rem] text-ink-3">No screenshots in this submission.</p>
               ) : (
                 <div className="grid gap-4 xl:grid-cols-2">
-                  {images.map((img) => (
-                    <figure key={img.path} className="border border-rule">
-                      {/* eslint-disable-next-line @next/next/no-img-element -- same-origin, auth-checked route */}
-                      <img src={`${props.base}/file?path=${encodeURIComponent(img.path)}`} alt={`Screenshot ${img.path}`} className="w-full object-contain" loading="lazy" />
-                      <figcaption className="border-t border-rule px-2 py-1 font-mono text-xs text-ink-2">{img.path}</figcaption>
+                  {images.map((img, i) => (
+                    <figure key={img.path} className={`min-w-0 border ${file?.path === img.path ? "border-accent" : "border-rule"}`}>
+                      <button
+                        type="button"
+                        className="block w-full cursor-zoom-in transition-opacity hover:opacity-90"
+                        onClick={() => setShot(i)}
+                        aria-label={`Open screenshot ${img.path} full screen`}
+                        data-testid="screenshot-open"
+                      >
+                        <ShotImage src={fileUrl(props.base, img.path, { v, w: 1200 })} alt={`Screenshot ${img.path}`} className="w-full object-contain" eager={i < 2} />
+                      </button>
+                      <figcaption className="truncate border-t border-rule px-2 py-1 font-mono text-xs text-ink-2" title={img.path}>
+                        {img.path}
+                      </figcaption>
                     </figure>
                   ))}
                 </div>
@@ -271,13 +349,25 @@ export function ReviewShell(props: ReviewShellProps) {
               <SimilarityPanel base={props.base} hits={analysis.similarity} below={analysis.similarityBelow} entries={entries} />
             </TabsContent>
           </Tabs>
-          <aside className="relative min-h-0 overflow-auto border-l border-rule bg-surface max-md:overflow-visible max-md:border-t max-md:border-l-0" aria-label="Report and grading sheet">
+          <PaneResizer
+            pane="sheet"
+            edge="end"
+            label="Resize the grading sheet"
+            width={panes.sheet}
+            measure={() => widthOf(sheetAside.current)}
+            onResize={(px, done) => resize("sheet", px, done)}
+            onCommit={() => savePanes(latestPanes.current)}
+            onReset={() => resetPane("sheet")}
+            className="max-md:hidden"
+          />
+          <aside ref={sheetAside} className="relative min-h-0 overflow-auto border-l border-rule bg-surface max-md:overflow-visible max-md:border-t max-md:border-l-0" aria-label="Report and grading sheet">
             {props.runner}
             {analysis.state === "done" && <ReportPanel checks={analysis.checks} onEvidence={openEvidence} />}
             {props.panel}
           </aside>
         </div>
       )}
+      <ImageLightbox images={shots} index={shot} onIndex={setShot} onClose={() => setShot(null)} />
       {analysis.state === "done" && flagged > 0 && (
         <CopyPopup
           base={props.base}
