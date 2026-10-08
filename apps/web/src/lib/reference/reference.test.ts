@@ -1,14 +1,15 @@
+import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { makeCourse, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, courses, tasks } from "@/lib/db/schema";
+import { auditLog, courses, referenceSources, tasks } from "@/lib/db/schema";
 import { aiRunVersion } from "@/lib/ai/gather";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { parseGithubUrl, REFERENCE_LIMITS } from "./github";
 import { matchReferenceFiles, taskNumber } from "./match";
-import { DEFAULT_REFERENCE_URL, REFERENCE_CHECK_EVERY_MS, REFERENCE_RETRY_AFTER_MS, refreshDueReferences, referenceDue, referenceStatus, referenceTextsForTask, refreshReference, setReferenceUrl, setTaskReferencePaths, taskReference } from "./store";
+import { DEFAULT_REFERENCE_URL, REFERENCE_CHECK_EVERY_MS, REFERENCE_RETRY_AFTER_MS, refreshDueReferences, referenceDue, referenceStatus, referenceTextsForTask, refreshReference, setReferenceToken, setReferenceUrl, setTaskReferencePaths, taskReference } from "./store";
 
 /** The layout of the IAS0220 reference repository (paths only). */
 const REPO = [
@@ -64,22 +65,42 @@ describe("S41: a task's reference files", () => {
   });
 });
 
-function fakeGithub(trees: { sha: string; files: Record<string, string>; truncated?: boolean; sizes?: Record<string, number> }[], onTree?: () => void) {
+const blobSha = (path: string, text: string) => createHash("sha1").update(`${path}\0${text}`).digest("hex");
+
+/**
+ * A fake GitHub. With `privateToken` it is a private repository: every request needs that token, and the files come
+ * only through the API's blob endpoint (S42).
+ */
+function fakeGithub(trees: { sha: string; files: Record<string, string>; truncated?: boolean; sizes?: Record<string, number> }[], onTree?: () => void, privateToken?: string) {
   let at = 0;
   const calls: string[] = [];
-  const fetch = async (url: string) => {
+  const auth: (string | null)[] = [];
+  const fetch = async (url: string, init?: RequestInit) => {
     calls.push(url);
+    const authorization = new Headers(init?.headers).get("authorization");
+    auth.push(authorization);
     const tree = trees[Math.min(at, trees.length - 1)];
+    if (privateToken !== undefined) {
+      if (url.startsWith("https://raw.githubusercontent.com/")) return new Response("404: Not Found", { status: 404 });
+      if (authorization === null) return Response.json({ message: "Not Found" }, { status: 404 });
+      if (authorization !== `Bearer ${privateToken}`) return Response.json({ message: "Bad credentials" }, { status: 401 });
+    }
     if (url.endsWith("/repos/Centre-for-Biorobotics/ias0220_mujoco")) return Response.json({ default_branch: "main" });
     if (url.includes("/git/trees/main")) {
       onTree?.();
-      return Response.json({ sha: tree.sha, truncated: tree.truncated ?? false, tree: Object.entries(tree.files).map(([path, text]) => ({ path, type: "blob", size: tree.sizes?.[path] ?? text.length })) });
+      const entries = Object.entries(tree.files).map(([path, text]) => ({ path, type: "blob", sha: blobSha(path, text), size: tree.sizes?.[path] ?? text.length }));
+      return Response.json({ sha: tree.sha, truncated: tree.truncated ?? false, tree: entries });
+    }
+    const blob = /\/git\/blobs\/([0-9a-f]+)$/.exec(url);
+    if (blob) {
+      const hit = Object.entries(tree.files).find(([path, text]) => blobSha(path, text) === blob[1]);
+      return hit ? new Response(hit[1]) : Response.json({ message: "Not Found" }, { status: 404 });
     }
     const m = /\/ias0220_mujoco\/main\/(.+)$/.exec(url);
     if (m) return new Response(tree.files[decodeURIComponent(m[1])] ?? "", { status: tree.files[decodeURIComponent(m[1])] === undefined ? 404 : 200 });
     return new Response("?", { status: 500 });
   };
-  return { fetch, calls, next: () => (at += 1) };
+  return { fetch, calls, auth, next: () => (at += 1) };
 }
 
 describe("S41: keeping the reference up to date", () => {
@@ -162,7 +183,7 @@ describe("S41: keeping the reference up to date", () => {
   it("a link changed during the check stores nothing, and two checks at once share one download", async () => {
     const files = { "ias0220_999999/task4/odometry.py": "x = 1" };
     const racing = fakeGithub([{ sha: "t1", files }], () => setReferenceUrl(db, admin, courseId, "https://github.com/o/other", t0));
-    await expect(refreshReference(db, courseId, { fetch: racing.fetch }, t0)).rejects.toThrow(/link changed/);
+    await expect(refreshReference(db, courseId, { fetch: racing.fetch }, t0)).rejects.toThrow(/link or access token changed/);
     expect(referenceStatus(db, courseId)).toMatchObject({ url: "https://github.com/o/other", fileCount: 0, fetchedAt: null, error: null });
     expect(referenceTextsForTask(db, taskId)).toEqual([]);
 
@@ -202,7 +223,7 @@ describe("S41: keeping the reference up to date", () => {
       setReferenceUrl(db, admin, courseId, newUrl, t0);
       second = refreshReference(db, courseId, { fetch: gh.fetch }, t0);
     });
-    await expect(refreshReference(db, courseId, { fetch: gh.fetch }, t0)).rejects.toThrow(/link changed/);
+    await expect(refreshReference(db, courseId, { fetch: gh.fetch }, t0)).rejects.toThrow(/link or access token changed/);
     await expect(second).resolves.toEqual({ changed: true, fileCount: 1 });
     expect(referenceStatus(db, courseId)).toMatchObject({ url: newUrl, fileCount: 1, error: null });
   });
@@ -235,5 +256,71 @@ describe("S41: keeping the reference up to date", () => {
     expect(db.select({ p: tasks.referencePaths }).from(tasks).where(eq(tasks.id, taskId)).get()?.p).toEqual(["mujoco/my_robot.xml"]);
     setTaskReferencePaths(db, admin, taskId, null, t0);
     expect(taskReference(db, taskId).automatic).toBe(true);
+  });
+
+  describe("S42: a private repository with an access token", () => {
+    const TOKEN = `github_pat_${"A1b2".repeat(20)}`;
+    const files = { "ias0220_999999/task4/odometry.py": "x = 1", "launch/task4/task4_1.launch.py": "L" };
+
+    it("without a token GitHub hides the repository, and the admin is told to save one", async () => {
+      const gh = fakeGithub([{ sha: "t1", files }], undefined, TOKEN);
+      await expect(refreshReference(db, courseId, { fetch: gh.fetch }, t0)).rejects.toThrow(/If it is private, save an access token/);
+      expect(gh.auth.every((a) => a === null)).toBe(true);
+    });
+
+    it("an admin saves the token (encrypted, never logged); the files are read through the API with it, never the raw host", async () => {
+      const grader = { id: makeUser(db, "grader", "G", "g@example.test").id, role: "grader" as const };
+      expect(() => setReferenceToken(db, grader, courseId, TOKEN, t0)).toThrow(AccessDeniedError);
+      expect(() => setReferenceToken(db, admin, courseId, "my password", t0)).toThrow(/isn't a GitHub access token/);
+      setReferenceToken(db, admin, courseId, `  ${TOKEN}\n`, t0);
+      expect(referenceStatus(db, courseId)).toMatchObject({ hasToken: true, url: DEFAULT_REFERENCE_URL });
+      expect(referenceDue(referenceStatus(db, courseId), t0)).toBe(true);
+      const stored = db.select().from(referenceSources).where(eq(referenceSources.courseId, courseId)).get();
+      expect(stored?.tokenEnc).toBeTruthy();
+      expect(stored?.tokenEnc).not.toContain(TOKEN);
+      expect(JSON.stringify(db.select().from(auditLog).all())).not.toContain(TOKEN);
+
+      const gh = fakeGithub([{ sha: "t1", files }], undefined, TOKEN);
+      expect(await refreshReference(db, courseId, { fetch: gh.fetch }, t0)).toEqual({ changed: true, fileCount: 2 });
+      expect(referenceTextsForTask(db, taskId)).toEqual([
+        { path: "ias0220_999999/task4/odometry.py", text: "x = 1" },
+        { path: "launch/task4/task4_1.launch.py", text: "L" },
+      ]);
+      expect(gh.auth.every((a) => a === `Bearer ${TOKEN}`)).toBe(true);
+      expect(gh.calls.filter((u) => u.includes("/git/blobs/"))).toHaveLength(2);
+      expect(gh.calls.some((u) => u.startsWith("https://raw.githubusercontent.com/"))).toBe(false);
+    });
+
+    it("a refused token says so; removing it, or turning the reference off, forgets it", async () => {
+      setReferenceToken(db, admin, courseId, `ghp_${"z".repeat(36)}`, t0);
+      const gh = fakeGithub([{ sha: "t1", files }], undefined, TOKEN);
+      await expect(refreshReference(db, courseId, { fetch: gh.fetch }, t0)).rejects.toThrow(/refused the access token/);
+      expect(referenceStatus(db, courseId).error).toMatch(/save a new one/);
+      setReferenceToken(db, admin, courseId, null, t0);
+      expect(referenceStatus(db, courseId).hasToken).toBe(false);
+      setReferenceToken(db, admin, courseId, TOKEN, t0);
+      setReferenceUrl(db, admin, courseId, "https://github.com/centre-for-biorobotics/other/tree/2026", t0);
+      expect(referenceStatus(db, courseId).hasToken).toBe(true);
+      // a repository of another owner never gets this token
+      setReferenceUrl(db, admin, courseId, "https://github.com/someone-else/r", t0);
+      expect(referenceStatus(db, courseId).hasToken).toBe(false);
+      setReferenceToken(db, admin, courseId, TOKEN, t0);
+      setReferenceUrl(db, admin, courseId, "", t0);
+      expect(referenceStatus(db, courseId).hasToken).toBe(false);
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "reference.token")).all().map((r) => r.meta)).toEqual([{ saved: true }, { saved: false }, { saved: true }, { saved: true }]);
+    });
+
+    it("a token saved during a check discards that check; a token the server can no longer decrypt is reported", async () => {
+      const gh = fakeGithub([{ sha: "t1", files }], () => setReferenceToken(db, admin, courseId, TOKEN, t0));
+      await expect(refreshReference(db, courseId, { fetch: gh.fetch }, t0)).rejects.toThrow(/link or access token changed/);
+      expect(referenceTextsForTask(db, taskId)).toEqual([]);
+      const key = process.env.ROSGRADER_SECRET_KEY;
+      process.env.ROSGRADER_SECRET_KEY = Buffer.alloc(32, 7).toString("base64");
+      try {
+        await expect(refreshReference(db, courseId, { fetch: gh.fetch }, t0)).rejects.toThrow(/can't be read any more/);
+      } finally {
+        process.env.ROSGRADER_SECRET_KEY = key;
+      }
+    });
   });
 });

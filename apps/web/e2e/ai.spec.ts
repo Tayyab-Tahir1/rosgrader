@@ -2,7 +2,7 @@ import { type Browser, expect, type Page, test } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { closeContexts, newContext } from "./support/contexts";
-import { FAKE_AI_KEY, FAKE_AI_PORT } from "./support/ai-constants";
+import { FAKE_AI_KEY, FAKE_AI_PORT, FAKE_GITHUB_TOKEN } from "./support/ai-constants";
 import { and, eq } from "drizzle-orm";
 import { allocations, analysisRuns, grades, submissions, tasks } from "@/lib/db/schema";
 import { e2eDb, prepareReview, seedCourse } from "./support/seed";
@@ -178,5 +178,44 @@ test("S41: the course's reference solutions are downloaded, matched to the task,
     expect(db.select().from(analysisRuns).all().some((r) => !opened.has(r.submissionId))).toBe(false);
   } finally {
     db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, demo.tasks.t2.id)).run();
+  }
+});
+
+test("S42: a private reference repository is read with the admin's access token, which is never shown again", async ({ browser }) => {
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  const course = () => admin.locator(`[data-testid="reference-course"][data-course-id="${demo.courseId}"]`);
+  const saveLink = async (url: string) => {
+    await admin.goto("/admin/settings#reference");
+    await course().getByTestId("reference-url").fill(url);
+    await course().getByRole("button", { name: /^Save link for/ }).click();
+    await expect(admin.getByTestId("reference-saved")).toContainText("Saved.");
+  };
+  try {
+    // without a token GitHub hides a private repository; the admin is told what to do
+    await saveLink("https://github.com/Centre-for-Biorobotics/ias0220_private");
+    await expect(course().getByTestId("reference-token-status")).toContainText("none");
+    await course().getByTestId("reference-refresh").click();
+    await expect(admin.locator("#reference").getByRole("alert").first()).toContainText("If it is private, save an access token");
+
+    // a wrong token is refused by GitHub; the right one downloads the files at once
+    const token = course().getByTestId("reference-token-input");
+    await token.fill(`ghp_${"x".repeat(36)}`);
+    await course().getByRole("button", { name: /^Save access token for/ }).click();
+    await expect(admin.locator("#reference").getByRole("alert").first()).toContainText("refused the access token");
+    await token.fill(FAKE_GITHUB_TOKEN);
+    await course().getByRole("button", { name: /^Save access token for/ }).click();
+    await expect(admin.getByTestId("reference-saved")).toContainText("Up to date: 5 files");
+    await expect(course().getByTestId("reference-token-status")).toContainText("saved (it is never shown again)");
+    await expect(course().getByTestId("reference-token-input")).toHaveValue("");
+    expect(await admin.content()).not.toContain(FAKE_GITHUB_TOKEN);
+
+    await course().getByTestId("reference-token-remove").click();
+    await expect(admin.getByTestId("reference-saved")).toContainText("Token removed");
+    await expect(course().getByTestId("reference-token-status")).toContainText("none");
+  } finally {
+    // the public default again, for the other specs
+    await saveLink("https://github.com/Centre-for-Biorobotics/ias0220_mujoco");
+    await course().getByTestId("reference-refresh").click();
+    await expect(admin.getByTestId("reference-saved")).toContainText("Up to date: 5 files");
   }
 });

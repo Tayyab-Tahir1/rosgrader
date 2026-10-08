@@ -24,7 +24,17 @@ import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { courseLabel, listCourses } from "../../_lib/context";
 import { waitingForDistribution } from "@/lib/allocation/auto";
 import { referenceStatus } from "@/lib/reference/store";
-import { goLiveAction, goSafeAction, refreshReferenceAction, setAiDefaultsAction, setAutoDistributeAction, setReferenceUrlAction, setReviewerAction, setSignInOptionAction } from "./actions";
+import {
+  goLiveAction,
+  goSafeAction,
+  refreshReferenceAction,
+  setAiDefaultsAction,
+  setAutoDistributeAction,
+  setReferenceTokenAction,
+  setReferenceUrlAction,
+  setReviewerAction,
+  setSignInOptionAction,
+} from "./actions";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -62,6 +72,40 @@ function ReferenceCourse({ course }: { course: Course }) {
           </form>
         )}
       </div>
+      {status.enabled && (
+        <div className="flex flex-wrap items-end gap-2" data-testid="reference-token">
+          <form action={setReferenceTokenAction} className="flex flex-wrap items-end gap-2">
+            <input type="hidden" name="courseId" value={course.id} />
+            <label className="grid gap-1">
+              <span className="text-xs text-ink-2">
+                Access token, for a private repository:{" "}
+                <span data-testid="reference-token-status">{status.hasToken ? "saved (it is never shown again)" : "none — the repository must be public"}</span>
+              </span>
+              <Input
+                name="token"
+                type="password"
+                placeholder={status.hasToken ? "Paste a new token to replace it" : "github_pat_…"}
+                className="w-[34ch] max-w-full"
+                autoComplete="off"
+                spellCheck={false}
+                data-testid="reference-token-input"
+              />
+            </label>
+            <Button type="submit" variant="outline" size="sm" aria-label={`Save access token for ${courseLabel(course)}`}>
+              {status.hasToken ? "Replace token" : "Save token"}
+            </Button>
+          </form>
+          {status.hasToken && (
+            <form action={setReferenceTokenAction}>
+              <input type="hidden" name="courseId" value={course.id} />
+              <input type="hidden" name="remove" value="1" />
+              <Button type="submit" variant="ghost" size="sm" aria-label={`Remove access token for ${courseLabel(course)}`} data-testid="reference-token-remove">
+                Remove token
+              </Button>
+            </form>
+          )}
+        </div>
+      )}
       {status.enabled && status.error && (
         <p role="alert" className="text-xs text-danger" data-testid="reference-error">
           Last check failed: {status.error}
@@ -326,12 +370,17 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
       <section id="reference" data-testid="reference-settings">
         <Section
           title="Reference solutions"
-          description="The AI check compares a student's files with the course's model solution to choose the options that the files settle. It reads the repository's text files (public GitHub only) and checks it once a day; graders don't see it. Each task uses the files that match its number — adjust them in the task's settings."
+          description="The AI check compares a student's files with the course's model solution to choose the options that the files settle. It reads the repository's text files and checks it once a day; graders don't see it. A private repository needs a read-only access token (see the runbook). Each task uses the files that match its number — adjust them in the task's settings."
         >
           <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]">
             {ref === "saved" && (
               <p role="status" className="text-pass" data-testid="reference-saved">
                 Saved. A new link is read within 15 minutes, or now with Refresh now.
+              </p>
+            )}
+            {ref === "token-removed" && (
+              <p role="status" className="text-pass" data-testid="reference-saved">
+                Token removed. The repository is read without one from now on.
               </p>
             )}
             {ref === "refreshed" && (

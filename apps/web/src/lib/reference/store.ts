@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { courses, referenceFiles, referenceSources, tasks } from "@/lib/db/schema";
+import { decrypt, encrypt } from "@/lib/crypto";
 import { type FetchLike, parseGithubUrl, readFiles, readTree } from "./github";
 import { matchReferenceFiles } from "./match";
 
@@ -29,6 +31,8 @@ export interface ReferenceStatus {
   fileCount: number;
   /** Files left out by the size caps. */
   skipped: number;
+  /** S42: an access token is saved (it is never shown again). */
+  hasToken: boolean;
 }
 
 export function referenceStatus(db: Pick<Db, "select">, courseId: number): ReferenceStatus {
@@ -43,6 +47,7 @@ export function referenceStatus(db: Pick<Db, "select">, courseId: number): Refer
     failedAt: row?.failedAt ?? null,
     fileCount: row?.fileCount ?? 0,
     skipped: row?.skipped ?? 0,
+    hasToken: Boolean(row?.tokenEnc),
   };
 }
 
@@ -57,13 +62,47 @@ export function setReferenceUrl(db: Db, actor: Actor, courseId: number, input: s
     if (!tx.select({ id: courses.id }).from(courses).where(eq(courses.id, courseId)).get()) throw new DomainError("course_not_found", "Course not found");
     const before = referenceStatus(tx, courseId);
     if (before.url === url && tx.select().from(referenceSources).where(eq(referenceSources.courseId, courseId)).get()) return;
-    tx.insert(referenceSources)
-      .values({ courseId, url, ...CLEARED })
-      .onConflictDoUpdate({ target: referenceSources.courseId, set: { url, ...CLEARED } })
-      .run();
+    // S42: turning the reference off, or a repository of another owner, forgets the token; the same owner keeps it
+    const sameOwner = url !== "" && before.url !== "" && parseGithubUrl(url).owner.toLowerCase() === parseGithubUrl(before.url).owner.toLowerCase();
+    const set = sameOwner ? { url, ...CLEARED } : { url, ...CLEARED, tokenEnc: null };
+    tx.insert(referenceSources).values({ courseId, ...set }).onConflictDoUpdate({ target: referenceSources.courseId, set }).run();
     tx.delete(referenceFiles).where(eq(referenceFiles.courseId, courseId)).run();
     audit(tx, { actorId: admin.id, action: "reference.set", target: `course:${courseId}`, meta: { url } }, now);
   });
+}
+
+/**
+ * GitHub's token formats: fine-grained (`github_pat_…`) and classic (`ghp_…`); anything else is refused before it is
+ * stored, so a pasted password or note never reaches the database.
+ */
+const GITHUB_TOKEN = /^(github_pat_[A-Za-z0-9_]{20,255}|gh[pousr]_[A-Za-z0-9]{30,255})$/;
+
+/**
+ * S42: save (or, with null, remove) the read-only access token for a course's private repository, encrypted. The next
+ * check runs at once (the 15-minute pass, or Refresh now); a token is never shown again or written to the audit log.
+ */
+export function setReferenceToken(db: Db, actor: Actor, courseId: number, input: string | null, now: Date = new Date()): void {
+  const token = input === null ? null : input.trim();
+  if (token !== null && !GITHUB_TOKEN.test(token)) throw new DomainError("bad_reference_token", "That isn't a GitHub access token — paste the token that starts with github_pat_ (or ghp_).");
+  db.transaction((tx) => {
+    const admin = assertAdmin(tx, actor);
+    if (!tx.select({ id: courses.id }).from(courses).where(eq(courses.id, courseId)).get()) throw new DomainError("course_not_found", "Course not found");
+    const { url } = referenceStatus(tx, courseId);
+    const set = { tokenEnc: token === null ? null : encrypt(token), checkedAt: null, failedAt: null, error: null };
+    tx.insert(referenceSources).values({ courseId, url, ...set }).onConflictDoUpdate({ target: referenceSources.courseId, set }).run();
+    audit(tx, { actorId: admin.id, action: "reference.token", target: `course:${courseId}`, meta: { saved: token !== null } }, now);
+  });
+}
+
+/** The course's saved token, or null; one that can't be decrypted (the secret key changed) is reported, not used. */
+function savedToken(db: Pick<Db, "select">, courseId: number): string | null {
+  const row = db.select({ tokenEnc: referenceSources.tokenEnc }).from(referenceSources).where(eq(referenceSources.courseId, courseId)).get();
+  if (!row?.tokenEnc) return null;
+  try {
+    return decrypt(row.tokenEnc);
+  } catch {
+    throw new DomainError("reference_token_unreadable", "The saved access token can't be read any more (the server's secret key changed) — save it again.");
+  }
 }
 
 /** Whether the course's repository is due a check: daily, or an hour after a failed one. */
@@ -86,12 +125,20 @@ type RefreshDeps = { fetch?: FetchLike; env?: Record<string, string | undefined>
  */
 const inFlight = new Map<string, Promise<RefreshOutcome>>();
 
+/** What a check reads with: the link and the saved token (S42). A check whose setup changed meanwhile is discarded. */
+function setupOf(db: Pick<Db, "select">, courseId: number): string {
+  const row = db.select({ tokenEnc: referenceSources.tokenEnc }).from(referenceSources).where(eq(referenceSources.courseId, courseId)).get();
+  const token = row?.tokenEnc ? createHash("sha256").update(row.tokenEnc).digest("hex") : "";
+  return `${referenceStatus(db, courseId).url}\n${token}`;
+}
+
 /**
  * Check the course's repository and, when its tree changed, replace the stored files. A failure is recorded (and
- * thrown) but the earlier files stay in use. If the admin changes the link while the check runs, nothing is stored.
+ * thrown) but the earlier files stay in use. If the admin changes the link or the token while the check runs, nothing
+ * is stored.
  */
 export function refreshReference(db: Db, courseId: number, deps: RefreshDeps = {}, now: Date = new Date()): Promise<RefreshOutcome> {
-  const key = `${courseId}\n${referenceStatus(db, courseId).url}`;
+  const key = `${courseId}\n${setupOf(db, courseId)}`;
   const running = inFlight.get(key);
   if (running) return running;
   const check = runCheck(db, courseId, deps, now).finally(() => inFlight.delete(key));
@@ -104,11 +151,12 @@ async function runCheck(db: Db, courseId: number, deps: RefreshDeps, now: Date):
   const status = referenceStatus(db, courseId);
   if (!status.enabled) throw new DomainError("reference_off", "This course has no reference repository.");
   const row = db.select().from(referenceSources).where(eq(referenceSources.courseId, courseId)).get();
-  const changedMeanwhile = () => new DomainError("reference_changed", "The repository link changed during the check — refresh again.");
-  /** Write the check's result only while the link is still the one that was read. */
+  const setup = setupOf(db, courseId);
+  const changedMeanwhile = () => new DomainError("reference_changed", "The repository link or access token changed during the check — refresh again.");
+  /** Write the check's result only while the link and token are still the ones that were read. */
   const record = (set: Partial<typeof referenceSources.$inferInsert>, files?: { path: string; text: string }[]) =>
     db.transaction((tx) => {
-      if (referenceStatus(tx, courseId).url !== status.url) throw changedMeanwhile();
+      if (setupOf(tx, courseId) !== setup) throw changedMeanwhile();
       if (files) {
         tx.delete(referenceFiles).where(eq(referenceFiles.courseId, courseId)).run();
         for (const f of files) tx.insert(referenceFiles).values({ courseId, path: f.path, text: f.text }).run();
@@ -120,12 +168,13 @@ async function runCheck(db: Db, courseId: number, deps: RefreshDeps, now: Date):
     });
   try {
     const ref = parseGithubUrl(status.url);
-    const snapshot = await readTree(ref, deps);
+    const token = savedToken(db, courseId);
+    const snapshot = await readTree(ref, { ...deps, token });
     if (row?.treeSha === snapshot.treeSha) {
       record({ checkedAt: now, error: null, failedAt: null });
       return { changed: false, fileCount: row.fileCount };
     }
-    const { files, skipped } = await readFiles(ref, snapshot, deps);
+    const { files, skipped } = await readFiles(ref, snapshot, { ...deps, token });
     record({ treeSha: snapshot.treeSha, fetchedAt: now, checkedAt: now, error: null, failedAt: null, fileCount: files.length, skipped }, files);
     return { changed: true, fileCount: files.length };
   } catch (error) {
