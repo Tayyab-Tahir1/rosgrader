@@ -23,7 +23,7 @@ export interface EmailKindInfo {
 export const EMAIL_KIND_INFO: Record<EmailKind, EmailKindInfo> = {
   assigned: {
     label: "Students assigned to me",
-    explanation: "One email per admin action (Distribute, a move) with the number of new students and the task.",
+    explanation: "One email per admin action (Distribute, a move) with the number of new students and the task; automatic distribution sends at most one email per task and day (the app shows the day's total).",
     adminOnly: false,
   },
   resubmitted: {
@@ -47,6 +47,12 @@ export const EMAIL_KIND_INFO: Record<EmailKind, EmailKindInfo> = {
       "Once per task, when every submission is graded (after the due date), or on the grade-by date. Not sent for tasks more than 7 days past their grade-by date.",
     adminOnly: true,
   },
+  distribution: {
+    label: "Distribution after a deadline",
+    explanation:
+      "An hour after a task's deadline: what automatic distribution handed out, or — with it off — how many submissions wait to be distributed (then daily for a week while any wait).",
+    adminOnly: true,
+  },
 };
 
 export const KIND_LABEL: Record<NotifyKind, string> = {
@@ -59,4 +65,5 @@ export const KIND_LABEL: Record<NotifyKind, string> = {
   drop_needs_reassign: "Dropped",
   invite_accepted: "New user",
   moodle_access: "Moodle",
+  distribution: "Distribution",
 };

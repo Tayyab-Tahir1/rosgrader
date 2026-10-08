@@ -89,6 +89,74 @@ describe("repeat pairs", () => {
   });
 });
 
+describe("one student at a time (S37 automatic distribution)", () => {
+  it("a lone arrival skips the next-in-line grader when they graded the student on the previous task", () => {
+    // 2 + 2 + 2 already: grader 1 is next for the +1, but graded student 100 last task
+    const plan = planDistribution(students(1, { 100: { 1: 1 } }), graders(3, [{ load: 2 }, { load: 2 }, { load: 2 }]));
+    expect(plan.assignments).toEqual([{ studentId: 100, graderId: 2, repeat: false, level: null }]);
+    expect(plan.targets).toEqual(new Map([[1, 2], [2, 3], [3, 2]]));
+  });
+
+  it("without a repeat the +1 rotation decides, as for a whole batch", () => {
+    const g = graders(3, [{ load: 2, gotExtraLast: true }, { load: 2, courseTotal: 9 }, { load: 2, courseTotal: 4 }]);
+    expect(planDistribution(students(1), g).assignments[0].graderId).toBe(3);
+  });
+
+  it("arrivals one by one end as even as one batch, and nobody gets a second +1 before the rest", () => {
+    let g = graders(4);
+    for (let i = 0; i < 11; i++) {
+      const plan = planDistribution([{ id: 100 + i, prior: new Map() }], g);
+      g = g.map((x) => ({ ...x, load: plan.loads.get(x.id)! }));
+      const loads = g.map((x) => x.load);
+      expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(1);
+    }
+    expect(g.map((x) => x.load)).toEqual([3, 3, 3, 2]);
+  });
+
+  it("the rotation stays a tie-break with many graders (rank sums never outweigh a repeat)", () => {
+    const many = graders(40, Array.from({ length: 40 }, () => ({ load: 1 })));
+    // 39 newcomers → 39 of the 40 get a +1; the student's previous grader (rank 0) should be the one left out
+    const batch = Array.from({ length: 39 }, (_, i) => ({ id: 100 + i, prior: new Map(i === 0 ? [[1, 3]] : []) }));
+    const plan = planDistribution(batch, many);
+    expect(plan.repeats).toBe(0);
+  });
+});
+
+describe("busy graders (S37)", () => {
+  it("sit the plan out while others can take the students; the split among the rest stays fair", () => {
+    const plan = planDistribution(students(5), graders(3, [{ busy: true }]));
+    expect(plan.deferred).toEqual([1]);
+    expect(plan.loads).toEqual(new Map([[1, 0], [2, 3], [3, 2]]));
+  });
+
+  it("everyone busy: nobody is spared", () => {
+    const plan = planDistribution(students(3), graders(3, [{ busy: true }, { busy: true }, { busy: true }]));
+    expect(plan.deferred).toEqual([]);
+    expect(loadSummary(plan.loads)).toBe("1 · 1 · 1");
+  });
+});
+
+describe("fairness under heavy repeat pressure (randomised)", () => {
+  it("stays within ±1 from even loads whatever the repeat pairs", () => {
+    let seed = 37;
+    const rand = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
+    for (let run = 0; run < 400; run++) {
+      const g = 2 + Math.floor(rand() * 8);
+      const n = 1 + Math.floor(rand() * 40);
+      const base = Math.floor(rand() * 3);
+      const prior: Record<number, Record<number, number>> = {};
+      for (let i = 0; i < n; i++) {
+        prior[100 + i] = {};
+        for (let j = 1; j <= g; j++) if (rand() < 0.6) prior[100 + i][j] = 1 + Math.floor(rand() * 3);
+      }
+      const plan = planDistribution(students(n, prior), graders(g, Array.from({ length: g }, () => ({ load: base }))));
+      const loads = [...plan.loads.values()];
+      expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(1);
+      expect(plan.assignments).toHaveLength(n);
+    }
+  });
+});
+
 describe("reassign suggestions", () => {
   it("lists graders below their fair share first, then those without a repeat pair", () => {
     const g = [

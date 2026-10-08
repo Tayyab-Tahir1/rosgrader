@@ -11,6 +11,8 @@ import { sweepSheetRows } from "../../_lib/background";
 import { goLive, goSafe } from "@/lib/safety/mode";
 import { setReviewer } from "@/lib/review/reviewer";
 import { setSignInOption } from "@/lib/auth/signin-options";
+import { autoDistributeCourse, setAutoDistribute } from "@/lib/allocation/auto";
+import { kickMailWorker } from "@/lib/mail/worker";
 
 export async function goLiveAction(_prev: GoLiveState, formData: FormData): Promise<GoLiveState> {
   const admin = await requireAdmin();
@@ -63,6 +65,28 @@ export async function setReviewerAction(formData: FormData): Promise<void> {
   }
   revalidatePath("/", "layout");
   redirect("/admin/settings?reviewer=saved#reviewer");
+}
+
+/**
+ * Admin → Settings → Automatic distribution: switch it for a course (any admin; audited). Switching on hands out what
+ * already waits right away, so the admin sees the result instead of waiting for the next 15-minute pass.
+ */
+export async function setAutoDistributeAction(formData: FormData): Promise<void> {
+  const admin = await requireAdmin();
+  const courseId = Number(formData.get("courseId"));
+  const on = formData.get("enabled") === "1";
+  let assigned = 0;
+  try {
+    if (!Number.isSafeInteger(courseId) || courseId <= 0) throw new DomainError("course_not_found", "Course not found");
+    setAutoDistribute(getDb(), actorOf(admin), courseId, on);
+    if (on) assigned = autoDistributeCourse(getDb(), courseId);
+  } catch (error) {
+    if (!(error instanceof DomainError) && !(error instanceof AccessDeniedError)) throw error;
+    redirect(`/admin/settings?autoerror=${encodeURIComponent(error.message)}#distribution`);
+  }
+  if (assigned > 0) kickMailWorker();
+  revalidatePath("/", "layout");
+  redirect(`/admin/settings?auto=${on ? `on&assigned=${assigned}` : "off"}#distribution`);
 }
 
 /** Admin → Settings → Sign-in options: password sign-in (relay) and the guided step, each on/off (audited). */

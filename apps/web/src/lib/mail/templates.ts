@@ -103,6 +103,23 @@ export const TEMPLATES = {
     count: z.number().int().min(1),
     gradeBy: iso.nullable(),
     link: z.string().url(),
+    /** S37: handed out by automatic distribution (optional, so mails queued before S37 stay valid). */
+    automatic: z.boolean().optional(),
+  }),
+  /** S37: to admins an hour after a task's deadline (automatic summary, or the manual "ready to distribute" reminder). */
+  distribution_status: z.object({
+    taskTitle: z.string(),
+    courseName: z.string(),
+    mode: z.enum(["automatic", "manual"]),
+    /** Students allocated on the task now. */
+    allocated: z.number().int().min(0),
+    /** Submitted, never assigned (what Distribute / Distribute new would hand out). */
+    ready: z.number().int().min(0),
+    /** Extensions still running. */
+    waiting: z.number().int().min(0),
+    /** Dropped students and students held by deactivated users: an admin picks their grader. */
+    needsAdmin: z.number().int().min(0),
+    link: z.string().url(),
   }),
   submission_resubmitted: z.object({
     studentCode: z.string(),
@@ -367,6 +384,7 @@ const RENDERERS: { [T in TemplateName]: (data: TemplateData<T>) => RenderedMail 
       subject: `${plural(d.count, "new student")} to grade in ${d.taskTitle}`,
       paragraphs: [
         `You have ${plural(d.count, "new student")} to grade in ${d.taskTitle} (${d.courseName}).`,
+        ...(d.automatic ? ["They were assigned automatically as their work arrived. More may follow today: they appear in your queue without another email."] : []),
         ...(d.gradeBy ? [`Grade by ${fmtDay(d.gradeBy)}.`] : []),
       ],
       button: { label: "Open my queue", href: d.link },
@@ -409,6 +427,32 @@ const RENDERERS: { [T in TemplateName]: (data: TemplateData<T>) => RenderedMail 
       button: { label: "Open my queue", href: d.link },
       afterButton: [PREFS_NOTE],
     }),
+  distribution_status: (d) => {
+    const extra = [
+      ...(d.waiting > 0 ? [`${plural(d.waiting, "student")} still on an extension; they are handled when it ends.`] : []),
+      ...(d.needsAdmin > 0 ? [`${plural(d.needsAdmin, "student")} need${d.needsAdmin === 1 ? "s" : ""} a grader chosen by an admin (dropped, or held by a deactivated user).`] : []),
+    ];
+    return d.mode === "automatic"
+      ? layout({
+          subject: `${d.taskTitle}: deadline passed, ${plural(d.allocated, "student")} handed out`,
+          paragraphs: [
+            `The deadline of ${d.taskTitle} (${d.courseName}) passed an hour ago. Automatic distribution has handed out ${plural(d.allocated, "student")} to the graders; late work is assigned as it arrives.`,
+            ...extra,
+          ],
+          button: { label: "Open the allocation", href: d.link },
+          afterButton: [PREFS_NOTE],
+        })
+      : layout({
+          subject: `${d.taskTitle}: ${plural(d.ready, "submission")} to distribute`,
+          paragraphs: [
+            `The deadline of ${d.taskTitle} (${d.courseName}) has passed and ${plural(d.ready, "submission")} ${d.ready === 1 ? "waits" : "wait"} to be distributed. Automatic distribution is off for this course, so an admin distributes them on the allocation page.`,
+            ...extra,
+            "This reminder repeats daily for a week while submissions wait.",
+          ],
+          button: { label: "Open the allocation", href: d.link },
+          afterButton: [PREFS_NOTE],
+        });
+  },
 };
 
 /** Validate a payload against its template. Throws a ZodError when it doesn't fit. */

@@ -3,7 +3,8 @@
  * - fair targets: everyone gets ⌊total/g⌋, the remainder r goes as +1 to r people — those who got the +1 on the
  *   previous task go last, ties by fewer students this course, then id (rotates the +1 across tasks);
  * - students are then assigned within those capacities minimising the repeat penalty, exactly (min-cost flow; the
- *   numbers are tiny: ~70 students × ~10 graders). S27: a repeat costs 3 / 2 / 1 for the previous task / two / three
+ *   numbers are tiny: ~70 students × ~10 graders). S37: who gets the +1 is part of that flow, with the rotation order
+ *   as the tie-break, so a student placed on their own (automatic distribution) still avoids a repeat. S27: a repeat costs 3 / 2 / 1 for the previous task / two / three
  *   back (×10 in the flow) plus a 500 surcharge on a previous-task repeat, so one previous-task repeat (530) is taken
  *   only when every fair alternative adds at least as much repeat cost — e.g. 27+ two-back or 53+ three-back repeats.
  */
@@ -17,6 +18,11 @@ export interface PlanGrader {
   courseTotal: number;
   /** Got the +1 of the remainder on the previous task's distribution. */
   gotExtraLast: boolean;
+  /**
+   * S37 automatic distribution: still grading an earlier queue. Sits this plan out while anyone else can take the
+   * students, and catches up later (the fair share counts every grader, so later arrivals go to them first).
+   */
+  busy?: boolean;
 }
 
 export interface PlanStudent {
@@ -48,6 +54,8 @@ export interface Plan {
   repeatsByLevel: Record<RotationLevel, number>;
   /** Students no allowed grader could take. */
   unassigned: number[];
+  /** S37: busy graders left out of this plan (they catch up on later arrivals). */
+  deferred: number[];
 }
 
 /** Order in which graders receive the +1 of an uneven split. */
@@ -70,14 +78,15 @@ export function fairTargets(total: number, graders: readonly PlanGrader[]): { ta
   return { targets, extras };
 }
 
-/** Capacity up to each grader's fair target (someone already above target gets none). */
-function capacities(graders: readonly PlanGrader[], targets: Map<number, number>): Map<number, number> {
-  return new Map(graders.map((g) => [g.id, Math.max(0, (targets.get(g.id) ?? 0) - g.load)]));
-}
-
 /** Overflow beyond the fair target is allowed but costs more than any repeat pair, rising with the final load. */
 const OVERFLOW_COST = 1000;
 const OVERFLOW_STEP = 50;
+/**
+ * S37: costs are scaled so the +1's rotation order (rank 0…g-1, summed over < g slots) only breaks ties — any repeat
+ * outweighs it for up to ~300 graders: a student who arrives on their own goes to whichever grader with room did not
+ * grade them before, and the +1 rotation decides among the rest.
+ */
+const SCALE = 10_000;
 /** Repeat penalty per level (×10 in the flow); the surcharge makes a previous-task repeat cost 530, i.e. ~26 two-back repeats. */
 const PENALTY: Record<RotationLevel, number> = { strong: 3, medium: 2, light: 1 };
 const STRONG_SURCHARGE = 500;
@@ -132,15 +141,30 @@ function minCostFlow(nodes: number, edges: Edge[][], s: number, t: number): void
  * these), which fixes everyone's fair target. Deterministic for the same input.
  */
 export function planDistribution(students: readonly PlanStudent[], graders: readonly PlanGrader[]): Plan {
+  const free = graders.filter((g) => !g.busy);
+  // busy graders sit out only while someone else can take the work; when everyone is busy, nobody is spared
+  if (free.length === 0 || free.length === graders.length) return planAmong(students, graders);
+  const plan = planAmong(students, free);
+  const busy = graders.filter((g) => g.busy);
+  const loads = new Map([...busy.map((g): [number, number] => [g.id, g.load]), ...plan.loads]);
+  const targets = new Map([...busy.map((g): [number, number] => [g.id, g.load]), ...plan.targets]);
+  return { ...plan, loads, targets, extras: plusOneHolders(loads), deferred: busy.map((g) => g.id).sort((a, b) => a - b) };
+}
+
+function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrader[]): Plan {
   const existing = graders.reduce((s, g) => s + g.load, 0);
-  const { targets } = fairTargets(existing + students.length, graders);
+  const total = existing + students.length;
   const loads = new Map(graders.map((g) => [g.id, g.load]));
   const sortedStudents = [...students].sort((a, b) => a.id - b.id);
   const sortedGraders = [...graders].sort((a, b) => a.id - b.id);
   if (sortedGraders.length === 0 || sortedStudents.length === 0) {
-    return { assignments: [], targets, loads, extras: plusOneHolders(loads), repeats: 0, repeatsByLevel: noRepeats(), unassigned: sortedStudents.map((s) => s.id) };
+    return { assignments: [], targets: fairTargets(total, graders).targets, loads, extras: plusOneHolders(loads), repeats: 0, repeatsByLevel: noRepeats(), unassigned: sortedStudents.map((s) => s.id), deferred: [] };
   }
-  const cap = capacities(sortedGraders, targets);
+  // everyone may reach ⌊total/g⌋ for free; the remainder's +1 slots cost OVERFLOW_COST plus the grader's place in the
+  // +1 rotation, so the flow hands out exactly the remainder and picks, among those with room, whoever avoids a repeat
+  const base = Math.floor(total / sortedGraders.length);
+  const remainder = total % sortedGraders.length;
+  const rank = new Map(extraOrder(sortedGraders).map((g, i) => [g.id, i]));
 
   // nodes: 0 = source, 1..S = students, S+1..S+G = graders, S+G+1 = sink
   const S = sortedStudents.length;
@@ -156,17 +180,26 @@ export function planDistribution(students: readonly PlanStudent[], graders: read
     sortedGraders.forEach((g, j) => {
       if (st.forbidden?.includes(g.id)) return;
       // the repeat penalty by distance; ties resolve by id order (deterministic)
-      add(1 + i, S + 1 + j, 1, repeatCost(st.prior.get(g.id)));
+      add(1 + i, S + 1 + j, 1, repeatCost(st.prior.get(g.id)) * SCALE);
     });
   });
+  const plusOneEdge = new Map<number, Edge>();
   sortedGraders.forEach((g, j) => {
-    const c = cap.get(g.id) ?? 0;
-    add(S + 1 + j, sink, c, 0);
+    const free = Math.max(0, base - g.load);
+    add(S + 1 + j, sink, free, 0);
+    let held = g.load + free;
+    if (remainder > 0 && g.load <= base) {
+      add(S + 1 + j, sink, 1, OVERFLOW_COST * SCALE + (rank.get(g.id) ?? 0));
+      plusOneEdge.set(g.id, edges[S + 1 + j][edges[S + 1 + j].length - 1]);
+      held += 1;
+    }
     // Only used when the fair capacities cannot place everyone (someone above target, or forbidden pairs):
     // the k-th extra student costs more the fuller that grader already is, so overflow spreads evenly.
-    for (let k = 1; k <= S; k++) add(S + 1 + j, sink, 1, OVERFLOW_COST + OVERFLOW_STEP * (g.load + c + k));
+    for (let k = 1; k <= S; k++) add(S + 1 + j, sink, 1, (2 * OVERFLOW_COST + OVERFLOW_STEP * (held + k)) * SCALE);
   });
   minCostFlow(sink + 1, edges, 0, sink);
+  // the fair share each grader ends with: ⌊total/g⌋, +1 for the remainder slots the flow used (or already held)
+  const targets = new Map(sortedGraders.map((g) => [g.id, base + (g.load > base || plusOneEdge.get(g.id)?.cap === 0 ? 1 : 0)]));
 
   const assignments: PlanAssignment[] = [];
   const unassigned: number[] = [];
@@ -184,7 +217,7 @@ export function planDistribution(students: readonly PlanStudent[], graders: read
   });
   const repeatsByLevel = noRepeats();
   for (const a of assignments) if (a.level) repeatsByLevel[a.level] += 1;
-  return { assignments, targets, loads, extras: plusOneHolders(loads), repeats: assignments.filter((a) => a.repeat).length, repeatsByLevel, unassigned };
+  return { assignments, targets, loads, extras: plusOneHolders(loads), repeats: assignments.filter((a) => a.repeat).length, repeatsByLevel, unassigned, deferred: [] };
 }
 
 /** Who holds the +1 of an uneven split: loads above ⌊total/g⌋ (empty when everyone has the same). */
