@@ -74,7 +74,10 @@ function Cell({ cell, grader, href, imported }: { cell: MatrixCell; grader: stri
             )}
             data-testid="imported-sheet"
           >
-            <History className="size-3" aria-label={cell.imported.resubmitted ? "Imported (responses sheet), resubmitted since" : "Imported (responses sheet)"} />
+            <History
+              className="size-3"
+              aria-label={`Imported (${cell.imported.source === "excel" ? "grading workbook, points from Moodle" : "responses sheet"})${cell.imported.resubmitted ? ", resubmitted since" : ""}`}
+            />
             {cell.imported.grade === null ? "—" : formatPoints(cell.imported.grade)}
           </span>
         )}
