@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.5.0 — 2026-10-08
+
+### Features
+
+- run the AI check on a grader's first open and fill the sheet
+
+### Fixes
+
+- show workbook-graded students as graded, points from Moodle
+
 ## v1.4.0 — 2026-10-08
 
 ### Features
