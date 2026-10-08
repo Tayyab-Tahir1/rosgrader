@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin", "0027_s37_auto_distribute"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin", "0027_s37_auto_distribute", "0028_s38_even_out"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -358,6 +358,26 @@ describe("migrations", () => {
     migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
     expect(sqlite.prepare("select auto_distribute a from courses").get()).toEqual({ a: 0 });
     expect(sqlite.prepare("select automatic a from distribution_runs").get()).toEqual({ a: 0 });
+  });
+
+  it("0028 on an existing 0027 database marks v1.3.0's automatic placements automatic, nothing else, and no task evened out", () => {
+    const sqlite = new Database(":memory:");
+    sqlite.pragma("foreign_keys = ON");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(27) });
+    sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('admin', 1, 'a', 'a@example.test', 'A', 1)").run();
+    sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at) values (1, 'IAS0220', 'active', 1)").run();
+    sqlite.prepare("insert into tasks (course_id, slug, title, created_at) values (1, 'task-2', 'Task 2', 1)").run();
+    sqlite.prepare("insert into students (moodle_user_id, full_name, created_at) values (1, 'S', 1)").run();
+    sqlite.prepare("insert into students (moodle_user_id, full_name, created_at) values (2, 'T', 1)").run();
+    sqlite.prepare("insert into allocations (task_id, student_id, grader_id, assigned_at) values (1, 1, 1, 1)").run();
+    sqlite.prepare("insert into allocations (task_id, student_id, grader_id, assigned_at) values (1, 2, 1, 500)").run();
+    sqlite.prepare("insert into distribution_runs (task_id, kind, counts, extra_grader_ids, created_by, created_at, automatic) values (1, 'distribute', '{}', '[]', 1, 500, 1)").run();
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    expect(sqlite.prepare("select student_id s, automatic a from allocations order by student_id").all()).toEqual([
+      { s: 1, a: 0 },
+      { s: 2, a: 1 },
+    ]);
+    expect(sqlite.prepare("select auto_evened_at a from tasks").get()).toEqual({ a: null });
   });
 
   describe("0021 (S13 retention) on an existing 0020 database", () => {

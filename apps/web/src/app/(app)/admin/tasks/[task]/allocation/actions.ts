@@ -18,8 +18,11 @@ function id(value: FormDataEntryValue | null): number {
   return n;
 }
 
-function kindOf(value: FormDataEntryValue | null): DistributionKind {
-  const k = DISTRIBUTION_KINDS.find((x) => x === value);
+type ManualKind = Exclude<DistributionKind, "even_out">;
+
+function kindOf(value: FormDataEntryValue | null): ManualKind {
+  // S38: "even_out" is made by automatic distribution only
+  const k = DISTRIBUTION_KINDS.filter((x): x is ManualKind => x !== "even_out").find((x) => x === value);
   if (!k) throw new DomainError("invalid_kind", "Unknown distribution");
   return k;
 }

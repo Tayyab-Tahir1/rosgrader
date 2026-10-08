@@ -66,7 +66,7 @@ export interface PoolEntry {
 }
 
 export interface Board {
-  task: { id: number; title: string; courseId: number; archived: boolean; removed: boolean };
+  task: { id: number; title: string; courseId: number; archived: boolean; removed: boolean; dueAt: Date | null };
   graders: BoardGrader[];
   rows: BoardRow[];
   pool: PoolEntry[];
@@ -223,7 +223,7 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
   const lastRun = db.select().from(distributionRuns).where(eq(distributionRuns.taskId, taskId)).orderBy(desc(distributionRuns.id)).get();
 
   return {
-    task: { id: task.id, title: task.title, courseId, archived: task.courseStatus === "archived", removed: task.removedAt !== null },
+    task: { id: task.id, title: task.title, courseId, archived: task.courseStatus === "archived", removed: task.removedAt !== null, dueAt: task.dueAt },
     graders: people.map((p, i) => ({
       id: p.id,
       name: p.name,
@@ -279,10 +279,18 @@ export interface Preview {
 }
 
 /**
- * Build the plan for a Distribute / Distribute new / Rebalance dropped click (no writes). S37: `busy` graders (automatic
- * distribution only) sit the plan out while others can take the students.
+ * Automatic distribution before the task's deadline (S37/S38): `busy` graders get nothing; everyone else fills up to
+ * their share of `expected` students (the course's usual number; the task's own count when that is higher), and the
+ * rest waits.
  */
-export function previewDistribution(db: Reader, actor: Actor, taskId: number, kind: DistributionKind, now = new Date(), busy: ReadonlySet<number> = new Set()): Preview {
+export interface HoldBack {
+  busy: ReadonlySet<number>;
+  expected: number;
+}
+
+/** Build the plan for a Distribute / Distribute new / Rebalance dropped click (no writes). */
+export function previewDistribution(db: Reader, actor: Actor, taskId: number, kind: DistributionKind, now = new Date(), hold?: HoldBack): Preview {
+  if (kind === "even_out") throw new DomainError("invalid_kind", "Unknown distribution");
   const board = loadBoard(db, actor, taskId, now);
   if (board.task.removed) throw new DomainError("task_removed", "This assignment was removed from Moodle");
   if (kind === "distribute" && board.distributed) {
@@ -291,13 +299,10 @@ export function previewDistribution(db: Reader, actor: Actor, taskId: number, ki
   const entries = board.pool.filter((p) => (kind === "rebalance" ? p.kind !== "new" : p.kind === "new"));
   const counts = new Map(board.graders.map((g) => [g.id, g.courseTotal]));
   const extras = extrasOfPreviousTask(db, taskId, board.task.courseId);
-  const graders: PlanGrader[] = board.graders.map((g) => ({
-    id: g.id,
-    load: g.load,
-    courseTotal: counts.get(g.id) ?? 0,
-    gotExtraLast: extras.has(g.id),
-    ...(busy.has(g.id) ? { busy: true } : {}),
-  }));
+  const base: PlanGrader[] = board.graders.map((g) => ({ id: g.id, load: g.load, courseTotal: counts.get(g.id) ?? 0, gotExtraLast: extras.has(g.id) }));
+  // the expected share: 51 expected over 8 graders → 6 each and 7 for three (the usual +1 rotation)
+  const caps = hold ? fairTargets(Math.max(hold.expected, base.reduce((n, g) => n + g.load, 0) + entries.length), base).targets : null;
+  const graders: PlanGrader[] = base.map((g) => (hold && caps ? { ...g, cap: caps.get(g.id) ?? 0, ...(hold.busy.has(g.id) ? { busy: true } : {}) } : g));
   const pairs = pairDistances(new Map(entries.map((e) => [e.studentId, e.prior])));
   const planStudents: PlanStudent[] = entries.map((e) => ({
     id: e.studentId,
@@ -339,11 +344,11 @@ export function commitPlan(tx: Pick<Db, "select" | "insert" | "update">, adminId
     if (held) {
       // a deactivated grader's student (Rebalance): move it
       tx.update(allocations)
-        .set({ graderId: a.graderId, assignedBy: adminId, assignedAt: now, overrideConfirmed: false, openedAt: null })
+        .set({ graderId: a.graderId, assignedBy: adminId, assignedAt: now, overrideConfirmed: false, openedAt: null, automatic })
         .where(eq(allocations.id, held.id))
         .run();
     } else {
-      tx.insert(allocations).values({ taskId, studentId: a.studentId, graderId: a.graderId, assignedBy: adminId, assignedAt: now }).run();
+      tx.insert(allocations).values({ taskId, studentId: a.studentId, graderId: a.graderId, assignedBy: adminId, assignedAt: now, automatic }).run();
     }
     if (kind === "rebalance") {
       tx.update(allocationDrops)
@@ -420,7 +425,8 @@ export function reassignStudent(
     }
     const existing = tx.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
     if (existing?.graderId === graderId) return existing;
-    const values = { graderId, assignedBy: admin.id, assignedAt: now, overrideConfirmed: repeat, openedAt: null };
+    // an admin's placement is never evened out after the deadline (S38)
+    const values = { graderId, assignedBy: admin.id, assignedAt: now, overrideConfirmed: repeat, openedAt: null, automatic: false };
     const row = existing
       ? tx.update(allocations).set(values).where(eq(allocations.id, existing.id)).returning().get()
       : tx.insert(allocations).values({ taskId, studentId, ...values }).returning().get();

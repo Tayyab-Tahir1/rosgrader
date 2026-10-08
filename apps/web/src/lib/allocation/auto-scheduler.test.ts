@@ -30,7 +30,7 @@ describe("distributionPass", () => {
       refreshed.push(courseId);
       makeSubmission(db, task.id, s.id, { at: now });
     };
-    expect(await distributionPass(db, { refresh }, () => now)).toEqual({ assigned: 1, messages: 0 });
+    expect(await distributionPass(db, { refresh }, () => now)).toEqual({ assigned: 1, moved: 0, messages: 0 });
     expect(refreshed).toEqual([course.id]);
     expect(db.select().from(allocations).all()).toHaveLength(1);
   });

@@ -46,6 +46,8 @@ export type NotifyEvent =
   /** `actorId` null: S37 automatic distribution (no person acted; everyone may get the mail, at most once a day per task). */
   | { kind: "assigned"; taskId: number; actionKey: string; actorId: number | null; counts: ReadonlyMap<number, number> }
   | { kind: "unassigned"; taskId: number; studentId: number; fromGraderId: number; actionKey: string; actorId: number }
+  /** S38: automatic distribution evened the split out after the deadline and moved `count` unopened students away. */
+  | { kind: "unassigned"; taskId: number; fromGraderId: number; count: number; actionKey: string; actorId: null }
   | { kind: "resubmitted"; taskId: number; studentId: number; graderId: number; submissionKey: string; status: "submitted" | "reopened" }
   | { kind: "review_returned"; taskId: number; graderId: number; actorId: number; dedupeKey: string; mail: Extract<MailSpec, { template: "review_returned" | "review_edited" }> }
   | {
@@ -153,6 +155,19 @@ function deliveries(db: Writer, e: NotifyEvent, now: Date): Delivery[] {
     }
     case "unassigned": {
       const t = taskInfo(db, e.taskId);
+      if ("count" in e) {
+        return [
+          {
+            userId: e.fromGraderId,
+            dedupeKey: `unassigned:${e.actionKey}:${e.fromGraderId}`,
+            payload: {
+              title: `${plural(e.count, "student")} moved to other graders`,
+              body: `${t.title}: the split was evened out after the deadline. Only students you had not opened were moved.`,
+              link: `/queue/${e.taskId}`,
+            },
+          },
+        ];
+      }
       const code = codeOf(db, e.studentId);
       return [{ userId: e.fromGraderId, dedupeKey: `unassigned:${e.actionKey}:${e.fromGraderId}`, payload: { title: `Student ${code} moved away`, body: `${nameOf(db, e.actorId)} moved student ${code} in ${t.title} to another grader.`, link: `/queue/${e.taskId}` } }];
     }

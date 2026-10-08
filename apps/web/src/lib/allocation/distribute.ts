@@ -19,10 +19,12 @@ export interface PlanGrader {
   /** Got the +1 of the remainder on the previous task's distribution. */
   gotExtraLast: boolean;
   /**
-   * S37 automatic distribution: still grading an earlier queue. Sits this plan out while anyone else can take the
-   * students, and catches up later (the fair share counts every grader, so later arrivals go to them first).
+   * S37 automatic distribution, before the deadline: still grading an earlier queue. Gets nothing in this plan (the
+   * students wait when nobody else can take them) and catches up later: the fair share counts every grader.
    */
   busy?: boolean;
+  /** S38 automatic distribution, before the deadline: the most students this grader may hold (their expected share). */
+  cap?: number;
 }
 
 export interface PlanStudent {
@@ -142,13 +144,14 @@ function minCostFlow(nodes: number, edges: Edge[][], s: number, t: number): void
  */
 export function planDistribution(students: readonly PlanStudent[], graders: readonly PlanGrader[]): Plan {
   const free = graders.filter((g) => !g.busy);
-  // busy graders sit out only while someone else can take the work; when everyone is busy, nobody is spared
-  if (free.length === 0 || free.length === graders.length) return planAmong(students, graders);
+  if (free.length === graders.length) return planAmong(students, graders);
+  // busy graders sit the plan out; with nobody free, everyone waits
   const plan = planAmong(students, free);
   const busy = graders.filter((g) => g.busy);
   const loads = new Map([...busy.map((g): [number, number] => [g.id, g.load]), ...plan.loads]);
   const targets = new Map([...busy.map((g): [number, number] => [g.id, g.load]), ...plan.targets]);
-  return { ...plan, loads, targets, extras: plusOneHolders(loads), deferred: busy.map((g) => g.id).sort((a, b) => a - b) };
+  // the +1 holders among those who took work (busy graders at 0 would make everyone else look like a +1 holder)
+  return { ...plan, loads, targets, deferred: busy.map((g) => g.id).sort((a, b) => a - b) };
 }
 
 function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrader[]): Plan {
@@ -157,13 +160,13 @@ function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrade
   const loads = new Map(graders.map((g) => [g.id, g.load]));
   const sortedStudents = [...students].sort((a, b) => a.id - b.id);
   const sortedGraders = [...graders].sort((a, b) => a.id - b.id);
-  if (sortedGraders.length === 0 || sortedStudents.length === 0) {
+  if (sortedGraders.length === 0 || sortedStudents.length === 0 || sortedGraders.every((g) => g.cap !== undefined && g.load >= g.cap)) {
     return { assignments: [], targets: fairTargets(total, graders).targets, loads, extras: plusOneHolders(loads), repeats: 0, repeatsByLevel: noRepeats(), unassigned: sortedStudents.map((s) => s.id), deferred: [] };
   }
-  // everyone may reach ⌊total/g⌋ for free; the remainder's +1 slots cost OVERFLOW_COST plus the grader's place in the
-  // +1 rotation, so the flow hands out exactly the remainder and picks, among those with room, whoever avoids a repeat
-  const base = Math.floor(total / sortedGraders.length);
-  const remainder = total % sortedGraders.length;
+  // everyone below the even level may rise to it for free (⌊total/g⌋ when nobody is above it); the remainder's +1 slots
+  // cost OVERFLOW_COST plus the grader's place in the +1 rotation, so the flow hands out exactly the remainder and
+  // picks, among those with room, whoever avoids a repeat
+  const { level: base, remainder } = waterLevel(sortedGraders, sortedStudents.length);
   const rank = new Map(extraOrder(sortedGraders).map((g, i) => [g.id, i]));
 
   // nodes: 0 = source, 1..S = students, S+1..S+G = graders, S+G+1 = sink
@@ -185,21 +188,23 @@ function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrade
   });
   const plusOneEdge = new Map<number, Edge>();
   sortedGraders.forEach((g, j) => {
-    const free = Math.max(0, base - g.load);
+    // S38: a cap is a hard limit on the grader's load; students nobody can take stay unassigned
+    const cap = g.cap ?? Infinity;
+    const free = Math.max(0, Math.min(base, cap) - g.load);
     add(S + 1 + j, sink, free, 0);
     let held = g.load + free;
-    if (remainder > 0 && g.load <= base) {
+    if (remainder > 0 && g.load <= base && held < cap) {
       add(S + 1 + j, sink, 1, OVERFLOW_COST * SCALE + (rank.get(g.id) ?? 0));
       plusOneEdge.set(g.id, edges[S + 1 + j][edges[S + 1 + j].length - 1]);
       held += 1;
     }
     // Only used when the fair capacities cannot place everyone (someone above target, or forbidden pairs):
     // the k-th extra student costs more the fuller that grader already is, so overflow spreads evenly.
-    for (let k = 1; k <= S; k++) add(S + 1 + j, sink, 1, (2 * OVERFLOW_COST + OVERFLOW_STEP * (held + k)) * SCALE);
+    for (let k = 1; k <= S && held + k <= cap; k++) add(S + 1 + j, sink, 1, (2 * OVERFLOW_COST + OVERFLOW_STEP * (held + k)) * SCALE);
   });
   minCostFlow(sink + 1, edges, 0, sink);
-  // the fair share each grader ends with: ⌊total/g⌋, +1 for the remainder slots the flow used (or already held)
-  const targets = new Map(sortedGraders.map((g) => [g.id, base + (g.load > base || plusOneEdge.get(g.id)?.cap === 0 ? 1 : 0)]));
+  // the fair share each grader ends with: the even level (or what they already held above it), +1 for a remainder slot
+  const targets = new Map(sortedGraders.map((g) => [g.id, Math.max(g.load, Math.min(base, g.cap ?? Infinity)) + (plusOneEdge.get(g.id)?.cap === 0 ? 1 : 0)]));
 
   const assignments: PlanAssignment[] = [];
   const unassigned: number[] = [];
@@ -218,6 +223,20 @@ function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrade
   const repeatsByLevel = noRepeats();
   for (const a of assignments) if (a.level) repeatsByLevel[a.level] += 1;
   return { assignments, targets, loads, extras: plusOneHolders(loads), repeats: assignments.filter((a) => a.repeat).length, repeatsByLevel, unassigned, deferred: [] };
+}
+
+/**
+ * The even level `n` new students raise the lowest loads to (water-filling; nobody's load goes down, caps hold):
+ * the highest level whose top-ups fit, and how many students are left for +1s at that level. With nobody above
+ * ⌊total/g⌋ this is exactly ⌊total/g⌋ and total mod g. S38: before, someone already above that left spare room below
+ * it, and who got the spare room was decided by id order (7 · 5 · 5 · 5 · 5 · 5 · 2 · 6).
+ */
+function waterLevel(graders: readonly PlanGrader[], n: number): { level: number; remainder: number } {
+  const room = (level: number) => graders.reduce((sum, g) => sum + Math.max(0, Math.min(level, g.cap ?? Infinity) - g.load), 0);
+  const top = Math.max(...graders.map((g) => g.load)) + n;
+  let level = 0;
+  for (let l = 1; l <= top && room(l) <= n; l++) level = l;
+  return { level, remainder: n - room(level) };
 }
 
 /** Who holds the +1 of an uneven split: loads above ⌊total/g⌋ (empty when everyone has the same). */

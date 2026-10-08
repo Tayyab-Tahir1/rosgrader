@@ -4,17 +4,17 @@ import { seniorAdminId } from "@/lib/auth/admin-rules";
 import { assertAdmin } from "@/lib/auth/authorize";
 import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocations, courses, grades, gradingMarks, submissions, type Task, tasks } from "@/lib/db/schema";
+import { allocations, courses, courseStudents, distributionRuns, grades, gradingMarks, submissions, type Task, tasks } from "@/lib/db/schema";
 import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
 import { DAY_MS, effectiveGradeBy, tallinnDay, tallinnTime } from "@/lib/notify/grade-by";
 import { notify } from "@/lib/notify/notify";
-import { type Board, commitPlan, loadBoard, previewDistribution } from "./board";
-import type { Plan } from "./distribute";
-import { earlierTasks } from "./rotation";
+import { type Board, type BoardRow, commitPlan, loadBoard, previewDistribution } from "./board";
+import { type Plan, planDistribution, plusOneHolders } from "./distribute";
+import { earlierTasks, pairDistances } from "./rotation";
 
 /**
  * S37 automatic distribution (Admin → Settings, per course; off by default). While it is on, every new eligible
- * submission is handed out as it arrives — before the deadline, at it, and late work after it — with the same planner
+ * submission is handed out as it arrives — before the deadline (held back as below), at it, and late work after it — with the same planner
  * as "Distribute" / "Distribute new" (fair share, the +1 rotation, no repeat pairs where avoidable). Dropped students
  * and those held by deactivated users stay with the admins. An hour after a task's deadline the admins get a summary;
  * with it off they get "N submissions to distribute" instead, then daily for a week while any wait.
@@ -22,9 +22,17 @@ import { earlierTasks } from "./rotation";
  * Which tasks: those still being graded — the grade-by date (set, or due + 7 days) has not passed, or the task has no
  * dates. Work arriving after grading closed waits for an admin, as do old tasks when the switch goes on.
  *
- * Busy graders: someone with ungraded students on an earlier task whose grade-by date has not passed sits new
- * arrivals out while anyone else can take them; the fair share still counts them, so once their earlier queue is
- * done (or its grade-by date passes) later arrivals go to them first until the shares even out.
+ * Before the task's deadline (S38), arrivals are held back to the expected split:
+ * - the expected number of submissions is the course's average over earlier tasks (the roster size on the first
+ *   task; the task's own count once that is higher), and each grader may hold their share of it — 51 over 8 graders
+ *   is 6 each and 7 for three, the +1 rotating as usual;
+ * - busy graders (more than BUSY_AFTER ungraded students on earlier tasks whose grade-by date has not passed; a
+ *   returned grade counts) get nothing until they are down to BUSY_AFTER or that grade-by date passes, then fill up to
+ *   their share;
+ * - whatever nobody may take waits in the Unassigned pool.
+ * Once the deadline passes, everything waiting is handed out to everyone by the normal fair split, busy or not, and
+ * then the split is evened out once (`evenOutTask`): automatically placed students their grader has not opened move
+ * from graders above their fair share to those below it.
  */
 
 /** The deadline message goes out this long after the due date. */
@@ -66,9 +74,12 @@ function doneKeys(db: Reader, taskIds: number[]): Set<string> {
   return done;
 }
 
+/** S38: a grader is busy with more than this many ungraded students left on earlier tasks still being graded. */
+export const BUSY_AFTER = 2;
+
 /**
- * Graders still working through an earlier queue of the course: an ungraded allocated student on an earlier task
- * whose grade-by date has not passed (tasks without dates never make anyone busy).
+ * Graders still working through an earlier queue of the course: more than BUSY_AFTER ungraded allocated students on
+ * earlier tasks whose grade-by date has not passed (tasks without dates never make anyone busy).
  */
 export function busyGraders(db: Reader, taskId: number, now: Date): Set<number> {
   const open = earlierTasks(db, taskId).filter((t) => {
@@ -78,11 +89,36 @@ export function busyGraders(db: Reader, taskId: number, now: Date): Set<number> 
   const ids = open.map((t) => t.id);
   if (ids.length === 0) return new Set();
   const done = doneKeys(db, ids);
-  const busy = new Set<number>();
+  const left = new Map<number, number>();
   for (const a of db.select().from(allocations).where(inArray(allocations.taskId, ids)).all()) {
-    if (!done.has(importedKey(a.taskId, a.studentId))) busy.add(a.graderId);
+    if (!done.has(importedKey(a.taskId, a.studentId))) left.set(a.graderId, (left.get(a.graderId) ?? 0) + 1);
   }
-  return busy;
+  return new Set([...left].filter(([, n]) => n > BUSY_AFTER).map(([g]) => g));
+}
+
+/**
+ * How many students usually submit in this course: the average over earlier tasks with any submission, else the
+ * roster size (the first task).
+ */
+export function expectedSubmissions(db: Reader, taskId: number): number {
+  const counts = earlierTasks(db, taskId)
+    .map((t) =>
+      db
+        .select({ status: submissions.status })
+        .from(submissions)
+        .where(eq(submissions.taskId, t.id))
+        .all()
+        .filter((x) => x.status === "submitted" || x.status === "reopened").length,
+    )
+    .filter((n) => n > 0);
+  if (counts.length > 0) return Math.round(counts.reduce((a, b) => a + b, 0) / counts.length);
+  const task = db.select({ courseId: tasks.courseId }).from(tasks).where(eq(tasks.id, taskId)).get();
+  return task?.courseId ? db.select({ id: courseStudents.id }).from(courseStudents).where(eq(courseStudents.courseId, task.courseId)).all().length : 0;
+}
+
+/** Before the deadline (or without one) arrivals are held back to the expected split; after it everyone takes work. */
+export function holdsBack(task: Pick<Task, "dueAt">, now: Date): boolean {
+  return task.dueAt === null || now.getTime() < task.dueAt.getTime();
 }
 
 /** Cheap pre-check before the board is built: some submission of the task has no allocation yet. */
@@ -110,7 +146,8 @@ export function autoDistributeTask(db: Db, taskId: number, now: Date = new Date(
       const board = loadBoard(tx, actor, taskId, now);
       if (!board.pool.some((p) => p.kind === "new")) return null;
       const kind = board.distributed ? "distribute_new" : "distribute";
-      const { plan } = previewDistribution(tx, actor, taskId, kind, now, busyGraders(tx, taskId, now));
+      const hold = holdsBack(task, now) ? { busy: busyGraders(tx, taskId, now), expected: expectedSubmissions(tx, taskId) } : undefined;
+      const { plan } = previewDistribution(tx, actor, taskId, kind, now, hold);
       if (plan.assignments.length === 0) return null;
       commitPlan(tx, actor.id, taskId, kind, plan, true, now);
       return plan;
@@ -133,6 +170,111 @@ export function autoDistributeCourse(db: Db, courseId: number, now: Date = new D
     }
   }
   return assigned;
+}
+
+/**
+ * S38: once after the deadline, even the split out — the expected-share caps or busy graders can leave some graders
+ * ahead (fewer students submitted than usual). Only students automatic distribution placed and their grader has not
+ * opened (no draft, not graded, no admin-confirmed pair, not reassigned by an admin) move, from graders above their
+ * fair share to those below it; a move that would make a repeat pair is skipped. Who keeps the +1 of an uneven total: those already holding the most (fewest moves).
+ * Re-armed when the deadline moves later. Returns the number moved.
+ */
+export function evenOutTask(db: Db, taskId: number, now: Date = new Date()): number {
+  return db.transaction(
+    (tx) => {
+      const task = tx.select().from(tasks).where(eq(tasks.id, taskId)).get();
+      if (!task?.courseId || task.removedAt || !task.dueAt || holdsBack(task, now) || !inAutoScope(task, now)) return 0;
+      if (task.autoEvenedAt && task.autoEvenedAt.getTime() >= task.dueAt.getTime()) return 0;
+      if (!autoDistributeOn(tx, task.courseId)) return 0;
+      const actor = automaticActor(tx);
+      if (!actor) return 0;
+      const board = loadBoard(tx, actor, taskId, now);
+      // the waiting work goes out first (autoDistributeTask, same pass); until it has, try again on the next pass
+      if (board.pool.some((p) => p.kind === "new")) return 0;
+      tx.update(tasks).set({ autoEvenedAt: now }).where(eq(tasks.id, taskId)).run();
+      const moves = evenOutMoves(tx, board, taskId);
+      if (moves.length === 0) return 0;
+      applyMoves(tx, actor.id, board, taskId, moves, now);
+      return moves.length;
+    },
+    { behavior: "immediate" },
+  );
+}
+
+interface Move {
+  studentId: number;
+  from: number;
+  to: number;
+}
+
+/** The plan: fair targets keeping the +1 with the fullest, movable students from above target to below it. */
+function evenOutMoves(db: Reader, board: Board, taskId: number): Move[] {
+  const n = board.graders.length;
+  if (n < 2) return [];
+  const total = board.graders.reduce((sum, g) => sum + g.load, 0);
+  const base = Math.floor(total / n);
+  const byLoad = [...board.graders].sort((a, b) => b.load - a.load || a.id - b.id);
+  const target = new Map(byLoad.map((g, i) => [g.id, base + (i < total % n ? 1 : 0)]));
+  const auto = new Set(
+    db
+      .select({ s: allocations.studentId })
+      .from(allocations)
+      .where(and(eq(allocations.taskId, taskId), eq(allocations.automatic, true)))
+      .all()
+      .map((a) => a.s),
+  );
+  const assignedAt = new Map(db.select().from(allocations).where(eq(allocations.taskId, taskId)).all().map((a) => [a.studentId, a.assignedAt.getTime()]));
+  // to-do = not opened, no draft, not graded; latest placed first (the least likely to be planned for)
+  const movable = board.rows
+    .filter((r) => r.state === "to-do" && !r.overrideConfirmed && auto.has(r.studentId) && (board.graders.find((g) => g.id === r.graderId)?.load ?? 0) > (target.get(r.graderId) ?? 0))
+    .sort((a, b) => (assignedAt.get(b.studentId) ?? 0) - (assignedAt.get(a.studentId) ?? 0) || a.studentId - b.studentId);
+  const giving = new Map<number, number>();
+  const picked: BoardRow[] = [];
+  for (const r of movable) {
+    const g = board.graders.find((x) => x.id === r.graderId)!;
+    const n = giving.get(g.id) ?? 0;
+    if (g.load - n <= (target.get(g.id) ?? 0)) continue;
+    giving.set(g.id, n + 1);
+    picked.push(r);
+  }
+  const receivers = board.graders.filter((g) => g.load < (target.get(g.id) ?? 0));
+  if (picked.length === 0 || receivers.length === 0) return [];
+  const pairs = pairDistances(new Map(picked.map((r) => [r.studentId, r.prior])));
+  const plan = planDistribution(
+    picked.map((r) => ({ id: r.studentId, prior: pairs.get(r.studentId) ?? new Map() })),
+    receivers.map((g) => ({ id: g.id, load: g.load, courseTotal: g.courseTotal, gotExtraLast: false, cap: target.get(g.id) ?? 0 })),
+  );
+  const from = new Map(picked.map((r) => [r.studentId, r.graderId]));
+  // moving is optional: a student stays rather than go to someone who graded them before
+  return plan.assignments.filter((a) => !a.repeat).map((a) => ({ studentId: a.studentId, from: from.get(a.studentId)!, to: a.graderId }));
+}
+
+function applyMoves(tx: Pick<Db, "select" | "insert" | "update">, adminId: number, board: Board, taskId: number, moves: Move[], now: Date): void {
+  for (const m of moves) {
+    tx.update(allocations)
+      .set({ graderId: m.to, assignedBy: adminId, assignedAt: now, overrideConfirmed: false, openedAt: null, automatic: true })
+      .where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, m.studentId), eq(allocations.graderId, m.from)))
+      .run();
+  }
+  const received: Record<string, number> = {};
+  const lost = new Map<number, number>();
+  for (const m of moves) {
+    received[m.to] = (received[m.to] ?? 0) + 1;
+    lost.set(m.from, (lost.get(m.from) ?? 0) + 1);
+  }
+  const loads = new Map(board.graders.map((g) => [g.id, g.load]));
+  for (const m of moves) {
+    loads.set(m.from, loads.get(m.from)! - 1);
+    loads.set(m.to, loads.get(m.to)! + 1);
+  }
+  const run = tx
+    .insert(distributionRuns)
+    .values({ taskId, kind: "even_out", counts: received, extraGraderIds: plusOneHolders(loads), createdBy: adminId, createdAt: now, automatic: true })
+    .returning({ id: distributionRuns.id })
+    .get();
+  audit(tx, { actorId: adminId, action: "allocation.even_out", target: `task:${taskId}`, meta: { automatic: true, moved: moves } }, now);
+  notify(tx, { kind: "assigned", taskId, actionKey: `auto:${taskId}:run:${run.id}`, actorId: null, counts: new Map(Object.entries(received).map(([g, c]) => [Number(g), c])) }, now);
+  for (const [graderId, count] of lost) notify(tx, { kind: "unassigned", taskId, fromGraderId: graderId, count, actionKey: `even:${run.id}`, actorId: null }, now);
 }
 
 /** Admin → Settings: switch automatic distribution for a course (any admin; audited). */
@@ -215,6 +357,8 @@ function deadlineMessage(db: Db, task: Task, actor: Actor, automatic: boolean, n
 
 export interface DistributionCheckResult {
   assigned: number;
+  /** S38: students moved by the evening-out after a deadline. */
+  moved: number;
   messages: number;
 }
 
@@ -223,14 +367,17 @@ export interface DistributionCheckResult {
  * messages. One task's failure never stops the others.
  */
 export function runDistributionChecks(db: Db, now: Date = new Date()): DistributionCheckResult {
-  const result: DistributionCheckResult = { assigned: 0, messages: 0 };
+  const result: DistributionCheckResult = { assigned: 0, moved: 0, messages: 0 };
   const actor = automaticActor(db);
   if (!actor) return result;
   const active = db.select({ id: courses.id, auto: courses.autoDistribute }).from(courses).where(eq(courses.status, "active")).all();
   for (const course of active) {
     for (const task of liveTasks(db, course.id)) {
       try {
-        if (course.auto) result.assigned += autoDistributeTask(db, task.id, now)?.assignments.length ?? 0;
+        if (course.auto) {
+          result.assigned += autoDistributeTask(db, task.id, now)?.assignments.length ?? 0;
+          result.moved += evenOutTask(db, task.id, now);
+        }
         result.messages += deadlineMessage(db, task, actor, course.auto, now);
       } catch (error) {
         console.error(`[distribution] task ${task.id} failed:`, error instanceof Error ? error.message : "unknown error");
