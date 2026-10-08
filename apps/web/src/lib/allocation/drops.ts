@@ -138,5 +138,9 @@ export function assertRotationConfirmedToView(db: Pick<Db, "select">, access: St
 export function markOpened(db: Db, actor: Actor, taskId: number, studentId: number, now = new Date()): void {
   const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
   if (!alloc || alloc.graderId !== actor.id || alloc.openedAt || isArchived(db, taskId)) return;
-  db.update(allocations).set({ openedAt: now }).where(and(eq(allocations.id, alloc.id), isNull(allocations.openedAt))).run();
+  // still theirs: the deadline's evening-out (S38) may have moved it since the read
+  db.update(allocations)
+    .set({ openedAt: now })
+    .where(and(eq(allocations.id, alloc.id), eq(allocations.graderId, actor.id), isNull(allocations.openedAt)))
+    .run();
 }

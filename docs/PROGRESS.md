@@ -785,3 +785,51 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
     - cheap pre-check before building the board
     - a property test for ±1
 
+## 2026-10-08 — S38 automatic distribution: expected share before the deadline
+- **Why (user request):** with 6 of 8 graders busy, v1.3.0 gave every early arrival to the 2 free graders (40
+  submissions → 20 each, fair share 5). The user specified the rule:
+  - Each grader's cap is their share of the usual number of submissions (51 over 8 → 6 each, some 7).
+  - Busy graders wait until the earlier task's grade-by date (or until their queue is done).
+  - Once the task's own submission deadline passes, everything goes to everyone, busy or not.
+- **Built:**
+  - Planner: a hard per-grader `cap` (no overflow beyond it; students nobody may take stay unassigned). Busy graders
+    always sit out, so with everyone busy the students wait.
+  - `auto.ts`: `expectedSubmissions` (average of earlier tasks with submissions, else roster size), `holdsBack` (before
+    the due date or without one). `previewDistribution` takes `{ busy, expected }` and caps each grader at
+    `fairTargets(max(expected, actual), graders)`.
+  - The allocation page banner shows the hold-back: the expected number (or the task's own count once higher), the
+    share, who is busy and how many wait; no-deadline tasks are worded as such. Settings wording updated.
+  - **Planner fix (also for manual "Distribute new"):** when someone already held more than the even level, the spare
+    room below it went by id order (7 · 5 · 5 · 5 · 5 · 5 · 2 · 6). New students now fill the lowest loads first
+    (water-filling); with nobody above the level the result is unchanged. A run's +1 holders are taken among the
+    graders who could take work.
+- **Then (same release, user asked for limitations 1 and 2):**
+  - **Busy threshold:** busy = more than 2 (`BUSY_AFTER`) ungraded students left on earlier tasks still being graded.
+  - **Evening out after the deadline** (`evenOutTask`, once per deadline, run by the 15-minute pass after the waiting
+    work is handed out):
+    - Students automatic distribution placed (`allocations.automatic`, migration 0028) that are still to-do (not
+      opened, no draft, not graded, no admin-confirmed pair) move from graders above their fair share to those below
+      it.
+    - The fullest keep the +1. Repeat pairs are still avoided (the planner with caps).
+    - A run of kind `even_out` and an audit entry `allocation.even_out` are recorded.
+    - Receivers see it in their daily automatic row. The losing grader gets one "N students moved to other graders"
+      notification.
+    - `tasks.auto_evened_at` keeps it to once; it re-arms when the deadline moves later.
+  - Manual Distribute refuses the kind `even_out` (form and planner).
+  - A second code-reviewer pass found 1 high and 3 medium issues, all fixed:
+    - an admin's reassign kept the automatic flag, so the evening-out could undo it; `reassignStudent` now clears it
+    - an evening-out move that would make a repeat pair is now skipped
+    - the once-per-deadline mark is set only after the waiting work has gone out
+    - `markOpened` checks that the student is still the grader's
+  - Migration 0028 also marks v1.3.0's automatic placements (same task and instant as an automatic run) as automatic,
+    so tasks in flight at the upgrade can be evened out.
+- **Evidence:**
+  - New tests (S38b): threshold (2 not busy, 3 busy); evening out (30 of 51 expected → even split, run/audit/notifications, once only), opened, admin-placed and admin-reassigned students never move, repeat pairs skipped, switch off, re-arm on a later deadline, `even_out` refused by hand; migration 0028 with its backfill.
+  - New tests: caps in the planner; the user's 8-grader example (40 arrivals → the free graders stop at 6–7 and the
+    rest waits; a finished queue fills up; the earlier grade-by date frees everyone up to their share; the deadline
+    hands everything out evenly; everyone busy → wait; more arrivals than expected raise the share; no deadline;
+    manual Distribute unaffected); `expectedSubmissions` averaging; `holdsBack`; a cap stopping the +1; water-filling
+    (fixed case + 300 randomised uneven starts); e2e banner check on a task before its deadline.
+  - A code-reviewer pass found no critical or high issues; its medium finding (the banner's share ignored a higher
+    actual count) and test gaps are fixed, and its weak-assertion note exposed the water-filling bug above.
+

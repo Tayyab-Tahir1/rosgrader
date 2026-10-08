@@ -5,7 +5,9 @@ import { AllocationBoard, GraderLoads } from "@/components/allocation/Allocation
 import { DistributeButton } from "@/components/allocation/DistributeButton";
 import { RemindGradersButton } from "@/components/allocation/RemindGradersButton";
 import { PageHeader } from "@/components/shell/AppShell";
-import { loadBoard } from "@/lib/allocation/board";
+import { type Board, loadBoard } from "@/lib/allocation/board";
+import { BUSY_AFTER, busyGraders, expectedSubmissions, holdsBack } from "@/lib/allocation/auto";
+import type { DistributionKind } from "@/lib/db/schema";
 import { unjoinedHistory } from "@/lib/allocation/rotation";
 import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
@@ -16,6 +18,20 @@ import { TaskTabs } from "../TaskTabs";
 import { applyAction, previewAction, reassignAction, remindGradersAction } from "./actions";
 
 export const metadata: Metadata = { title: "Allocation" };
+
+const RUN_LABEL: Record<DistributionKind, string> = { distribute: "distribute", distribute_new: "distribute new", rebalance: "rebalance", even_out: "evening-out" };
+
+/** S38: what automatic distribution holds back before the deadline, for the banner. */
+function holdBackView(board: Board, taskId: number, waiting: number) {
+  // the same total the planner caps on: the usual number, or this task's own count once that is higher
+  const expected = Math.max(expectedSubmissions(getDb(), taskId), board.counts.allocated + waiting);
+  const n = Math.max(1, board.graders.length);
+  const low = Math.floor(expected / n);
+  const busy = busyGraders(getDb(), taskId, new Date());
+  const names = board.graders.filter((g) => busy.has(g.id)).map((g) => g.name);
+  if (names.length === 0 && waiting === 0) return null;
+  return { expected, share: expected % n === 0 ? `${low} each` : `${low} or ${low + 1} each`, busy: names };
+}
 
 export default async function AllocationPage({ params }: PageProps<"/admin/tasks/[task]/allocation">) {
   const admin = await requireAdmin();
@@ -31,6 +47,7 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
   const dropped = board.pool.filter((p) => p.kind !== "new").length;
   const fresh = board.pool.length - dropped;
   const unjoined = unjoinedHistory(getDb(), board.task.courseId, board.pool.map((p) => p.studentId));
+  const hold = board.autoDistribute && !readOnly && holdsBack(board.task, new Date()) ? holdBackView(board, taskId, fresh) : null;
 
   return (
     <>
@@ -41,7 +58,7 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
             {board.counts.allocated} assigned · {board.graders.reduce((n, g) => n + g.graded, 0)} graded · {board.pool.length} in the pool ·{" "}
             {board.counts.waiting_extension} on extension · {board.counts.draft} drafts · {board.counts.not_submitted} not submitted.
             {board.lastRun &&
-              ` Last ${board.lastRun.kind.replace("_", " ")} ${board.lastRun.automatic ? "made automatically" : `by ${board.lastRun.by}`}, ${shortDateTime(board.lastRun.at)}.`}
+              ` Last ${RUN_LABEL[board.lastRun.kind]} ${board.lastRun.automatic ? "made automatically" : `by ${board.lastRun.by}`}, ${shortDateTime(board.lastRun.at)}.`}
             {readOnly && " Read-only: the course is archived or the assignment was removed from Moodle."}
           </>
         }
@@ -63,12 +80,21 @@ export default async function AllocationPage({ params }: PageProps<"/admin/tasks
       {!readOnly && board.autoDistribute && (
         <p role="status" data-testid="auto-on" className="mx-5 mt-3 rounded-[var(--panel-radius)] border border-accent/30 bg-accent-soft px-3 py-2 text-[0.8125rem] text-ink-2">
           <strong className="font-medium text-ink">Automatic distribution is on</strong> for this course: new submissions are handed out within 15
-          minutes of arriving, until the grade-by date. Graders still busy with an earlier queue catch up once it is done, so
-          loads can differ for a while. Dropped students still wait here for you. Switch it in{" "}
+          minutes of arriving, until the grade-by date. Dropped students still wait here for you. Switch it in{" "}
           <Link href="/admin/settings#distribution" className="font-medium text-accent hover:underline">
             Admin → Settings
           </Link>
           .
+          {hold && (
+            <span className="mt-1 block" data-testid="auto-hold">
+              {board.task.dueAt ? `Until the deadline (${shortDateTime(board.task.dueAt)})` : "This task has no deadline, so"} each grader takes at
+              most their share of {hold.expected} submissions ({hold.share}).
+              {hold.busy.length > 0 && ` More than ${BUSY_AFTER} students left on an earlier task, so nothing new yet: ${hold.busy.join(", ")}.`}
+              {fresh > 0 &&
+                ` ${fresh} waiting here go out when someone has room${board.task.dueAt ? ", or to everyone at the deadline" : " (a busy grader is free once their earlier queue is down to " + BUSY_AFTER + " or its grade-by date passes)"}.`}
+              {board.task.dueAt && " After the deadline the split is evened out once: students a grader has not opened may move to someone below their fair share."}
+            </span>
+          )}
         </p>
       )}
       {!readOnly && unjoined.students > 0 && (

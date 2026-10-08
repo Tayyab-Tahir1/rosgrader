@@ -200,6 +200,8 @@ export const tasks = sqliteTable(
     removedAt: timestamp("removed_at"),
     /** S20: grade-by date (end of that Tallinn day); null = the Tallinn day 7 days after the due date (lib/notify/grade-by). */
     gradeByAt: timestamp("grade_by_at"),
+    /** S38: when automatic distribution evened out the unopened students after the deadline (re-armed if the deadline moves later). */
+    autoEvenedAt: timestamp("auto_evened_at"),
     createdAt: timestamp("created_at").notNull(),
   },
   (t) => [
@@ -261,6 +263,8 @@ export const allocations = sqliteTable(
     overrideConfirmed: integer("override_confirmed", { mode: "boolean" }).notNull().default(false),
     /** First time the grader opened the review workspace for this student (drives "avg time" and "in progress"). */
     openedAt: timestamp("opened_at"),
+    /** S38: placed by automatic distribution (only these may be evened out at the deadline, and only while unopened). */
+    automatic: integer("automatic", { mode: "boolean" }).notNull().default(false),
   },
   (t) => [
     uniqueIndex("allocations_task_student_unique").on(t.taskId, t.studentId),
@@ -547,7 +551,8 @@ export const allocationDrops = sqliteTable(
   ],
 );
 
-export const DISTRIBUTION_KINDS = ["distribute", "distribute_new", "rebalance"] as const;
+/** S38 `even_out`: automatic distribution moving unopened students to even the split out after the deadline. */
+export const DISTRIBUTION_KINDS = ["distribute", "distribute_new", "rebalance", "even_out"] as const;
 export type DistributionKind = (typeof DISTRIBUTION_KINDS)[number];
 
 /** One applied Distribute / Distribute new / Rebalance; `extraGraderIds` got the +1 of the remainder. */

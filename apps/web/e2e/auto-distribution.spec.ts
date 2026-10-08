@@ -46,13 +46,18 @@ test("switching it on hands out what waits; new arrivals follow; switching off m
   await expect(admin.getByTestId("board-row")).toHaveCount(18);
   await expect(admin.getByText(/Last distribute made automatically/)).toBeVisible();
   await admin.screenshot({ path: testInfo.outputPath("allocation-on.png") });
+  // S38: Task 3.2's deadline is still ahead: the banner says what is held back until then
+  await admin.goto(`/admin/tasks/${demo.tasks.t32.id}/allocation`);
+  await expect(admin.getByTestId("auto-hold")).toContainText("Until the deadline");
+  await expect(admin.getByTestId("auto-hold")).toContainText("each grader takes at most their share of");
+  await admin.screenshot({ path: testInfo.outputPath("allocation-hold.png") });
 
   // a late arrival, picked up by the next pass (run here instead of waiting for the 15-minute timer)
   const db = e2eDb();
   const [late] = makeStudents(db, demo.courseId, 1, 990_000 + (Date.now() % 1000));
   makeSubmission(db, demo.tasks.t31.id, late.id, { late: true, at: new Date() });
   expect(autoDistributeTask(db, demo.tasks.t31.id)?.assignments).toHaveLength(1);
-  await admin.reload();
+  await admin.goto(`/admin/tasks/${demo.tasks.t31.id}/allocation`);
   await expect(admin.getByTestId("board-row")).toHaveCount(19);
 
   await admin.goto("/admin/settings#distribution");

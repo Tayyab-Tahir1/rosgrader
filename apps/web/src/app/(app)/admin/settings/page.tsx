@@ -74,13 +74,13 @@ function AutoDistributeCourse({ course, me }: { course: Course; me: Actor }) {
         </span>
         <span className="text-xs text-ink-2">
           {on
-            ? "New submissions are handed out within 15 minutes of arriving — before the deadline, at it, and late work until the grade-by date. Graders still grading an earlier task get new students once that queue is done (or its grade-by date passes), then catch up. Dropped students still wait for an admin."
+            ? "New submissions are handed out within 15 minutes of arriving, until the grade-by date. A busy grader joins in once they are down to 2 students on the earlier task or its grade-by date passes. Dropped students still wait for an admin."
             : "Admins distribute on each task's allocation page and are reminded an hour after the deadline while submissions wait."}
         </span>
         {waiting && waiting.ready > 0 && (
           <span className="text-xs text-ink-2" data-testid="auto-waiting">
-            Turning it on hands out the {waiting.ready} submission{waiting.ready === 1 ? "" : "s"} waiting now:{" "}
-            {waiting.tasks.map((t) => `${t.title} (${t.ready})`).join(", ")}.
+            Waiting now: {waiting.ready} submission{waiting.ready === 1 ? "" : "s"} — {waiting.tasks.map((t) => `${t.title} (${t.ready})`).join(", ")}. Turning it
+            on starts handing them out (before a deadline, within the rules above).
           </span>
         )}
       </span>
@@ -255,7 +255,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
       <section id="distribution" data-testid="auto-settings">
         <Section
           title="Automatic distribution"
-          description="Hand submissions out to graders as they arrive, with the same fair split and rotation as Distribute, sparing graders who are still busy with an earlier queue. Off: fully manual. Any admin can switch it."
+          description="Hand submissions out to graders as they arrive, with the same fair split and rotation as Distribute. Before a deadline each grader takes at most their share of the course's usual number of submissions, and graders with more than 2 students left on an earlier task wait; at the deadline everything goes out to everyone and the split is evened out once (only students their grader has not opened move). Off: fully manual. Any admin can switch it."
         >
           <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]">
             {auto === "on" && (

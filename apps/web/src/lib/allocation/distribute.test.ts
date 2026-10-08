@@ -129,10 +129,57 @@ describe("busy graders (S37)", () => {
     expect(plan.loads).toEqual(new Map([[1, 0], [2, 3], [3, 2]]));
   });
 
-  it("everyone busy: nobody is spared", () => {
+  it("everyone busy: everyone waits", () => {
     const plan = planDistribution(students(3), graders(3, [{ busy: true }, { busy: true }, { busy: true }]));
-    expect(plan.deferred).toEqual([]);
-    expect(loadSummary(plan.loads)).toBe("1 · 1 · 1");
+    expect(plan.deferred).toEqual([1, 2, 3]);
+    expect(plan.unassigned).toEqual([100, 101, 102]);
+  });
+
+  it("a cap is a hard limit: what nobody may take stays unassigned (S38)", () => {
+    const plan = planDistribution(students(10), graders(3, [{ cap: 2 }, { cap: 3, load: 1 }, { cap: 3 }]));
+    expect(plan.loads).toEqual(new Map([[1, 2], [2, 3], [3, 3]]));
+    expect(plan.unassigned).toHaveLength(3);
+  });
+
+  it("a cap that stops the +1 slot gives it to someone else, and targets say so", () => {
+    // 5 students, 2 graders: 3 + 2; grader 1 (first for the +1) may hold only 2
+    const plan = planDistribution(students(5), graders(2, [{ cap: 2 }, { cap: 3 }]));
+    expect(plan.loads).toEqual(new Map([[1, 2], [2, 3]]));
+    expect(plan.targets).toEqual(new Map([[1, 2], [2, 3]]));
+    expect(plan.extras).toEqual([2]);
+  });
+
+  it("a cap still leaves the repeat-free choice among those with room", () => {
+    const plan = planDistribution(students(1, { 100: { 1: 1 } }), graders(2, [{ cap: 1 }, { cap: 1 }]));
+    expect(plan.assignments[0].graderId).toBe(2);
+  });
+});
+
+describe("uneven starting loads (S38)", () => {
+  it("fills the lowest loads first when someone is already above the even level", () => {
+    // 7 · 6 · 0 · 0 + 9 new: the two empty graders rise to 4 and one gets the +1 → 7 · 6 · 5 · 4 (not 7 · 6 · 9 · 0)
+    const plan = planDistribution(students(9), graders(4, [{ load: 7 }, { load: 6 }]));
+    expect([plan.loads.get(3), plan.loads.get(4)].sort()).toEqual([4, 5]);
+    expect(plan.targets.get(1)).toBe(7);
+  });
+
+  it("whoever receives students ends at most 1 above the lowest final load (randomised)", () => {
+    let seed = 38;
+    const rand = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
+    for (let run = 0; run < 300; run++) {
+      const g = 2 + Math.floor(rand() * 7);
+      const n = 1 + Math.floor(rand() * 30);
+      const prior: Record<number, Record<number, number>> = {};
+      for (let i = 0; i < n; i++) {
+        prior[100 + i] = {};
+        for (let j = 1; j <= g; j++) if (rand() < 0.5) prior[100 + i][j] = 1 + Math.floor(rand() * 3);
+      }
+      const start = Array.from({ length: g }, () => ({ load: Math.floor(rand() * 8) }));
+      const plan = planDistribution(students(n, prior), graders(g, start));
+      const low = Math.min(...plan.loads.values());
+      for (const a of plan.assignments) expect(plan.loads.get(a.graderId)!).toBeLessThanOrEqual(low + 1);
+      expect(plan.assignments).toHaveLength(n);
+    }
   });
 });
 
