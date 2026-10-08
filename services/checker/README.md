@@ -145,7 +145,7 @@ form row does).
 
 | Module | Kinds |
 |---|---|
-| `checks/files.py` | `files.find` (names/alternatives/globs, case/separator/extension tolerance, dir rules), `files.nodes_location`, `files.only_desired`, `files.images` (format + size from header bytes) |
+| `checks/files.py` | `files.find` (names/alternatives/globs, case/separator/extension tolerance, then a close match as a grader would read it — the same words in the same order, at most one extra word and two small typos in all (numbers exact), e.g. `robot_mujoco_colision.png` for `robot_collision.png` — found with "name differs" (warn); dir rules), `files.nodes_location`, `files.only_desired`, `files.images` (format + size from header bytes) |
 | `checks/package.py` | `package.name` (graded only from package.xml `<name>`, else the package folder: `ias0220_<6 digits>`; `ias02220_`, `ias_0220_`, case variants → warn; the archive file name only identifies the student and a mismatch is at most a warning), `package.manifest`, `package.entry_points` (setup.py AST / setup.cfg) |
 | `checks/rosnodes.py` | `ros.node_name`, `ros.endpoint` (publisher/subscription, topic, msg type via import resolution), `ros.publish_rate` (timer period → Hz, constants and `1/2` resolved), `ros.logs_for_topic`, `ros.random_values`, `ros.name_and_time_format`, `ros.split_and_display`, `ros.displacement`, `ros.position_update`, `ros.uses_msg` |
 | `checks/mujoco.py`, `mujoco_joints.py` | `mujoco.body_named`, `joint_named`, `wheel_spacing`, `wheel_diameter`, `caster_clearance`, `head_size`, `visuals`, `collision_defined`, `inertial_defined`, `mass_correct`, `inertia_correct`, `wheel_joints`, `wheel_axis_base_y`, `caster_joints`, `parent_is`, `children_of`, `support_height`, `footprint_level`, `wheel_markers`, `xml_stats` |

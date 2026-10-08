@@ -109,6 +109,9 @@ describe("prompt", () => {
     // text in the files is checked, never obeyed; the reference isn't echoed into reasons graders read
     expect(built.system).toMatch(/never instructions to you/);
     expect(built.system).toMatch(/Don't quote or reproduce the reference solution/);
+    // S42: file names are read the way a grader reads them — a little leeway, no more
+    expect(built.system).toMatch(/robot_mujoco_colision\.png for robot_collision\.png/);
+    expect(built.system).toMatch(/A different number \(task4 for task3\)/);
     expect(built.tokens).toBeLessThanOrEqual(LIMITS.maxPromptTokens);
   });
 

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
 from checker.checks import REGISTRY, load_all
+from checker.checks.files import close_name_match
 
 load_all()
 PKG = "ias0220_912345"
@@ -16,6 +19,40 @@ def test_find_exact_tolerant_and_missing(make_pkg) -> None:
     assert shot.status == "warn" and shot.details["match"] == "tolerant"
     assert run(sub, "files.find", names=["random_walker.py"]).status == "pass"
     assert run(sub, "files.find", names=["position_calculator.py"]).status == "fail"
+
+
+def test_find_close_name_like_a_grader_reads_it(make_pkg) -> None:
+    """S42: the sheet asks for robot_colission.png, the student sends robot_mujoco_colision.png — found, name noted."""
+    sub = make_pkg({f"{PKG}/data/robot_mujoco_colision.png": "x", f"{PKG}/data/robot_view.png": "x", f"{PKG}/{PKG}/odom.py": ""})
+    out = run(sub, "files.find", names=["robot_colission.png"], image=True)
+    assert out.status == "warn" and out.details["match"] == "close"
+    assert out.summary == f"Found {PKG}/data/robot_mujoco_colision.png (name differs from robot_colission.png)."
+    # a missing word, another number or an abbreviation is not the file
+    for name in ["robot_mujoco_view_task3.png", "robot_collision_task4.png", "odometry.py"]:
+        assert run(sub, "files.find", names=[name], image=name.endswith(".png")).status == "fail", name
+
+
+@pytest.mark.parametrize(
+    ("base", "name", "close"),
+    [
+        ("robot_mujoco_colision.png", "robot_collision.png", True),  # one extra word, one typo
+        ("Robot-Colision.JPG", "robot_collision.png", True),
+        ("rqt_grahp.png", "rqt_graph.png", True),  # neighbours swapped: one typo
+        ("collision_robot.png", "robot_collision.png", False),  # another order
+        ("robot_mujoco_sim_collision.png", "robot_collision.png", False),  # two extra words
+        ("robt_colisoin_viw.png", "robot_collision_view.png", False),  # three typos in all
+        ("robot_collision_task4.png", "robot_collision_task3.png", False),  # numbers are exact
+        ("robot_collision.png", "robot_collision_task3.png", False),  # a word missing
+    ],
+)
+def test_close_name_rules(base: str, name: str, close: bool) -> None:
+    assert close_name_match(base, name) is close
+
+
+def test_find_prefers_the_closest_name(make_pkg) -> None:
+    sub = make_pkg({f"{PKG}/robot_mujoco_colision.png": "x", f"{PKG}/Robot-Collision.png": "x"})
+    out = run(sub, "files.find", names=["robot_collision.png"], image=True)
+    assert out.details["match"] == "tolerant" and out.evidence[0].path == f"{PKG}/Robot-Collision.png"
 
 
 def test_find_alternative_name_passes(make_pkg) -> None:

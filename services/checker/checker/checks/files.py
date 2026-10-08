@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -21,6 +22,63 @@ def _parent_name(rel: str) -> str:
     return parent.name.lower() if str(parent) != "." else ""
 
 
+_WORD = re.compile(r"[a-z]+|\d+")
+#: how a hit was found, best first (hits are ranked by it)
+MATCH_RANK = ("exact", "alt", "tolerant", "close")
+
+
+def _words(name: str) -> list[str]:
+    """`robot_MujocoView-task3.png` -> robot, mujoco, view, task, 3 (separators, camelCase and digits split words)."""
+    stem = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", PurePosixPath(name).stem)
+    return _WORD.findall(stem.lower())
+
+
+def _edits(a: str, b: str) -> int:
+    """Edit distance counting a swap of two neighbours as one edit (`colision`/`collision` 1, `form`/`from` 1)."""
+    prev2: list[int] = []
+    prev = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        prev2, prev = prev, cur
+    return prev[-1]
+
+
+#: a close name may have one word more than asked and two small typos in all — what a grader reading it would accept
+MAX_EXTRA_WORDS = 1
+MAX_TYPO_EDITS = 2
+
+
+def _typo(want: str, have: str) -> int | None:
+    """Edits between two words if it is a small typo (one from 4 letters, two from 8), else None; numbers and words
+    under 4 letters must be exact."""
+    if want == have:
+        return 0
+    if want.isdigit() or have.isdigit() or min(len(want), len(have)) < 4:
+        return None
+    edits = _edits(want, have)
+    return edits if edits <= (2 if min(len(want), len(have)) >= 8 else 1) else None
+
+
+def close_name_match(base: str, name: str) -> bool:
+    """The file's name is the required one as a grader would read it: the same words in the same order, at most one
+    extra word and at most two small typos in all — `robot_mujoco_colision.png` is `robot_collision.png`, but
+    `collision_robot.png` or `robot_collision_task4.png` (for `…_task3`) are not."""
+    want, have = _words(name), _words(base)
+    if not want or not 0 <= len(have) - len(want) <= MAX_EXTRA_WORDS:
+        return False
+    # with one word more, try leaving out each word of the file's name in turn
+    for kept in [have] if len(have) == len(want) else [have[:i] + have[i + 1 :] for i in range(len(have))]:
+        edits = [_typo(w, h) for w, h in zip(want, kept)]
+        if None not in edits and sum(e for e in edits if e is not None) <= MAX_TYPO_EDITS:
+            return True
+    return False
+
+
 def _name_match(rel: str, names: list[str], patterns: list[str], image: bool) -> str | None:
     base = PurePosixPath(rel).name
     if any(fnmatch.fnmatch(base.lower(), p.lower()) for p in patterns):
@@ -35,6 +93,11 @@ def _name_match(rel: str, names: list[str], patterns: list[str], image: bool) ->
         both_images = image and suffix in IMAGE_EXTENSIONS
         if norm_stem(base) == norm_stem(name) and (same_ext or both_images):
             return "tolerant"
+    for name in names:
+        same_ext = suffix == PurePosixPath(name).suffix.lower()
+        both_images = image and suffix in IMAGE_EXTENSIONS
+        if (same_ext or both_images) and close_name_match(base, name):
+            return "close"
     return None
 
 
@@ -67,7 +130,7 @@ def find_file(sub: Submission, params: dict[str, Any]) -> Outcome:
         hits.append((_grade_hit(match, dir_state), rel, match))
     if not hits:
         return Outcome("fail", f"No file matching {label} found.", details={"expected": label})
-    hits.sort(key=lambda h: (["pass", "warn"].index(h[0]), len(h[1])))
+    hits.sort(key=lambda h: (["pass", "warn"].index(h[0]), MATCH_RANK.index(h[2]), len(h[1])))
     status, rel, match = hits[0]
     where = f" (expected in {'/'.join(dirs)}/)" if dirs and status == "warn" else ""
     summary = f"Found {rel}" + ("" if match in ("exact", "alt") else f" (name differs from {label})") + where + "."
