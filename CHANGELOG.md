@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.6.1 — 2026-10-08
+
+### Features
+
+- accept file names a grader would accept
+- read a private reference repository with a GitHub access token
+
 ## v1.6.0 — 2026-10-08
 
 ### Features
