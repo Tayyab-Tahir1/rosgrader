@@ -833,3 +833,57 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - A code-reviewer pass found no critical or high issues; its medium finding (the banner's share ignored a higher
     actual count) and test gaps are fixed, and its weak-assertion note exposed the water-filling bug above.
 
+
+## 2026-10-08 — S40 AI check: runs on first open, fills the sheet, cross-checks the checker
+
+- **Asked (user):** with an AI key saved, the AI should pick the options itself (more reliable than the checker's
+  lower-confidence picks), filling them together with the current suggestions; the button becomes "Run again".
+  Decisions: run on the first open and keep the result; the AI replaces a checker answer only when confident (else
+  "AI disagrees"); screenshots never automatically; no feedback paragraph.
+- **Built:**
+  - `lib/ai/gather.ts`: a run asks about the rows that need the grader, then the checker's single-choice answers
+    (least confident first), each sent with the checker's answer and confidence; at most 30 rows (3 requests × 10),
+    with a note for any left out. Multi-choice checker answers stay the checker's.
+  - `lib/ai/prompt.ts`: the model confirms or corrects the checker's answer; the feedback paragraph is gone from the
+    prompt and the parser.
+  - `lib/ai/runs.ts` + `ai_runs` (migration 0029): the run is kept per task, student and grader, tied to the analysis
+    it used; a new analysis (resubmission) makes it stale. Concurrent automatic calls share one request.
+  - `lib/rubrics/ai-fill.ts`: the fill rules (pure). Empty "needs you" rows get the AI's option; an untouched checker
+    answer is replaced at ≥ 70 % confidence with a reason; the grader's own answers and app-filled rows are never
+    touched; "Run again" updates rows that still hold the earlier run's or the checker's answer; reopening only fills
+    empty rows. Row markers: filled · changed · agrees · disagrees · suggests.
+  - Review page: `aiSuggestAction(task, student, { screenshots, automatic })`; the page passes the kept run and
+    whether the analysis is ready. `SheetHost` runs it once on the first open (complete mode, key saved, no kept run),
+    applies the answers (the draft autosaves), and shows "AI" chips, reasons, "AI changed this · checker said … Undo",
+    "AI disagrees … Use AI answer". The panel ("AI check") shows a summary, **Run again**, **Run again with
+    screenshots** (vision models only) and the AI answers that weren't used. The submit summary counts "from AI".
+- **Evidence:** unit tests for the fill rules, the kept run (stale on a new analysis, one per grader, shared
+  in-flight request), the rows asked (order, checker answers, multi-choice left out), the prompt (checker's answer, no
+  paragraph), migration 0029, and `SheetHost` (first-open run without screenshots, kept run not re-asked, the grader's
+  answer kept on Run again, no run without a key or before the analysis, errors leave the sheet as it was); e2e: the
+  automatic run fills rows with no click, nothing personal or image-like is sent, the grader's change wins and the
+  AI's answer is one click away, reopening sends no request, Run again sends one.
+- **Code review** (no critical findings; 2 high, 5 medium and the useful low ones fixed):
+  - The grader's answers: rows they set since the sheet opened (answers, Undo, Accept all auto) are never changed.
+    When a draft was saved before (`hadDraft`), a row holding the checker's answer counts as theirs, so only empty
+    rows, or rows still holding the earlier run's answer, are filled.
+  - The same kept run gives the same sheet on reopen: without a draft it is applied as on the first open, and an AI
+    fill is saved at once rather than after the usual 1.2 s.
+  - A request that fails on the way is shown in the panel, not thrown.
+  - A failed automatic run isn't repeated for an hour (per student, grader and analysis); Run again always asks.
+  - Run again clears a "needs you" row the new run no longer answers, unless the grader set it.
+  - Manual runs are deduplicated too.
+  - A kept run that doesn't read back is treated as none.
+  - "AI agrees" goes once the grader moves away from that answer.
+  - A multi-choice option is offered added to the grader's selection.
+- **Then (user asked for all three):** a progress view while the AI runs.
+  - A spinner in the panel.
+  - **AI checking…** on the rows the run may change (not on rows the grader set meanwhile).
+  - An **AI answers are in** note, with the counts, when a fresh run lands (closable; not shown for a kept run).
+  - The summary leaves out zero counts.
+  - A review of the indicators found no high issues. Its two medium findings are fixed:
+    - one shared `rowsToAsk` (lib/ai/ask-rows) now decides the rows sent and the rows tagged, so they always match
+      (code rows, the 30-row cap, and checker answers that aren't an option are all handled the same way);
+    - the result is announced once, through a hidden live region.
+  - The e2e run caught a stale "Draft saved": after the AI's fill was saved, a new edit kept showing it until its own
+    save began, so leaving at once lost the edit. Any change now clears the label until it is saved.

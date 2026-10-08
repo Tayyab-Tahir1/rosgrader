@@ -16,7 +16,7 @@ const FACTS: [string, string][] = [
 
 const DEMOS = [
   { name: "admin", title: "As an admin", summary: "Moodle, the grading sheet, the Excel import, students, invites, distribution, review, publishing (dry run), storage, text size." },
-  { name: "grader", title: "As a grader", summary: "Joining by invite, your queue, files and checks, copy evidence, the sheet with AI suggestions, submitting and resubmitting." },
+  { name: "grader", title: "As a grader", summary: "Joining by invite, your queue, files and checks, copy evidence, the sheet with the AI check, submitting and resubmitting." },
 ];
 
 /** "How to use ROSGrader": the two demo videos (synthetic course, safe mode), with their step chapters. */

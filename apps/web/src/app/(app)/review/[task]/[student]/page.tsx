@@ -36,6 +36,7 @@ import { feedbackHashOf, reviewBucket, type ReviewBucket } from "@/lib/review/st
 import { approveAction, editApproveAction, returnAction } from "../../../admin/review/actions";
 import { codeLabel, nextReviewHref } from "../../../_lib/review-view";
 import { modelSupportsVision } from "@/lib/ai/providers";
+import { currentAiRun, keptView } from "@/lib/ai/runs";
 import { activeKeyInfo } from "@/lib/ai/vault";
 import { currentAnalysis, NO_SPEC_MESSAGE, viewableSubmission } from "@/lib/grades/analysis";
 import { linkSpecsBySlug } from "@/lib/grades/spec-link";
@@ -287,7 +288,15 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       ai: canGrade
         ? (() => {
             const active = activeKeyInfo(db, user.id);
-            return { hasKey: active !== null, vision: active ? modelSupportsVision(active.provider, active.model) : false, request: aiSuggestAction.bind(null, taskId, studentId) };
+            const kept = state.state === "done" ? currentAiRun(db, { taskId, studentId, userId: user.id }, state.runId) : null;
+            return {
+              hasKey: active !== null,
+              vision: active ? modelSupportsVision(active.provider, active.model) : false,
+              ready: state.state === "done",
+              hadDraft: Boolean(draft),
+              kept: kept ? keptView(kept) : null,
+              request: aiSuggestAction.bind(null, taskId, studentId),
+            };
           })()
         : undefined,
       saveDraft: saveDraftAction.bind(null, taskId, studentId),

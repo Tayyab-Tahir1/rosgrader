@@ -5,14 +5,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { AiSuggestionsPanel } from "@/components/ai/AiSuggestionsPanel";
-import type { AiHostConfig } from "@/components/ai/types";
+import type { AiHostConfig, AiPanelResult } from "@/components/ai/types";
 import { GradingSheet, type SheetLayout } from "@/components/rubric/GradingSheet";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatPoints } from "@/lib/grades/score";
+import { rowsToAsk } from "@/lib/ai/ask-rows";
+import { aiNotes, applyAiPicks } from "@/lib/rubrics/ai-fill";
 import { type Answers, own, type Rubric, unitsOf } from "@/lib/rubrics/model";
 import { scoreRubric } from "@/lib/rubrics/scoring";
-import { type AutoAnswers, seedAnswers, stateOf, usableAuto } from "@/lib/rubrics/sheet";
+import { type AutoAnswers, sameAnswer, seedAnswers, stateOf, usableAuto } from "@/lib/rubrics/sheet";
 
 export type SubmitResult = { ok?: boolean; error?: string; points?: number; sheet?: string; conflict?: "already_submitted" };
 
@@ -43,7 +45,11 @@ export interface SheetHostProps {
   submit: (answers: Answers, versionId: number, confirmResubmit: boolean) => Promise<SubmitResult>;
   /** Evidence one-liner click → open the file in the code pane (panel layout). */
   onEvidence?: (key: string) => void;
-  /** Optional AI suggestions for the rows that need the grader (never automatic, never pre-selected). */
+  /**
+   * S40 AI check with the grader's own key: runs on its own at the first open of a student (once the analysis is
+   * done), fills the rows that need the grader and replaces a checker answer only when the AI is confident; the kept
+   * run is shown again on reopening. Never over the grader's own answers (lib/rubrics/ai-fill says which those are).
+   */
   ai?: AiHostConfig;
   /** "Possible copying (N students)" chip for the sheet header; opens the compare view. */
   copyChip?: ReactNode;
@@ -61,7 +67,13 @@ export const LAYOUT_COOKIE = "rg_sheet_layout";
  */
 export function SheetHost(props: SheetHostProps) {
   const router = useRouter();
-  const [answers, setAnswers] = useState<Answers>(props.initialAnswers);
+  // a kept AI run is shown again and applied the same way (the draft, if one was saved, already holds it; a row there
+  // holding the checker's answer may be the grader's choice)
+  const [answers, setAnswers] = useState<Answers>(() =>
+    props.mode === "complete" && props.ai?.kept?.suggestions
+      ? applyAiPicks(unitsOf(props.rubric), props.initialAnswers, props.autoAnswers, props.ai.kept.suggestions, { locked: props.lockedKeys, checkerMayBeGraders: props.ai.hadDraft })
+      : props.initialAnswers,
+  );
   const [layout, setLayout] = useState<SheetLayout>(props.initialLayout);
   const [mode, setMode] = useState(props.mode);
   const [resubmit, setResubmit] = useState(false);
@@ -71,6 +83,8 @@ export function SheetHost(props: SheetHostProps) {
   const [draftState, setDraftState] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [submitting, startSubmit] = useTransition();
   const dirty = useRef(false);
+  // an AI fill is saved at once (not after the usual pause), so reopening finds it in the draft
+  const saveSoon = useRef(false);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // set while a submit is under way: a late autosave must not recreate the draft the save just removed
   const submittingNow = useRef(false);
@@ -97,16 +111,85 @@ export function SheetHost(props: SheetHostProps) {
       setDraftState("saving");
       const r = await props.saveDraft(answers);
       setDraftState(r.ok ? "saved" : "failed");
-    }, 1200);
+    }, saveSoon.current ? 0 : 1200);
+    saveSoon.current = false;
     draftTimer.current = t;
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- saveDraft is a stable server action
   }, [answers, mode]);
 
+  // rows the grader set since the sheet opened: an AI run never changes them (the ref for a run landing, the state
+  // for the "AI checking…" tags)
+  const touched = useRef(new Set<string>());
+  const [touchedKeys, setTouchedKeys] = useState<ReadonlySet<string>>(new Set());
   const onChange = (a: Answers) => {
+    const before = touched.current.size;
+    for (const key of new Set([...Object.keys(a), ...Object.keys(answers)])) if (!sameAnswer(own(a, key), own(answers, key))) touched.current.add(key);
+    if (touched.current.size !== before) setTouchedKeys(new Set(touched.current));
+    // "Draft saved" no longer holds until this change is saved
+    setDraftState((d) => (d === "saving" ? d : "idle"));
     dirty.current = true;
     setAnswers(a);
   };
+  // the checker's answers as they are when a run lands (a new analysis can arrive while it is under way)
+  const autoAnswers = useRef(props.autoAnswers);
+  useEffect(() => {
+    autoAnswers.current = props.autoAnswers;
+  }, [props.autoAnswers]);
+
+  const [aiRun, setAiRun] = useState<AiPanelResult | null>(props.ai?.kept ?? null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  // a fresh run's answers just landed: the panel says so until the grader closes the note
+  const [aiLanded, setAiLanded] = useState(false);
+  const [aiPending, startAi] = useTransition();
+  const aiAsked = useRef(false);
+  const runAi = (screenshots: boolean, automatic: boolean) => {
+    const request = props.ai?.request;
+    if (!request) return;
+    // "Run again" may update rows that still hold this run's answers; the grader's own stay
+    const previous = aiRun?.suggestions ?? [];
+    startAi(async () => {
+      setAiError(null);
+      setAiLanded(false);
+      let r: AiPanelResult;
+      try {
+        r = await request({ screenshots, automatic });
+      } catch {
+        setAiError("The AI check could not reach the server — Run again to retry.");
+        return;
+      }
+      if (r.error || !r.suggestions) {
+        setAiError(r.error ?? "The AI answers could not be fetched.");
+        return;
+      }
+      const picks = r.suggestions;
+      setAiRun(r);
+      setAiLanded(true);
+      setAnswers((a) => {
+        const next = applyAiPicks(units, a, autoAnswers.current, picks, { locked: props.lockedKeys, touched: touched.current, previous, checkerMayBeGraders: props.ai?.hadDraft });
+        if (next !== a) {
+          dirty.current = true;
+          saveSoon.current = true;
+        }
+        return next;
+      });
+    });
+  };
+  // the first open of a student (analysis done, no kept run for this version) runs it once, without screenshots
+  const autoRunAi = props.mode === "complete" && Boolean(props.ai?.hasKey && props.ai.ready && !props.ai.kept);
+  useEffect(() => {
+    if (!autoRunAi || aiAsked.current) return;
+    aiAsked.current = true;
+    runAi(false, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per open; runAi reads the latest state when it lands
+  }, [autoRunAi]);
+  const notes = useMemo(() => aiNotes(units, answers, props.autoAnswers, aiRun?.suggestions ?? []), [units, answers, props.autoAnswers, aiRun]);
+  // while a run is under way: the rows it may change (the ones the server asks about that the grader hasn't set)
+  const aiChecking = useMemo(() => {
+    if (!aiPending) return undefined;
+    const keys = rowsToAsk(units, props.autoAnswers).rows.map((r) => r.unit.key);
+    return new Set(keys.filter((k) => !props.lockedKeys.includes(k) && !touchedKeys.has(k)));
+  }, [aiPending, units, props.lockedKeys, props.autoAnswers, touchedKeys]);
 
   const acceptAllAuto = () => {
     const next: Answers = { ...answers };
@@ -128,18 +211,20 @@ export function SheetHost(props: SheetHostProps) {
   };
 
   const counts = useMemo(() => {
-    const c = { auto: 0, edited: 0, manual: 0 };
+    const c = { auto: 0, ai: 0, edited: 0, manual: 0 };
     for (const u of units) {
       if (u.options.length === 0 || props.lockedKeys.includes(u.key)) continue;
       const v = own(answers, u.key);
       if (v === undefined || v === "" || (Array.isArray(v) && v.length === 0)) continue;
       const s = stateOf(u, answers, props.autoAnswers);
-      if (s === "auto") c.auto += 1;
+      const byAi = notes[u.key]?.status === "filled" || notes[u.key]?.status === "changed";
+      if (byAi) c.ai += 1;
+      else if (s === "auto") c.auto += 1;
       else if (s === "edited") c.edited += 1;
       else c.manual += 1;
     }
     return c;
-  }, [answers, units, props.autoAnswers, props.lockedKeys]);
+  }, [answers, units, props.autoAnswers, props.lockedKeys, notes]);
   const score = scoreRubric(props.rubric, answers);
   const comment = (role: string) => {
     const u = units.find((x) => x.role === role);
@@ -181,6 +266,8 @@ export function SheetHost(props: SheetHostProps) {
       submitLabel={props.reviewerEdit ? "Review & approve" : resubmit ? "Review & resubmit" : "Review & submit"}
       submitting={submitting}
       lockedKeys={props.lockedKeys}
+      aiNotes={mode === "complete" ? notes : undefined}
+      aiChecking={mode === "complete" ? aiChecking : undefined}
       showPoints
       onEvidence={props.onEvidence ? (key) => props.onEvidence?.(key) : undefined}
       submittedInfo={
@@ -234,23 +321,19 @@ export function SheetHost(props: SheetHostProps) {
     />
   );
 
-  const aiAnswered = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const u of units) {
-      const v = own(answers, u.key);
-      if (typeof v === "string" && v) out[u.key] = v;
-    }
-    return out;
-  }, [answers, units]);
-  const useNarrative = (text: string) => {
-    if (!commentUnit) return;
-    const current = own(answers, commentUnit.key);
-    const existing = typeof current === "string" ? current.trim() : "";
-    onChange({ ...answers, [commentUnit.key]: existing ? `${existing}\n\n${text}` : text });
-  };
   const aiPanel =
     props.ai && mode === "complete" ? (
-      <AiSuggestionsPanel config={props.ai} answered={aiAnswered} onAccept={(key, option) => onChange({ ...answers, [key]: option })} onUseNarrative={useNarrative} />
+      <AiSuggestionsPanel
+        config={props.ai}
+        result={aiRun}
+        error={aiError}
+        pending={aiPending}
+        landed={aiLanded}
+        onDismissLanded={() => setAiLanded(false)}
+        notes={notes}
+        onRun={(screenshots) => runAi(screenshots, false)}
+        onUse={(key, value) => onChange({ ...answers, [key]: value })}
+      />
     ) : null;
 
   const banner = props.banner ? <div data-testid="review-banner">{props.banner}</div> : null;
@@ -298,7 +381,8 @@ export function SheetHost(props: SheetHostProps) {
             <div className="flex justify-between">
               <dt className="text-ink-2">Rows</dt>
               <dd data-testid="summary-counts">
-                {counts.auto} auto kept · {counts.edited} edited · {counts.manual} answered manually
+                {counts.auto} auto kept · {counts.ai > 0 ? `${counts.ai} from AI · ` : ""}
+                {counts.edited} edited · {counts.manual} answered manually
               </dd>
             </div>
           </dl>

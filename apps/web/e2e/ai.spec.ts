@@ -1,5 +1,5 @@
-import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { type Browser, expect, type Page, test } from "@playwright/test";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { closeContexts, newContext } from "./support/contexts";
 import { FAKE_AI_KEY, FAKE_AI_PORT } from "./support/ai-constants";
@@ -7,7 +7,7 @@ import { and, eq } from "drizzle-orm";
 import { allocations, grades } from "@/lib/db/schema";
 import { e2eDb, prepareReview, seedCourse } from "./support/seed";
 
-/** AI assistance (BYOK): guided key setup on the profile, then suggestions on a "needs you" row — accepted by a click. */
+/** AI assistance (BYOK): guided key setup on the profile, then the AI check that runs on a grader's first open (S40). */
 test.describe.configure({ mode: "serial" });
 test.afterEach(closeContexts);
 
@@ -25,8 +25,6 @@ async function signIn(browser: Browser, email: string): Promise<Page> {
   await expect(page).not.toHaveURL(/\/login/);
   return page;
 }
-
-const count = async (tab: Locator) => Number(((await tab.textContent()) ?? "").match(/\d+/)?.[0] ?? "0");
 
 test("the profile walks a grader through adding a key: pick, test, choose a model, save — and never shows the key again", async ({ browser }) => {
   const page = await signIn(browser, "grader.alpha@example.test");
@@ -65,7 +63,7 @@ test("the profile walks a grader through adding a key: pick, test, choose a mode
   await expect(panel.getByLabel("3. Paste the key")).toHaveValue("");
 });
 
-test("suggestions for a needs-you row: shown on a click, never pre-selected, accepted with one click; no personal data is sent", async ({ browser }) => {
+test("S40: the AI check runs on the first open, fills the rows that need the grader, is kept for the next open, and runs again on request; no personal data is sent", async ({ browser }) => {
   const page = await signIn(browser, "grader.alpha@example.test");
   // a student of Grader Alpha whose synthetic archive ("param-topic") leaves several rows to a human, still ungraded
   const db = e2eDb();
@@ -75,44 +73,64 @@ test("suggestions for a needs-you row: shown on a click, never pre-selected, acc
     .map((a) => demo.students.find((s) => s.id === a.studentId)!)
     .find((s) => demo.students.indexOf(s) % 8 === 4 && !graded.has(s.id))!;
   expect(student, "a param-topic student of Grader Alpha").toBeTruthy();
+  const sentNow = () => readFileSync(process.env.E2E_AI_LOG!, "utf8");
+  writeFileSync(process.env.E2E_AI_LOG!, "");
   await page.goto(`/review/${demo.tasks.t2.id}/${student.id}`);
   await expect(page.getByTestId("report-checks")).toBeVisible({ timeout: 45_000 });
   const sheet = page.getByTestId("grading-sheet");
-  const needs = sheet.getByRole("tab", { name: /Needs you/ });
-  const before = await count(needs);
-  expect(before).toBeGreaterThan(0);
 
-  // never automatic: nothing is asked until the button is pressed
+  // automatic: no click — the run starts once the analysis is done and its answers land in the sheet
   const panel = page.getByTestId("ai-panel");
-  await expect(panel).toBeVisible();
-  await expect(page.getByTestId("ai-suggestion")).toHaveCount(0);
-  await panel.getByTestId("ai-suggest").click();
-  await expect(page.getByTestId("ai-result")).toBeVisible({ timeout: 30_000 });
-  const suggestions = page.getByTestId("ai-suggestion");
-  expect(await suggestions.count()).toBeGreaterThan(0);
-  // never pre-selected: the needs-you count is unchanged
-  expect(await count(needs)).toBe(before);
-  await expect(page.getByTestId("ai-footnote")).toContainText("1 unusable suggestion ignored");
+  await expect(panel.getByTestId("ai-result")).toBeVisible({ timeout: 30_000 });
+  await expect(panel.getByTestId("ai-status")).toContainText(/filled [1-9]\d* rows?/);
+  await expect(panel.getByTestId("ai-suggest")).toHaveText(/Run again/);
+  // a note says the answers are in, until it is closed
+  await expect(panel.getByTestId("ai-landed")).toContainText("AI answers are in:");
+  await panel.getByTestId("ai-landed-close").click();
+  await expect(panel.getByTestId("ai-landed")).toBeHidden();
+  await expect(sheet.getByTestId("ai-checking")).toHaveCount(0);
+  await expect(page.getByTestId("ai-footnote")).toContainText(/[1-9]\d* unusable answers? ignored/);
   await expect(page.getByTestId("ai-footnote")).toContainText("names, emails and codes are removed");
-
-  // one click accepts one suggestion → that row is answered
-  const first = suggestions.first();
-  const option = (await first.getByTestId("ai-option").textContent())!.trim();
-  await first.getByTestId("ai-accept").click();
-  await expect(first.getByTestId("ai-accept")).toHaveText(/Accepted/);
-  await expect.poll(() => count(needs)).toBe(before - 1);
   await sheet.getByRole("tab", { name: /^All/ }).click();
-  await expect(sheet.getByRole("radio", { name: option, exact: true }).first()).toBeChecked();
+  const byAi = sheet.getByTestId("sheet-unit").filter({ has: page.getByTestId("ai-chip") }).filter({ has: page.getByRole("radio") });
+  expect(await byAi.count()).toBeGreaterThan(0);
+  await expect(byAi.first().getByTestId("ai-reason")).toContainText("Looks right from the evidence.");
+  // never in the comment box: the AI writes no feedback paragraph
+  await expect(sheet.getByRole("textbox").filter({ hasText: /Good effort/ })).toHaveCount(0);
 
-  // the narrative goes into the editable comment field
-  await page.getByTestId("ai-use-narrative").click();
-  await expect(sheet.getByRole("textbox").filter({ hasText: /Good effort on the package structure/ }).first()).toBeVisible();
-
-  // what the provider received: no names, no codes, no emails
-  const sent = readFileSync(process.env.E2E_AI_LOG!, "utf8");
+  // what the provider received: no names, no codes, no emails, no screenshots; the checker's answers went along
+  const sent = sentNow();
   for (const pii of [student.fullName, student.code!, String(student.moodleUserId), student.email ?? "@students.example.test", "Grader Alpha", "grader.alpha@"]) {
     expect(sent.toLowerCase(), `sent ${pii}`).not.toContain(pii.toLowerCase());
   }
   expect(sent).toContain("id: ");
+  expect(sent).toContain("checker's answer:");
+  expect(sent).not.toContain("image_url");
+
+  // the grader's own answer wins: change an AI-filled row, and the AI's answer is a button away
+  // by position under All (keys carry quotes, so no attribute selector); the row stays put while its marker changes
+  const rows = sheet.getByTestId("sheet-unit");
+  const key = await byAi.first().getAttribute("data-unit-key");
+  const target = rows.nth((await rows.evaluateAll((els) => els.map((e) => e.getAttribute("data-unit-key")))).indexOf(key));
+  // centred, so the sticky submit footer does not cover it
+  await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await target.getByTitle(`Key ${await target.getByRole("radio").count()}`).click();
+  await expect(target.getByTestId("ai-disagrees")).toBeVisible();
+  await target.getByTestId("ai-use").click();
+  await expect(target.getByTestId("ai-chip")).toBeVisible();
+  await expect(page.getByTestId("draft-state")).toHaveText("Draft saved", { timeout: 10_000 });
+
+  // reopening shows the kept run without asking the provider again
+  writeFileSync(process.env.E2E_AI_LOG!, "");
+  await page.reload();
+  await expect(page.getByTestId("ai-panel").getByTestId("ai-result")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("ai-panel").getByTestId("ai-status")).toContainText(/filled [1-9]/);
+  await expect(page.getByTestId("ai-panel").getByTestId("ai-landed")).toBeHidden();
+  expect(sentNow()).toBe("");
+
+  // Run again asks once more
+  await page.getByTestId("ai-panel").getByTestId("ai-suggest").click();
+  await expect.poll(() => sentNow().length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect(page.getByTestId("ai-panel").getByTestId("ai-suggest")).toHaveText(/Run again/, { timeout: 30_000 });
   await expect(page.getByTestId("ai-footnote")).toContainText("your usage:");
 });

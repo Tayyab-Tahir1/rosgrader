@@ -75,7 +75,7 @@ test("a grader grades a student end-to-end: analysis on open, pre-filled sheet, 
   await expect(submit).toBeEnabled();
   await submit.click();
   const summary = page.getByTestId("submit-summary");
-  await expect(summary.getByTestId("summary-counts")).toContainText(/\d+ auto kept · \d+ edited · \d+ answered manually/);
+  await expect(summary.getByTestId("summary-counts")).toContainText(/\d+ auto kept · (\d+ from AI · )?\d+ edited · \d+ answered manually/);
   const points = ((await summary.getByTestId("summary-points").textContent()) ?? "").trim().split(/\s+/)[0];
   await summary.getByTestId("confirm-submit").click();
   await expect(sheet).toHaveAttribute("data-mode", "view", { timeout: 15_000 });

@@ -1,10 +1,11 @@
 "use client";
 
-import { FileSearch, RotateCcw } from "lucide-react";
+import { FileSearch, LoaderCircle, RotateCcw, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
+import type { AiRowNote } from "@/lib/rubrics/ai-fill";
 import type { AnswerValue, Unit } from "@/lib/rubrics/model";
 import { type AutoAnswer, formatAnswer, type UnitState } from "@/lib/rubrics/sheet";
 import { cn } from "@/lib/utils";
@@ -25,15 +26,27 @@ function pointsLabel(p: number): string {
 export interface UnitMetaProps {
   state: UnitState;
   auto?: AutoAnswer;
+  /** S40: the row's AI marker. */
+  ai?: AiRowNote;
+  /** S40: an AI run under way may change this row. */
+  aiChecking?: boolean;
   evidence?: ReactNode;
   onEvidence?: () => void;
 }
 
-/** Right-hand meta: confidence dot + auto/edited/needs-you chip + evidence opener. */
-export function UnitMeta({ state, auto, onEvidence }: UnitMetaProps) {
+const aiPct = (ai: AiRowNote) => `${Math.round(ai.confidence * 100)}%`;
+
+/** Right-hand meta: confidence dot + auto/edited/needs-you chip (or "AI" when the row holds the AI's answer) + evidence opener. */
+export function UnitMeta({ state, auto, ai, aiChecking, onEvidence }: UnitMetaProps) {
   const pct = auto?.confidence === undefined ? null : Math.round(auto.confidence * 100);
+  const byAi = ai?.status === "filled" || ai?.status === "changed";
   return (
     <span className="flex shrink-0 items-center gap-1.5">
+      {aiChecking && (
+        <span className="inline-flex items-center gap-0.5 text-[0.6875rem] whitespace-nowrap text-accent" data-testid="ai-checking">
+          <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" aria-hidden /> AI checking…
+        </span>
+      )}
       {state !== "needs" && (
         <span
           role="img"
@@ -42,16 +55,27 @@ export function UnitMeta({ state, auto, onEvidence }: UnitMetaProps) {
           title={pct === null ? "No confidence given" : `Checker confidence ${pct} %`}
         />
       )}
-      <span
-        className={cn(
-          "rounded-[var(--p-radius-1)] px-1 text-[0.6875rem] font-medium whitespace-nowrap",
-          state === "auto" && "bg-sunken text-ink-2",
-          state === "edited" && "bg-warn-bg text-warn",
-          state === "needs" && "bg-needs-human-bg text-needs-human",
-        )}
-      >
-        {state === "auto" ? "auto" : state === "edited" ? "edited" : "needs you"}
-      </span>
+      {byAi ? (
+        <span className="inline-flex items-center gap-0.5 rounded-[var(--p-radius-1)] bg-accent-soft px-1 text-[0.6875rem] font-medium whitespace-nowrap text-accent" title={`The AI's answer (${aiPct(ai)} confident) — verify it`} data-testid="ai-chip">
+          <Sparkles className="size-3" aria-hidden /> AI
+        </span>
+      ) : (
+        <span
+          className={cn(
+            "rounded-[var(--p-radius-1)] px-1 text-[0.6875rem] font-medium whitespace-nowrap",
+            state === "auto" && "bg-sunken text-ink-2",
+            state === "edited" && "bg-warn-bg text-warn",
+            state === "needs" && "bg-needs-human-bg text-needs-human",
+          )}
+        >
+          {state === "auto" ? "auto" : state === "edited" ? "edited" : "needs you"}
+        </span>
+      )}
+      {ai?.status === "agrees" && (
+        <span className="text-[0.6875rem] whitespace-nowrap text-ink-3" title={`The AI agrees (${aiPct(ai)})${ai.reason ? `: ${ai.reason}` : ""}`} data-testid="ai-agrees">
+          AI agrees
+        </span>
+      )}
       {onEvidence && state !== "needs" && (
         <button type="button" onClick={onEvidence} className="rounded-[var(--p-radius-1)] p-0.5 text-accent hover:text-accent-hover" aria-label="Show evidence">
           <FileSearch className="size-3.5" aria-hidden />
@@ -199,11 +223,17 @@ export interface SheetUnitProps {
   onUndo: () => void;
   onEvidence?: () => void;
   onActivate: () => void;
+  /** S40: the row's AI marker, and taking the AI's answer when it wasn't used. */
+  ai?: AiRowNote;
+  /** S40: an AI run under way may change this row. */
+  aiChecking?: boolean;
+  onUseAi?: (v: AnswerValue) => void;
 }
 
 /** One answerable row: label + meta, "edited · auto said X" with undo, the control, hint/evidence. */
 export function SheetUnit(props: SheetUnitProps) {
-  const { unit, label, value, state, auto, readOnly, locked, active, showMeta, missing, dense } = props;
+  const { unit, label, value, state, auto, ai, readOnly, locked, active, showMeta, missing, dense } = props;
+  const aiShown = showMeta && !readOnly && !locked ? ai : undefined;
   const name = `u-${hashKey(unit.key)}`;
   const labelId = `${name}-label`;
   const Control = unit.kind === "dropdown" ? DropdownControl : unit.kind === "short_text" || unit.kind === "long_text" ? TextControl : OptionChips;
@@ -236,14 +266,14 @@ export function SheetUnit(props: SheetUnitProps) {
           )}
           {unit.required && !readOnly && <span className="sr-only"> (required)</span>}
         </p>
-        {showMeta && !locked && <UnitMeta state={state} auto={auto} onEvidence={props.onEvidence} />}
+        {showMeta && !locked && <UnitMeta state={state} auto={auto} ai={aiShown} aiChecking={showMeta && !readOnly && props.aiChecking} onEvidence={props.onEvidence} />}
         {locked && <span className="shrink-0 rounded-[var(--p-radius-1)] bg-sunken px-1 text-[0.6875rem] text-ink-2">filled by the app</span>}
       </div>
       {props.description && <p className="text-xs whitespace-pre-line text-ink-2">{props.description}</p>}
       {props.children}
       {state === "edited" && auto && (
-        <p className="flex flex-wrap items-center gap-1.5 text-xs text-warn" data-testid="edited-note">
-          edited · auto said <span className="font-medium">{formatAnswer(auto.answer)}</span>
+        <p className={cn("flex flex-wrap items-center gap-1.5 text-xs", aiShown?.status === "changed" ? "text-accent" : "text-warn")} data-testid={aiShown?.status === "changed" ? "ai-changed-note" : "edited-note"}>
+          {aiShown?.status === "changed" ? "AI changed this · checker said" : "edited · auto said"} <span className="font-medium">{formatAnswer(auto.answer)}</span>
           {!readOnly && (
             <button type="button" onClick={props.onUndo} className="inline-flex items-center gap-1 rounded-[var(--p-radius-1)] px-1 text-accent hover:bg-accent-soft hover:text-accent-hover" aria-label={`Undo — back to auto answer ${formatAnswer(auto.answer)}`}>
               <RotateCcw className="size-3" aria-hidden /> Undo
@@ -252,6 +282,24 @@ export function SheetUnit(props: SheetUnitProps) {
         </p>
       )}
       <Control unit={unit} name={name} labelId={labelId} value={value} readOnly={readOnly || locked} showPoints={props.showPoints} onChange={props.onChange} mediaUrl={props.mediaUrl} />
+      {aiShown && (aiShown.status === "filled" || aiShown.status === "changed") && aiShown.reason && (
+        <p className="text-xs text-ink-2" data-testid="ai-reason">
+          <span className="font-medium text-accent">AI · {aiPct(aiShown)}:</span> {aiShown.reason}
+        </p>
+      )}
+      {aiShown && (aiShown.status === "disagrees" || aiShown.status === "suggests") && (
+        <p className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-testid="ai-disagrees">
+          <span>
+            <span className="font-medium text-accent">AI {aiShown.status === "disagrees" ? "disagrees" : "suggests"}:</span> <span className="font-medium">{aiShown.option}</span> · {aiPct(aiShown)}
+            {aiShown.reason ? ` — ${aiShown.reason}` : ""}
+          </span>
+          {props.onUseAi && (
+            <button type="button" onClick={() => props.onUseAi?.(aiShown.value)} className="rounded-[var(--p-radius-1)] px-1 text-accent hover:bg-accent-soft hover:text-accent-hover" data-testid="ai-use" aria-label={`Use the AI's answer ${aiShown.option}`}>
+              Use AI answer
+            </button>
+          )}
+        </p>
+      )}
       {showMeta && state === "needs" && auto?.hint && !readOnly && <p className="text-xs text-needs-human">Hint: {auto.hint}</p>}
       {showMeta && state !== "needs" && (props.evidence ?? (auto?.evidence && <p className="truncate font-mono text-[0.6875rem] text-ink-3" title={auto.evidence}>{auto.evidence}</p>))}
     </div>
