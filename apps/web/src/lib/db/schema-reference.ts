@@ -25,6 +25,8 @@ export const referenceSources = sqliteTable("reference_sources", {
   fileCount: integer("file_count").notNull().default(0),
   /** Files left out of the last download by the size caps. */
   skipped: integer("skipped").notNull().default(0),
+  /** S42: a read-only GitHub access token for a private repository, encrypted (lib/crypto); null: public. */
+  tokenEnc: text("token_enc"),
 });
 
 /** S41: the reference repository's text files, as last downloaded. */

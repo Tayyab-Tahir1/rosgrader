@@ -2,9 +2,10 @@ import { DomainError } from "@/lib/auth/types";
 import { isE2eSeamEnabled } from "@/lib/env/e2e-seam";
 
 /**
- * S41: reading a public GitHub repository without git — the API's recursive tree (one request) to see what changed,
- * then each text file from raw.githubusercontent.com. Only github.com repositories are accepted, so the server can't
- * be pointed at anything else.
+ * S41: reading a GitHub repository without git — the API's recursive tree (one request) to see what changed, then each
+ * text file: from raw.githubusercontent.com for a public repository, or (S42) through the API with a read-only access
+ * token for a private one. Only github.com repositories are accepted, so the server can't be pointed at anything else,
+ * and the token only ever goes to GitHub.
  */
 export interface RepoRef {
   owner: string;
@@ -14,6 +15,13 @@ export interface RepoRef {
 }
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface ReadDeps {
+  fetch?: FetchLike;
+  env?: Record<string, string | undefined>;
+  /** S42: a GitHub access token for a private repository. */
+  token?: string | null;
+}
 
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const BRANCH = /^[A-Za-z0-9_./-]{1,200}$/;
@@ -54,7 +62,7 @@ export interface RepoSnapshot {
   /** The git tree's id: the same value means the same files. */
   treeSha: string;
   branch: string;
-  files: { path: string; size: number }[];
+  files: { path: string; size: number; sha: string }[];
   /** Readable files left out because they are too big or past the file-count cap. */
   skipped: number;
 }
@@ -78,36 +86,58 @@ function bases(env: Record<string, string | undefined>) {
   };
 }
 
-async function getJson(fetchImpl: FetchLike, url: string): Promise<unknown> {
-  const res = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "ROSGrader" }, signal: AbortSignal.timeout(REFERENCE_LIMITS.timeoutMs) });
-  if (res.status === 404) throw new DomainError("reference_not_found", "GitHub doesn't know this repository or branch (it must be public).");
-  if (res.status === 403 || res.status === 429) throw new DomainError("reference_rate_limited", "GitHub is limiting requests right now — the next check tries again.");
-  if (!res.ok) throw new DomainError("reference_unavailable", `GitHub answered ${res.status} — the next check tries again.`);
+/** GitHub's request headers; the token (S42) goes in only when there is one. */
+function headers(accept: string, token: string | null | undefined): Record<string, string> {
+  return { accept, "user-agent": "ROSGrader", "x-github-api-version": "2022-11-28", ...(token ? { authorization: `Bearer ${token}` } : {}) };
+}
+
+/** A failed GitHub answer, in words an admin can act on. */
+function failure(res: Response, token: boolean, what = ""): DomainError {
+  const limited = res.status === 429 || res.headers.get("x-ratelimit-remaining") === "0";
+  if (res.status === 401) return new DomainError("reference_token_refused", "GitHub refused the access token (wrong, expired or revoked) — save a new one.");
+  if (res.status === 404)
+    return new DomainError(
+      "reference_not_found",
+      token ? "GitHub doesn't know this repository or branch, or the access token can't read it." : "GitHub doesn't know this repository or branch. If it is private, save an access token for it.",
+    );
+  if (res.status === 403 && token && !limited) return new DomainError("reference_token_refused", "The access token isn't allowed to read this repository — it needs read-only access to its Contents.");
+  if (res.status === 403 || limited) return new DomainError("reference_rate_limited", "GitHub is limiting requests right now — the next check tries again.");
+  return new DomainError("reference_unavailable", `GitHub answered ${res.status}${what} — the next check tries again.`);
+}
+
+async function request(fetchImpl: FetchLike, url: string, accept: string, token: string | null | undefined, signal: AbortSignal): Promise<Response> {
+  // with a token, never follow a redirect: the token stays with the address it was meant for
+  return fetchImpl(url, { headers: headers(accept, token), signal, redirect: token ? "error" : "follow" });
+}
+
+async function getJson(fetchImpl: FetchLike, url: string, token: string | null | undefined): Promise<unknown> {
+  const res = await request(fetchImpl, url, "application/vnd.github+json", token, AbortSignal.timeout(REFERENCE_LIMITS.timeoutMs));
+  if (!res.ok) throw failure(res, Boolean(token));
   return res.json();
 }
 
 /** The repository's current tree: one request (two without a branch in the link). */
-export async function readTree(ref: RepoRef, deps: { fetch?: FetchLike; env?: Record<string, string | undefined> } = {}): Promise<RepoSnapshot> {
+export async function readTree(ref: RepoRef, deps: ReadDeps = {}): Promise<RepoSnapshot> {
   const fetchImpl = deps.fetch ?? fetch;
   const { api } = bases(deps.env ?? process.env);
   const repoPath = `${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`;
   let branch = ref.branch;
   if (!branch) {
-    const info = (await getJson(fetchImpl, `${api}/repos/${repoPath}`)) as { default_branch?: unknown };
+    const info = (await getJson(fetchImpl, `${api}/repos/${repoPath}`, deps.token)) as { default_branch?: unknown };
     if (typeof info.default_branch !== "string" || !BRANCH.test(info.default_branch)) throw new DomainError("reference_unavailable", "GitHub didn't say which branch to read.");
     branch = info.default_branch;
   }
-  const tree = (await getJson(fetchImpl, `${api}/repos/${repoPath}/git/trees/${encodeURIComponent(branch)}?recursive=1`)) as { sha?: unknown; tree?: unknown; truncated?: unknown };
+  const tree = (await getJson(fetchImpl, `${api}/repos/${repoPath}/git/trees/${encodeURIComponent(branch)}?recursive=1`, deps.token)) as { sha?: unknown; tree?: unknown; truncated?: unknown };
   if (typeof tree.sha !== "string" || !Array.isArray(tree.tree)) throw new DomainError("reference_unavailable", "GitHub's answer wasn't a file list.");
   // a partial list would silently drop task folders; a repository this big is not a solutions repository
   if (tree.truncated === true) throw new DomainError("reference_too_big", "The repository is too big for GitHub to list in one go — link a smaller repository or one branch of it.");
   const files: RepoSnapshot["files"] = [];
   let skipped = 0;
-  for (const entry of tree.tree as { path?: unknown; type?: unknown; size?: unknown }[]) {
-    if (entry.type !== "blob" || typeof entry.path !== "string" || !TEXT_FILE.test(entry.path) || entry.path.split("/").some((p) => p.startsWith("."))) continue;
+  for (const entry of tree.tree as { path?: unknown; type?: unknown; size?: unknown; sha?: unknown }[]) {
+    if (entry.type !== "blob" || typeof entry.path !== "string" || typeof entry.sha !== "string" || !/^[0-9a-f]{40,64}$/.test(entry.sha) || !TEXT_FILE.test(entry.path) || entry.path.split("/").some((p) => p.startsWith("."))) continue;
     const size = typeof entry.size === "number" ? entry.size : 0;
     if (size > REFERENCE_LIMITS.maxFileBytes || files.length >= REFERENCE_LIMITS.maxFiles) skipped += 1;
-    else files.push({ path: entry.path, size });
+    else files.push({ path: entry.path, size, sha: entry.sha });
   }
   return { treeSha: tree.sha, branch, files, skipped };
 }
@@ -116,10 +146,14 @@ export async function readTree(ref: RepoRef, deps: { fetch?: FetchLike; env?: Re
  * Each listed file's text, within the total size cap, a few at a time and under one overall deadline. Returns the
  * files and how many more were left out by the caps.
  */
-export async function readFiles(ref: RepoRef, snapshot: RepoSnapshot, deps: { fetch?: FetchLike; env?: Record<string, string | undefined> } = {}): Promise<{ files: { path: string; text: string }[]; skipped: number }> {
+export async function readFiles(ref: RepoRef, snapshot: RepoSnapshot, deps: ReadDeps = {}): Promise<{ files: { path: string; text: string }[]; skipped: number }> {
   const fetchImpl = deps.fetch ?? fetch;
-  const { raw } = bases(deps.env ?? process.env);
-  const base = `${raw}/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/${encodeURIComponent(snapshot.branch)}`;
+  const { api, raw } = bases(deps.env ?? process.env);
+  const repoPath = `${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`;
+  // a private repository's files come through the API by their id (S42); a public one's from the raw host
+  const fileUrl = deps.token
+    ? (f: RepoSnapshot["files"][number]) => `${api}/repos/${repoPath}/git/blobs/${f.sha}`
+    : (f: RepoSnapshot["files"][number]) => `${raw}/${repoPath}/${encodeURIComponent(snapshot.branch)}/${f.path.split("/").map(encodeURIComponent).join("/")}`;
   const deadline = AbortSignal.timeout(REFERENCE_LIMITS.deadlineMs);
   // the tree's sizes decide what fits, so the result doesn't depend on which download finishes first
   const wanted: RepoSnapshot["files"] = [];
@@ -136,11 +170,8 @@ export async function readFiles(ref: RepoRef, snapshot: RepoSnapshot, deps: { fe
     while (!failed && next < wanted.length) {
       const index = next++;
       const f = wanted[index];
-      const res = await fetchImpl(`${base}/${f.path.split("/").map(encodeURIComponent).join("/")}`, {
-        headers: { "user-agent": "ROSGrader" },
-        signal: AbortSignal.any([deadline, AbortSignal.timeout(REFERENCE_LIMITS.timeoutMs)]),
-      });
-      if (!res.ok) throw new DomainError("reference_unavailable", `GitHub answered ${res.status} for ${f.path} — the next check tries again.`);
+      const res = await request(fetchImpl, fileUrl(f), "application/vnd.github.raw+json", deps.token, AbortSignal.any([deadline, AbortSignal.timeout(REFERENCE_LIMITS.timeoutMs)]));
+      if (!res.ok) throw failure(res, Boolean(deps.token), ` for ${f.path}`);
       const length = Number(res.headers.get("content-length"));
       if (Number.isFinite(length) && length > REFERENCE_LIMITS.maxFileBytes) {
         await res.body?.cancel();

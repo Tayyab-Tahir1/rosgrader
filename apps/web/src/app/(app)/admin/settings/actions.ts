@@ -13,7 +13,7 @@ import { setReviewer } from "@/lib/review/reviewer";
 import { setSignInOption } from "@/lib/auth/signin-options";
 import { autoDistributeCourse, setAutoDistribute } from "@/lib/allocation/auto";
 import { kickMailWorker } from "@/lib/mail/worker";
-import { refreshReference, setReferenceUrl } from "@/lib/reference/store";
+import { refreshReference, setReferenceToken, setReferenceUrl } from "@/lib/reference/store";
 
 function courseIdOf(formData: FormData): number {
   const courseId = Number(formData.get("courseId"));
@@ -32,6 +32,27 @@ export async function setReferenceUrlAction(formData: FormData): Promise<void> {
   }
   revalidatePath("/admin", "layout");
   redirect("/admin/settings?ref=saved#reference");
+}
+
+/**
+ * S42: save the course's access token for a private repository (or remove it), then check the repository at once, so
+ * the admin sees straight away whether the token works.
+ */
+export async function setReferenceTokenAction(formData: FormData): Promise<void> {
+  const admin = await requireAdmin();
+  const remove = formData.get("remove") === "1";
+  let files = 0;
+  try {
+    const courseId = courseIdOf(formData);
+    setReferenceToken(getDb(), actorOf(admin), courseId, remove ? null : String(formData.get("token") ?? ""));
+    if (!remove) files = (await refreshReference(getDb(), courseId)).fileCount;
+  } catch (error) {
+    if (!(error instanceof DomainError) && !(error instanceof AccessDeniedError)) throw error;
+    revalidatePath("/admin", "layout");
+    redirect(`/admin/settings?referror=${encodeURIComponent(error.message)}#reference`);
+  }
+  revalidatePath("/admin", "layout");
+  redirect(remove ? "/admin/settings?ref=token-removed#reference" : `/admin/settings?ref=refreshed&files=${files}#reference`);
 }
 
 /** "Refresh now": download the repository's current files (only what changed since the last check). */

@@ -969,3 +969,33 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   key) but takes no images, and Groq lists 8,000 tokens per minute for it. Groq requests now use a smaller budget
   (`promptBudget`: prompt ≤ 4,000 tokens, answer ≤ 2,000), GPT-OSS on Groq is asked for `reasoning_effort: "low"`
   (dropped if a model refuses it), and HTTP 413 / "request too large" gets a plain message.
+
+## 2026-10-08 — S42 private reference repository: GitHub access token
+
+- **Asked (user):** the reference repository can't be public — "we can add the API key so it can work with that".
+- **Built:**
+  - `reference_sources.token_enc` (migration 0031), encrypted with `lib/crypto`.
+  - `setReferenceToken` (admins only, GitHub token formats only, audit `reference.token` with `{saved}` and never the
+    token). Saving makes the course due at once; turning the reference off, or a link to another
+    owner's repository, forgets the token (security review, low).
+  - `github.ts` sends `Authorization: Bearer` only to GitHub, never follows a redirect with it, and reads files
+    through the blob API by their tree id when a token is set. GitHub's 401/403/404 now say what to do (save a token,
+    token refused, token lacks Contents read).
+  - A check whose link **or token** changed meanwhile is discarded, and running checks are keyed by both. An
+    undecryptable token (secret key changed) is reported.
+  - Admin → Settings → Reference solutions: **Access token** (password field, Save/Replace token, Remove token, "saved
+    (it is never shown again)"); saving checks the repository at once.
+  - Runbook: how to create a fine-grained, read-only, single-repository token.
+- **Tests:** 4 unit tests (private repo without a token, save/encrypt/no-log + blob reads with the token, refused and
+  removed tokens, token changed mid-check + undecryptable token), the 0031 upgrade test, and the e2e "S42: a private
+  reference repository…" test (fake GitHub private repo).
+- **Lenient file names (asked: "the grading asked for robot_colission.png and the submission is
+  robot_mujoco_colision.png … no need to be very strict"):**
+  - Checker `files.find` adds a **close** match after the tolerant one, kept tight on request ("minimal marginal like
+    a human"): the same words in the same order, at most one extra word, and at most two typo edits in all (one per
+    word from 4 letters, two from 8; a swap of neighbours counts as one). Numbers and words under 4 letters must be
+    exact. It is reported as found with "(name differs from …)" (warn), so the row still gets its answer. Hits rank
+    exact > alt > tolerant > close.
+  - The AI's system prompt says the same for file and screenshot names (tasks without a spec rely on it).
+  - Checker pytest 316 passed / 1 skipped in a scratch venv (user-approved), and no golden report changed.
+

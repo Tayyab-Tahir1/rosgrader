@@ -1,0 +1,1 @@
+ALTER TABLE `reference_sources` ADD `token_enc` text;

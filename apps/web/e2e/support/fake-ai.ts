@@ -4,16 +4,18 @@
  * in the prompt. The last real request body is written to `<E2E_AI_LOG>` so specs can assert what was (not) sent.
  * Loopback only; synthetic data only.
  */
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
-import { FAKE_AI_KEY, FAKE_AI_PORT, FAKE_GEMINI_KEY } from "./ai-constants";
+import { FAKE_AI_KEY, FAKE_AI_PORT, FAKE_GEMINI_KEY, FAKE_GITHUB_TOKEN } from "./ai-constants";
 
 const PORT = Number(process.env.E2E_AI_PORT ?? FAKE_AI_PORT);
 
 /**
  * S41: a fake GitHub for the reference repository (`/github-api/…`, `/github-raw/…`), synthetic files only. The app
- * reaches it through the e2e-only ROSGRADER_GITHUB_*_OVERRIDE (lib/reference/github.ts).
+ * reaches it through the e2e-only ROSGRADER_GITHUB_*_OVERRIDE (lib/reference/github.ts). S42: `ias0220_private` is
+ * a private copy — hidden (404) without FAKE_GITHUB_TOKEN, 401 for another token, files only through the blob API.
  */
 const FAKE_REFERENCE: Record<string, string> = {
   "README.md": "# Synthetic reference solutions",
@@ -23,11 +25,24 @@ const FAKE_REFERENCE: Record<string, string> = {
   "mujoco/my_robot.xml": "<mujoco model='synthetic'/>\n",
 };
 const REPO = "/Centre-for-Biorobotics/ias0220_mujoco";
+const PRIVATE_REPO = "/Centre-for-Biorobotics/ias0220_private";
+const blobSha = (path: string) => createHash("sha1").update(path).digest("hex");
 
-function github(url: string): { status: number; body: unknown; raw?: boolean } | null {
-  if (url === `/github-api/repos${REPO}`) return { status: 200, body: { default_branch: "main" } };
-  if (url.startsWith(`/github-api/repos${REPO}/git/trees/main`)) {
-    return { status: 200, body: { sha: "synthetic-tree-1", tree: Object.entries(FAKE_REFERENCE).map(([path, text]) => ({ path, type: "blob", size: text.length })) } };
+function github(url: string, authorization: string | undefined): { status: number; body: unknown; raw?: boolean } | null {
+  const repo = url.startsWith(`/github-api/repos${PRIVATE_REPO}`) ? PRIVATE_REPO : REPO;
+  if (repo === PRIVATE_REPO) {
+    if (!authorization) return { status: 404, body: { message: "Not Found" } };
+    if (authorization !== `Bearer ${FAKE_GITHUB_TOKEN}`) return { status: 401, body: { message: "Bad credentials" } };
+  }
+  if (url === `/github-api/repos${repo}`) return { status: 200, body: { default_branch: "main" } };
+  if (url.startsWith(`/github-api/repos${repo}/git/trees/main`)) {
+    const tree = Object.entries(FAKE_REFERENCE).map(([path, text]) => ({ path, type: "blob", sha: blobSha(path), size: text.length }));
+    return { status: 200, body: { sha: repo === PRIVATE_REPO ? "synthetic-private-tree-1" : "synthetic-tree-1", tree } };
+  }
+  const blob = new RegExp(`^/github-api/repos${repo}/git/blobs/([0-9a-f]{40})$`).exec(url);
+  if (blob && authorization === `Bearer ${FAKE_GITHUB_TOKEN}`) {
+    const hit = Object.keys(FAKE_REFERENCE).find((path) => blobSha(path) === blob[1]);
+    return hit === undefined ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: FAKE_REFERENCE[hit], raw: true };
   }
   const prefix = `/github-raw${REPO}/main/`;
   if (url.startsWith(prefix)) {
@@ -50,7 +65,7 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify(body));
   };
   if (req.url === "/health") return send(200, { ok: true });
-  const gh = github(req.url ?? "");
+  const gh = github(req.url ?? "", req.headers.authorization);
   if (gh) {
     if (!gh.raw) return send(gh.status, gh.body);
     res.writeHead(gh.status, { "content-type": "text/plain" });
