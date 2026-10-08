@@ -696,3 +696,40 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **Evidence:** 5 new tests: save under the name option, no code but a matching name, an unnamed grader refused,
   `identityAnswers` matching rules, and the off-list display. The display test showed the first option ("On both
   wheels") without the fix. Unit 2119 ✓; lint and typecheck clean; build ✓; full `npm run test:e2e` 144 + 8 + 13 ✓.
+
+## 2026-10-08 — S36 review workspace: resizable panes, screenshot viewer, faster files
+- **Why (user request):**
+  - The panes of a student's submission had fixed widths. The user wanted to resize them as in VS Code.
+  - Screenshots should open in a pop-up with zoom.
+  - Files were slow to open, and images "loaded in pieces like in the 90s". Cause: the file route sent
+    `cache-control: private, no-store`, so every tab switch or reopen downloaded the full-size PNG again over the lab's
+    link, and large PNGs painted in strips as they arrived.
+- **Built:**
+  - **Panes:**
+    - Draggable dividers between Files, Code/Screenshots and the report + sheet (`PaneResizer`, role=separator).
+    - Keyboard: ← / → (Shift for bigger steps), Home / End. Double-click resets.
+    - Widths are kept in the `rg_panes` cookie and read server-side, so the page renders at them.
+    - CSS caps (22vw / 40–45vw) keep the code column usable when a width saved on a big screen is opened on a small one.
+  - **Screenshot viewer** (`ImageLightbox`):
+    - Full screen. Zoom with the wheel or a pinch (non-passive listener, so the page itself doesn't zoom), with
+      − / % (fit) / + / 1:1, and with + − 0.
+    - Drag to pan; double-click to zoom or fit; ← / → for the other screenshots; a link to the original.
+    - Shows a preview first, then the original once loaded.
+    - Opens from the gallery, the file tree, report evidence and the evidence drawer.
+  - **Faster files:**
+    - The file route sends an ETag (task + student + version + path + width) and answers 304 on a repeat.
+    - With the page's version (`v`) it allows `private, max-age=600`; otherwise `private, no-cache`.
+    - `w=1200|1600` returns a WebP preview via sharp: max 40M px input, 2 decodes at a time with exact handoff, one
+      decode per image in flight, 48 MB LRU. GIFs, narrow images and unreadable bytes pass through.
+    - Gallery images hold their place and fade in once loaded (`ShotImage`), with an error state.
+    - sharp 0.35.5 is now an explicit dependency (it was already installed with Next, and the lab's `npm ci`
+      installs it).
+- **Evidence:**
+  - New tests: panes cookie; previews (size, cache, dedup, pass-through, widths); viewer (open, steps with the focus
+    kept, zoom, Escape, original link); divider (keys, drag, reset); e2e `workspace-s36.spec.ts` (drag + keys
+    persist across a reload, double-click reset; viewer zoom/next/Escape with the original loaded; ETag → 304,
+    cache headers, width allow-list).
+  - Unit 2135 ✓; lint and typecheck clean; build ✓; full `npm run test:e2e` 147 + 8 + 13 ✓.
+  - A code-reviewer pass found no critical issues. Its 2 high and 5 medium findings were fixed (focus after a step,
+    width caps, student-scoped cache key, cache accounting and in-flight dedup, exact slot handoff, 10-minute instead
+    of day-long caching, pinch not zooming the page), plus most low ones.
