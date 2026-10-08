@@ -35,6 +35,7 @@ import { effectiveReviewer } from "@/lib/review/reviewer";
 import { feedbackHashOf, reviewBucket, type ReviewBucket } from "@/lib/review/state";
 import { approveAction, editApproveAction, returnAction } from "../../../admin/review/actions";
 import { codeLabel, nextReviewHref } from "../../../_lib/review-view";
+import { aiRunVersion } from "@/lib/ai/gather";
 import { modelSupportsVision } from "@/lib/ai/providers";
 import { currentAiRun, keptView } from "@/lib/ai/runs";
 import { activeKeyInfo } from "@/lib/ai/vault";
@@ -288,11 +289,15 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       ai: canGrade
         ? (() => {
             const active = activeKeyInfo(db, user.id);
-            const kept = state.state === "done" ? currentAiRun(db, { taskId, studentId, userId: user.id }, state.runId) : null;
+            // what a run is made from: the analysis, or — on a task without checks — the downloaded files (S41)
+            const aiSource = state.state === "done" ? `analysis:${state.runId}` : noSpec && view && view.pending.length === 0 ? `files:${view.version}` : null;
+            const aiVersion = aiSource ? aiRunVersion(db, taskId, aiSource) : null;
+            const kept = aiVersion ? currentAiRun(db, { taskId, studentId, userId: user.id }, aiVersion) : null;
             return {
               hasKey: active !== null,
               vision: active ? modelSupportsVision(active.provider, active.model) : false,
-              ready: state.state === "done",
+              ready: aiVersion !== null,
+              waitingFor: noSpec ? ("files" as const) : ("analysis" as const),
               hadDraft: Boolean(draft),
               kept: kept ? keptView(kept) : null,
               request: aiSuggestAction.bind(null, taskId, studentId),

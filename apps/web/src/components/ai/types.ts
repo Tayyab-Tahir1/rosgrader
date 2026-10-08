@@ -24,6 +24,8 @@ export interface AiHostConfig {
   vision: boolean;
   /** The analysis of the current submission is done, so a run can be made (the first one starts on its own). */
   ready: boolean;
+  /** What a run waits for until `ready`: the checker's analysis, or (a task without checks, S41) the submission's files. */
+  waitingFor?: "analysis" | "files";
   /** A draft was saved before this open: a row holding the checker's answer may be the grader's own choice. */
   hadDraft: boolean;
   /** The run kept from an earlier open of this submission version, shown again instead of asking. */

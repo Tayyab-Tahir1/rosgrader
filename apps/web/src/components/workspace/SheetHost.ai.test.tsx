@@ -27,7 +27,7 @@ const RUN: AiPanelResult = {
   suggestions: [
     { key: folder.key, title: "folder", option: "Yes", confidence: 0.9, reason: "folder matches" },
     { key: spacing.key, title: "spacing", option: "Yes", confidence: 0.8, reason: "urdf:42 gives 0.35" },
-    { key: diameter.key, title: "diameter", option: "No", confidence: 0.6, reason: "radius 0.04" },
+    { key: diameter.key, title: "diameter", option: "No", confidence: 0.75, reason: "radius 0.04" },
   ],
   provider: "gemini",
   model: "m",

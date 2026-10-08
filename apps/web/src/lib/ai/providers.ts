@@ -287,6 +287,9 @@ function httpFailure(status: number, body: string, apiKey: string, custom = fals
   detail = scrubError(detail, apiKey);
   if (status === 401 || status === 403 || (status === 400 && /api key/i.test(detail))) return new AiProviderError(status, `The provider rejected the key (HTTP ${status}). Check that it is correct and still active.${detail ? ` Provider says: ${detail}` : ""}`);
   if (status === 404) return new AiProviderError(status, `The provider doesn't know that model or address (HTTP 404).${detail ? ` Provider says: ${detail}` : ""}`);
+  // Groq answers 413 when one request (prompt + answer room) is over the plan's tokens-per-minute limit
+  if (status === 413 || /request too large/i.test(detail))
+    return new AiProviderError(status, `This request is too large for your plan's per-minute token limit with this model (HTTP ${status}). Wait a minute and try again, or pick a model with a higher limit.${detail ? ` Provider says: ${detail}` : ""}`);
   if (status === 429) return new AiProviderError(status, `The provider's rate limit or free quota is used up (HTTP 429). Wait a bit or pick another model.${detail ? ` Provider says: ${detail}` : ""}`);
   if (BUSY_STATUSES.has(status)) return new AiProviderError(status, `The AI provider is overloaded or having trouble right now (HTTP ${status}). Wait a minute and try again.${detail ? ` Provider says: ${detail}` : ""}`);
   return new AiProviderError(status, `The provider returned HTTP ${status}.${detail ? ` ${detail}` : ""}`);
@@ -317,7 +320,7 @@ interface ChatCompletion {
   usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
 
-type ChatBody = Record<string, unknown> & { max_tokens?: number; max_completion_tokens?: number; temperature?: number };
+type ChatBody = Record<string, unknown> & { max_tokens?: number; max_completion_tokens?: number; temperature?: number; reasoning_effort?: string };
 
 /** Reasoning models spend part of the completion budget thinking before they answer, so give them room. */
 const reasoningBudget = (maxTokens: number) => Math.max(maxTokens * 4, 256);
@@ -327,9 +330,10 @@ const reasoningBudget = (maxTokens: number) => Math.max(maxTokens * 4, 256);
  * OpenAI-compatible providers still take `max_tokens`.
  */
 function chatBody(provider: string, model: string, messages: Record<string, unknown>[], maxTokens: number): ChatBody {
-  return provider === "openai"
-    ? { model, messages, temperature: 0.2, max_completion_tokens: reasoningBudget(maxTokens) }
-    : { model, messages, temperature: 0.2, max_tokens: maxTokens };
+  if (provider === "openai") return { model, messages, temperature: 0.2, max_completion_tokens: reasoningBudget(maxTokens) };
+  // S41: GPT-OSS on Groq thinks within the answer's room; picking options needs little of it, so the JSON fits
+  if (provider === "groq" && /^openai\/gpt-oss/.test(model)) return { model, messages, temperature: 0.2, max_tokens: maxTokens, reasoning_effort: "low" };
+  return { model, messages, temperature: 0.2, max_tokens: maxTokens };
 }
 
 /** At most this many corrected resends of one request (one per refused setting). */
@@ -346,6 +350,11 @@ function adaptChatBody(body: ChatBody, error: unknown): ChatBody | null {
   if (body.max_tokens !== undefined && /max_tokens/.test(m) && /max_completion_tokens/.test(m)) {
     const { max_tokens: limit, ...rest } = body;
     return { ...rest, max_completion_tokens: reasoningBudget(limit ?? 1500) };
+  }
+  if (body.reasoning_effort !== undefined && /reasoning_effort/.test(m)) {
+    const rest = { ...body };
+    delete rest.reasoning_effort;
+    return rest;
   }
   if (body.temperature !== undefined && /temperature/i.test(m)) {
     const rest = { ...body };

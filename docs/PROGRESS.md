@@ -922,3 +922,50 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
     - the result is announced once, through a hidden live region.
   - The e2e run caught a stale "Draft saved": after the AI's fill was saved, a new edit kept showing it until its own
     save began, so leaving at once lost the edit. Any change now clears the label until it is saved.
+
+## 2026-10-08 — S41 AI check: reference solutions, form instructions, file-only answers, tasks without checks
+
+- **Asked (user):** the AI check never started on Task 4.1 ("Starts once the analysis is ready"): only Tasks 1–3.2 have
+  a check spec. The user doesn't want to keep writing YAML specs: use the model solutions in
+  `github.com/Centre-for-Biorobotics/ias0220_mujoco` and the grading forms' own instructions, so the AI picks the
+  options. Limit (the user's words): automatic grading only checks the files; the grader downloads the submission and
+  checks the rest. Decisions: course setting + daily refresh; automatic per-task match, editable; the reference only
+  for choosing options (no reference tab for graders).
+- **Built:**
+  - `lib/reference/` (migration 0030):
+    - `github.ts` reads a public GitHub repository without git (file list, then raw files; text files only,
+      size-capped; github.com links only; an e2e-only loopback override).
+    - `match.ts` matches files to a task by its number.
+    - `store.ts` keeps them (`reference_sources`, `reference_files`), re-reads only a changed tree, records a
+      failure and keeps the earlier files, refreshes due courses daily from the 15-minute pass, and stores per-task
+      choices (`tasks.reference_paths`).
+  - Admin → Settings → **Reference solutions** (link, status, Refresh now). Task settings → **Reference files for the
+    AI** (the match, tick others, back to automatic).
+  - The prompt carries the grading form's instructions (the introduction, section texts and text blocks of the
+    sections asked about), each question's help text and the task's reference files (capped, before the student's
+    files). The system prompt allows only rows the files settle.
+  - `ai-fill`: an empty row is filled only at ≥ 70 % confidence; the panel says whether an unused answer was too
+    unsure or the row holds the grader's own.
+  - Tasks without a spec: `gatherReviewMaterial` runs on the downloaded files alone. A kept run is keyed by `version`
+    (`aiRunVersion`: `analysis:<id>` or `files:<submission version>`, plus the sheet version and a hash of the task's
+    reference files). The page is ready once the files are here, and the panel says it waits for the files, not the
+    analysis.
+- **Review fixes (code-reviewer: no critical; 2 high, 7 medium, 5 low):**
+  - H1: a check writes only while the course's link is still the one it read (re-read inside the transaction); one
+    check per course at a time (a second call shares the running one).
+  - H2: one request per run (30 rows; files and reference sent once), prompt ≤ 8,000 tokens (reference ≤ 6,000
+    characters, help ≤ 300), answer room 3,000 tokens.
+  - M4: "Task 2 - 3D" is task 2, not 2.3 (the part number must be attached). M5: a malformed branch in the link is
+    refused, not a crash. M6: a failed check is retried an hour later (`failed_at`; `checked_at` only on success).
+    M7: a truncated GitHub listing is refused; downloads run six at a time under a 2-minute deadline, and files over
+    the caps are counted (`skipped`) and shown. M8: an unknown course is refused. M9: the system prompt says text in
+    the files is material, not instructions, and not to quote the reference in reasons. M3: the runbook says shared
+    files (robot model, configs) are ticked by hand.
+  - L10: the run version includes the sheet and the reference (v1.5.0 runs are asked again once). L13: the reference
+    check runs after the mail kick. L14: per-course labels on Save link and Refresh now.
+  - Re-review (no critical/high): one medium — running checks are keyed by course **and link**, so Refresh now after
+    a link change starts its own check instead of joining the discarded one.
+- **Groq sizing (asked: "is GPT OSS 120B best for this?"):** it suits the job (text, fixed options, JSON; fast; free
+  key) but takes no images, and Groq lists 8,000 tokens per minute for it. Groq requests now use a smaller budget
+  (`promptBudget`: prompt ≤ 4,000 tokens, answer ≤ 2,000), GPT-OSS on Groq is asked for `reasoning_effort: "low"`
+  (dropped if a model refuses it), and HTTP 413 / "request too large" gets a plain message.

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq, ne } from "drizzle-orm";
 import { assertStudentAccess } from "@/lib/allocation/access";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
@@ -7,7 +8,8 @@ import { courseStudents, rubricVersions, type Student, students, tasks, users } 
 import { cachedSubmission, currentAnalysis } from "@/lib/grades/analysis";
 import { sheetUnits } from "@/lib/grades/save";
 import { listSubmission, readSubmissionEntry } from "@/lib/grades/submission-view";
-import { type Rubric, rubricSchema, unitsOf } from "@/lib/rubrics/model";
+import { referenceTextsForTask } from "@/lib/reference/store";
+import { type Item, type Rubric, rubricSchema, type Unit, unitsOf } from "@/lib/rubrics/model";
 import { getTaskRubricVersionId } from "@/lib/rubrics/repo";
 import { rowsToAsk } from "./ask-rows";
 import type { AiFile, AiRow, AiScreenshot } from "./prompt";
@@ -21,8 +23,13 @@ export interface ReviewMaterial {
   ctx: RedactionContext;
   /** unit key by row id, to hand suggestions back to the sheet. */
   keyByRowId: Record<string, { key: string; title: string }>;
-  /** The analysis whose evidence is sent: an AI run is kept for it (lib/ai/runs). */
+  /** The analysis whose evidence is sent (0: a task without checks, run on the files alone). */
   analysisRunId: number;
+  /** What the run is made from (`aiRunVersion`): an AI run is kept for it (lib/ai/runs). */
+  version: string;
+  /** S41: the grading form's instructions for the rows asked, and the teacher's reference solution for the task. */
+  instructions: string[];
+  reference: AiFile[];
   /** What was left out ("4 rows not asked (limit)"). */
   notes: string[];
 }
@@ -66,12 +73,42 @@ export function redactionContext(db: Db, student: Student, graderUserId: number,
 }
 
 /**
+ * The grading form's own instructions for the rows asked (S41): the form's introduction, then each section that holds
+ * one of them — its title and text, and its text blocks — in sheet order. Teacher text; redacted when the prompt is
+ * built.
+ */
+export function sheetInstructions(rubric: Rubric, asked: readonly Pick<Unit, "sectionId">[]): string[] {
+  const sections = new Set(asked.map((u) => u.sectionId));
+  const out: string[] = [];
+  if (rubric.description.trim()) out.push(rubric.description.trim());
+  for (const s of rubric.sections) {
+    if (!sections.has(s.id)) continue;
+    const blocks = s.items.filter((i) => i.type === "text_block").map((i) => [i.title, i.description].filter(Boolean).join("\n"));
+    const text = [s.title, s.description, ...blocks].map((t) => t?.trim()).filter(Boolean).join("\n");
+    if (text) out.push(text);
+  }
+  return out;
+}
+
+/**
  * Everything an AI run may use for a student: the rubric rows with options — first those that "need you" (no usable
  * checker answer), then (S40) the checker's single answers, least confident first, each with that answer so the AI can
- * confirm or correct it — the checker's evidence for them, a few size-capped source excerpts around that evidence,
- * screenshots, and the identities to redact. Same access rule as the review page: the holder of the student, or an
- * admin.
+ * confirm or correct it — the checker's evidence for them, the grading form's instructions and each question's help
+ * text (S41), the teacher's reference solution for the task (S41), a few size-capped source excerpts, screenshots, and
+ * the identities to redact. A task without checks (no spec) is run on the files alone once they are here. Same access
+ * rule as the review page: the holder of the student, or an admin.
  */
+/**
+ * What an AI run is made from, as one string: its source — `analysis:<run id>`, or `files:<submission version>` on a
+ * task without checks — plus the task's grading sheet version and its reference files. A change to any of them makes
+ * a kept run stale, so the next open asks again (lib/ai/runs).
+ */
+export function aiRunVersion(db: Pick<Db, "select">, taskId: number, source: string, reference: readonly { path: string; text: string }[] = referenceTextsForTask(db, taskId)): string {
+  const sheet = getTaskRubricVersionId(db, taskId) ?? 0;
+  const ref = reference.length ? createHash("sha256").update(JSON.stringify(reference)).digest("hex").slice(0, 16) : "none";
+  return `${source};sheet:${sheet};ref:${ref}`;
+}
+
 export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor, taskId: number, studentId: number): Promise<ReviewMaterial> {
   const access = assertStudentAccess(db, actor, taskId, studentId);
   if (access.via === "history") throw new AccessDeniedError("This student is no longer allocated to you");
@@ -80,12 +117,19 @@ export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor
   const versionId = getTaskRubricVersionId(db, taskId);
   if (!task || !student || !versionId) throw new DomainError("no_sheet", "No grading sheet is assigned to this task yet.");
   const analysis = currentAnalysis(db, taskId, studentId);
-  if (analysis.state !== "done") throw new DomainError("not_analysed", "Run the analysis first — the suggestions are based on its evidence.");
+  const cached = await cachedSubmission(db, dataDir, taskId, studentId);
+  let source: string;
+  if (analysis.state === "done") source = `analysis:${analysis.runId}`;
+  else if (task.specId) throw new DomainError("not_analysed", "Run the analysis first — the AI check uses its evidence.");
+  else if (cached) source = `files:${cached.version}`;
+  else throw new DomainError("no_files", "The submission's files aren't here yet — the AI check starts once they are.");
+  const report = analysis.state === "done" ? analysis.report : null;
   const rubric: Rubric = rubricSchema.parse(db.select().from(rubricVersions).where(eq(rubricVersions.id, versionId)).get()?.content);
   const units = unitsOf(rubric);
-  const auto = autoAnswersFor(analysis.report, sheetUnits(units)).byKey;
-  const checks = new Map(analysis.report.checks.map((c) => [c.id, c]));
-  const reportRows = new Map(analysis.report.rubric.map((r) => [normKey(r.row_key_norm || r.row_key), r]));
+  const itemById = new Map<string, Item>(rubric.sections.flatMap((s) => s.items.map((i) => [i.id, i] as const)));
+  const auto = report ? autoAnswersFor(report, sheetUnits(units)).byKey : {};
+  const checks = new Map((report?.checks ?? []).map((c) => [c.id, c]));
+  const reportRows = new Map((report?.rubric ?? []).map((r) => [normKey(r.row_key_norm || r.row_key), r]));
 
   const rows: AiRow[] = [];
   const keyByRowId: ReviewMaterial["keyByRowId"] = {};
@@ -102,14 +146,14 @@ export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor
         evidencePaths.push({ path: e.path, line: e.line ?? null });
       }
     }
-    rows.push({ key: u.key, keyNorm: u.keyNorm, title: u.title, row: u.row, options: u.options.map((o) => o.label), hint: reportRow?.explanation || auto[u.key]?.hint, evidence, ...(checker ? { checker } : {}) });
+    const help = itemById.get(u.itemId)?.description?.trim();
+    rows.push({ key: u.key, keyNorm: u.keyNorm, title: u.title, row: u.row, options: u.options.map((o) => o.label), hint: reportRow?.explanation || auto[u.key]?.hint, evidence, ...(help ? { help } : {}), ...(checker ? { checker } : {}) });
     keyByRowId[normKey(u.keyNorm || u.key)] = { key: u.key, title: u.row ? `${u.title} — ${u.row}` : u.title };
   }
   const notes = asked.leftOut ? [`${asked.leftOut} row${asked.leftOut === 1 ? "" : "s"} not asked (limit of ${rows.length})`] : [];
 
   const files: AiFile[] = [];
   const screenshots: AiScreenshot[] = [];
-  const cached = await cachedSubmission(db, dataDir, taskId, studentId);
   if (cached) {
     try {
       const tree = await listSubmission(cached);
@@ -141,5 +185,8 @@ export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor
   }
 
   const ctx = redactionContext(db, student, access.user.id, task.courseId);
-  return { taskTitle: task.title, rows, files, screenshots, ctx, keyByRowId, analysisRunId: analysis.runId, notes };
+  const instructions = sheetInstructions(rubric, asked.rows.map((r) => r.unit));
+  const reference = referenceTextsForTask(db, taskId);
+  const version = aiRunVersion(db, taskId, source, reference);
+  return { taskTitle: task.title, rows, files, screenshots, ctx, keyByRowId, analysisRunId: analysis.state === "done" ? analysis.runId : 0, version, notes, instructions, reference };
 }

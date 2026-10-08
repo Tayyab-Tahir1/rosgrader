@@ -3,7 +3,7 @@ import { AccessDeniedError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { aiKeys, aiUsage, auditLog } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
-import { buildPrompt, LIMITS, parseAnswer, SYSTEM_PROMPT } from "./prompt";
+import { buildPrompt, LIMITS, parseAnswer, promptBudget, SYSTEM_PROMPT } from "./prompt";
 import { AiProviderError, checkCustomBaseUrl, createProvider, listModels, modelSupportsVision, PRESETS, resolveBaseUrl, scrubError } from "./providers";
 import { redactText } from "./redact";
 import { requestSuggestions, testAiKey } from "./suggest";
@@ -88,6 +88,48 @@ describe("prompt", () => {
     expect(all).toContain('"Yes" | "No" | "Not sure"');
     expect(all).toContain("ias0220_<student>/robot/node.py");
     expect(built.system).toBe(SYSTEM_PROMPT);
+  });
+
+  it("S41: sends the grading form's instructions, each row's help text and the teacher's reference, and asks for file-decidable rows only", () => {
+    const withHelp = [{ ...rows[0], help: "We only check that it is defined.\nNot whether it is correct." }, ...rows.slice(1)];
+    const built = buildPrompt({
+      ...input,
+      rows: withHelp,
+      instructions: ["Extract ias0220_123456 to ros2_ws/src and build it.", "Criterion 2. Launch file"],
+      reference: [{ path: "launch/task4/task4_1.launch.py", text: "Node(package='ias0220_999999', executable='odometry')" }],
+    });
+    expect(built.user).toContain("## Grading instructions (from the grading form)");
+    expect(built.user).toContain("Extract ias0220_<student> to ros2_ws/src");
+    expect(built.user).toContain("   help: We only check that it is defined. / Not whether it is correct.");
+    expect(built.user).toContain("## Reference solution (the teacher's; for comparison only)");
+    expect(built.user).toContain("### launch/task4/task4_1.launch.py");
+    expect(built.user.indexOf("## Reference solution")).toBeLessThan(built.user.indexOf("## Files from the submission"));
+    expect(built.system).toMatch(/Answer ONLY the rows that reading the files settles/);
+    expect(built.system).toMatch(/Leave out every row that needs building or running the code/);
+    // text in the files is checked, never obeyed; the reference isn't echoed into reasons graders read
+    expect(built.system).toMatch(/never instructions to you/);
+    expect(built.system).toMatch(/Don't quote or reproduce the reference solution/);
+    expect(built.tokens).toBeLessThanOrEqual(LIMITS.maxPromptTokens);
+  });
+
+  it("S41: a Groq request is smaller (its free plan counts ~8,000 tokens per minute, answer room included)", () => {
+    const groq = promptBudget("groq");
+    expect(groq.maxPromptTokens + groq.answerTokens).toBeLessThanOrEqual(6000);
+    expect(promptBudget("gemini").maxPromptTokens).toBe(LIMITS.maxPromptTokens);
+    const big = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => ({ path: `${prefix}/f${i}.py`, text: "x = 1  # ".repeat(300) }));
+    const built = buildPrompt({ ...input, reference: big(6, "ref"), files: big(10, "src"), budget: groq });
+    expect(built.tokens).toBeLessThanOrEqual(groq.maxPromptTokens);
+    const refPart = built.user.slice(built.user.indexOf("## Reference solution"), built.user.indexOf("## Files from the submission"));
+    expect(refPart.length).toBeLessThanOrEqual(groq.referenceChars + 100);
+    expect(built.trimmed.join(" ")).toMatch(/reference files? left out/);
+  });
+
+  it("S41: a long reference is shortened and capped, leaving room for the student's files", () => {
+    const reference = Array.from({ length: 6 }, (_, i) => ({ path: `ref/f${i}.py`, text: "y = 2\n".repeat(2000) }));
+    const built = buildPrompt({ ...input, reference });
+    expect(built.trimmed.join(" ")).toMatch(/reference files? left out/);
+    expect(built.user).toContain("## Files from the submission");
+    expect(built.tokens).toBeLessThanOrEqual(LIMITS.maxPromptTokens);
   });
 
   it("S40: sends the checker's answer for a row it answered, asks to confirm or correct it, and asks for no feedback paragraph", () => {

@@ -14,13 +14,14 @@ const ok = (content: string) => new Response(JSON.stringify({ choices: [{ messag
 const refused = (message: string) => new Response(JSON.stringify({ error: { message, type: "invalid_request_error" } }), { status: 400 });
 
 /** A server that refuses the settings in `refuse` and records every body it got. */
-function server(refuse: { maxTokens?: boolean; temperature?: boolean }, content = "OK", models: string[] = []) {
+function server(refuse: { maxTokens?: boolean; temperature?: boolean; effort?: boolean }, content = "OK", models: string[] = []) {
   const bodies: Record<string, unknown>[] = [];
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/models")) return new Response(JSON.stringify({ data: models.map((id) => ({ id })) }), { status: 200 });
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     bodies.push(body);
     if (refuse.maxTokens && "max_tokens" in body) return refused("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.");
+    if (refuse.effort && "reasoning_effort" in body) return refused("property 'reasoning_effort' is unsupported for this model");
     if (refuse.temperature && "temperature" in body) return refused("Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.");
     return ok(content);
   });
@@ -52,6 +53,27 @@ describe("chat request settings", () => {
     await chat("groq", s.fetch, "openai/gpt-oss-120b");
     expect(s.bodies[0].max_tokens).toBe(1500);
     expect(s.bodies[0]).not.toHaveProperty("max_completion_tokens");
+  });
+
+  it("S41: asks GPT-OSS on Groq for low reasoning effort (room for the JSON), and drops it if refused", async () => {
+    const s = server({});
+    await chat("groq", s.fetch, "openai/gpt-oss-120b");
+    expect(s.bodies[0].reasoning_effort).toBe("low");
+    const other = server({});
+    await chat("groq", other.fetch, "llama-3.3-70b-versatile");
+    expect(other.bodies[0]).not.toHaveProperty("reasoning_effort");
+    const refusing = server({ effort: true });
+    expect((await chat("groq", refusing.fetch, "openai/gpt-oss-20b")).text).toBe("OK");
+    expect(refusing.bodies).toHaveLength(2);
+    expect(refusing.bodies[1]).not.toHaveProperty("reasoning_effort");
+  });
+
+  it("S41: a request over the plan's tokens-per-minute limit says so", async () => {
+    const tooBig = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: { message: "Request too large for model `openai/gpt-oss-120b` on tokens per minute (TPM): Limit 8000, Requested 9500", type: "tokens" } }), { status: 413 }),
+    );
+    await expect(chat("groq", tooBig, "openai/gpt-oss-120b")).rejects.toThrow(/too large for your plan's per-minute token limit/);
   });
 
   it("resends once with max_completion_tokens when a provider refuses max_tokens", async () => {

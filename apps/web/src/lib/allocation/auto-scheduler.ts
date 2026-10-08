@@ -10,6 +10,7 @@ import { MoodleAuthError } from "@/lib/moodle/errors";
 import { seniorAdminId } from "@/lib/auth/admin-rules";
 import { importMoodleGradeHistory } from "@/lib/moodle/grade-history";
 import { syncCourseIfStale } from "@/lib/moodle/sync";
+import { refreshDueReferences } from "@/lib/reference/store";
 import { type DistributionCheckResult, runDistributionChecks } from "./auto";
 
 /**
@@ -109,6 +110,9 @@ async function tick(): Promise<void> {
     if (result.assigned > 0) console.info(`[distribution] ${result.assigned} student(s) assigned automatically`);
     // mails queued by the pass (and Moodle access alerts) go out now, not on the next mail tick
     kickMailWorker();
+    // S41: each course's reference solutions, once a day (a failure is recorded on the course and logged); after the
+    // mails, so a slow GitHub never holds them up
+    await refreshDueReferences(getDb());
   } catch (error) {
     console.error("[distribution] pass failed:", error instanceof Error ? error.message : "unknown error");
   } finally {

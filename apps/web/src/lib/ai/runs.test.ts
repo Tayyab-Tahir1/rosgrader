@@ -17,15 +17,19 @@ describe("S40: the kept AI run", () => {
     const t = makeTask(db, course.id, "Task 2", 2, null);
     const s = makeStudents(db, course.id, 1, 0)[0];
     const key = { taskId: t.id, studentId: s.id, userId: g.id };
-    expect(currentAiRun(db, key, 1)).toBeNull();
-    keepAiRun(db, key, 1, result("Yes"), new Date("2026-10-08T09:00:00Z"));
-    expect(currentAiRun(db, key, 1)?.result.suggestions[0].option).toBe("Yes");
+    expect(currentAiRun(db, key, "analysis:1")).toBeNull();
+    keepAiRun(db, key, { version: "analysis:1", analysisRunId: 1 }, result("Yes"), new Date("2026-10-08T09:00:00Z"));
+    expect(currentAiRun(db, key, "analysis:1")?.result.suggestions[0].option).toBe("Yes");
     // another grader has none; a new analysis (resubmission) makes it stale
-    expect(currentAiRun(db, { ...key, userId: h.id }, 1)).toBeNull();
-    expect(currentAiRun(db, key, 2)).toBeNull();
+    expect(currentAiRun(db, { ...key, userId: h.id }, "analysis:1")).toBeNull();
+    expect(currentAiRun(db, key, "analysis:2")).toBeNull();
     // "Run again" replaces it
-    const again = keepAiRun(db, key, 2, result("No"), new Date("2026-10-08T10:00:00Z"));
-    expect(currentAiRun(db, key, 2)?.result.suggestions[0].option).toBe("No");
+    const again = keepAiRun(db, key, { version: "analysis:2", analysisRunId: 2 }, result("No"), new Date("2026-10-08T10:00:00Z"));
+    expect(currentAiRun(db, key, "analysis:2")?.result.suggestions[0].option).toBe("No");
+    // S41: a task without checks keys it by the submission version
+    keepAiRun(db, key, { version: "files:v1", analysisRunId: 0 }, result("Yes"), new Date("2026-10-08T11:00:00Z"));
+    expect(currentAiRun(db, key, "files:v1")?.result.suggestions[0].option).toBe("Yes");
+    expect(currentAiRun(db, key, "files:v2")).toBeNull();
     expect(keptView(again)).toMatchObject({ provider: "gemini", ranAt: "2026-10-08T10:00:00.000Z" });
   });
 
@@ -56,12 +60,12 @@ describe("S40: a failed automatic run", () => {
   it("is remembered per student, grader and analysis for an hour, so reopening doesn't ask again", () => {
     const key = { taskId: 9, studentId: 8, userId: 7 };
     const t0 = new Date("2026-10-08T09:00:00Z");
-    expect(recentAutoFailure(key, 1, t0)).toBeNull();
-    rememberAutoFailure(key, 1, "The provider rejected the key.", t0);
-    expect(recentAutoFailure(key, 1, new Date(t0.getTime() + 59 * 60_000))).toBe("The provider rejected the key.");
-    expect(recentAutoFailure(key, 2, t0)).toBeNull();
-    expect(recentAutoFailure({ ...key, userId: 6 }, 1, t0)).toBeNull();
-    expect(recentAutoFailure(key, 1, new Date(t0.getTime() + AUTO_RETRY_AFTER_MS))).toBeNull();
+    expect(recentAutoFailure(key, "analysis:1", t0)).toBeNull();
+    rememberAutoFailure(key, "analysis:1", "The provider rejected the key.", t0);
+    expect(recentAutoFailure(key, "analysis:1", new Date(t0.getTime() + 59 * 60_000))).toBe("The provider rejected the key.");
+    expect(recentAutoFailure(key, "analysis:2", t0)).toBeNull();
+    expect(recentAutoFailure({ ...key, userId: 6 }, "analysis:1", t0)).toBeNull();
+    expect(recentAutoFailure(key, "analysis:1", new Date(t0.getTime() + AUTO_RETRY_AFTER_MS))).toBeNull();
   });
 
   it("an unreadable kept run counts as none", () => {
@@ -72,7 +76,7 @@ describe("S40: a failed automatic run", () => {
     const t = makeTask(db, course.id, "Task 2", 2, null);
     const s = makeStudents(db, course.id, 1, 0)[0];
     const key = { taskId: t.id, studentId: s.id, userId: g.id };
-    db.insert(aiRuns).values({ ...key, analysisRunId: 1, result: { suggestions: "?" } as never, createdAt: new Date() }).run();
-    expect(currentAiRun(db, key, 1)).toBeNull();
+    db.insert(aiRuns).values({ ...key, analysisRunId: 1, version: "analysis:1", result: { suggestions: "?" } as never, createdAt: new Date() }).run();
+    expect(currentAiRun(db, key, "analysis:1")).toBeNull();
   });
 });

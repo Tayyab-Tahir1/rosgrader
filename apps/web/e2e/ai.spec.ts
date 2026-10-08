@@ -4,7 +4,7 @@ import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { closeContexts, newContext } from "./support/contexts";
 import { FAKE_AI_KEY, FAKE_AI_PORT } from "./support/ai-constants";
 import { and, eq } from "drizzle-orm";
-import { allocations, grades } from "@/lib/db/schema";
+import { allocations, analysisRuns, grades, submissions, tasks } from "@/lib/db/schema";
 import { e2eDb, prepareReview, seedCourse } from "./support/seed";
 
 /** AI assistance (BYOK): guided key setup on the profile, then the AI check that runs on a grader's first open (S40). */
@@ -133,4 +133,50 @@ test("S40: the AI check runs on the first open, fills the rows that need the gra
   await expect.poll(() => sentNow().length, { timeout: 30_000 }).toBeGreaterThan(0);
   await expect(page.getByTestId("ai-panel").getByTestId("ai-suggest")).toHaveText(/Run again/, { timeout: 30_000 });
   await expect(page.getByTestId("ai-footnote")).toContainText("your usage:");
+});
+
+test("S41: the course's reference solutions are downloaded, matched to the task, and sent with the grading form's instructions — also on a task without checks", async ({ browser }) => {
+  // the admin downloads the (fake) reference repository: the IAS0220 one by default
+  const admin = await signIn(browser, "admin.bootstrap@example.test");
+  await admin.goto("/admin/settings#reference");
+  const course = admin.locator(`[data-testid="reference-course"][data-course-id="${demo.courseId}"]`);
+  await expect(course.getByTestId("reference-url")).toHaveValue("https://github.com/Centre-for-Biorobotics/ias0220_mujoco");
+  await course.getByTestId("reference-refresh").click();
+  await expect(admin.getByTestId("reference-saved")).toContainText("Up to date: 5 files");
+  await expect(course.getByTestId("reference-status")).toContainText("5 files · updated");
+
+  // Task 2 matches its launch file by number
+  await admin.goto(`/admin/tasks/${demo.tasks.t2.id}/settings`);
+  const files = admin.getByTestId("reference-files");
+  await expect(files.getByTestId("reference-files-mode")).toContainText("Matched automatically by the task's number: 1 file");
+  await expect(files.getByRole("checkbox", { name: "launch/task2/task2.launch.py" })).toBeChecked();
+  await expect(files.getByRole("checkbox", { name: "mujoco/my_robot.xml" })).not.toBeChecked();
+
+  // a task without checks: the AI check runs on the files alone (no analysis), with the reference and the form's instructions
+  const db = e2eDb();
+  db.update(tasks).set({ specId: null }).where(eq(tasks.id, demo.tasks.t2.id)).run();
+  try {
+    const opened = new Set(db.select().from(analysisRuns).all().map((r) => r.submissionId));
+    const mine = db.select().from(allocations).where(and(eq(allocations.taskId, demo.tasks.t2.id), eq(allocations.graderId, demo.graders[0].id))).all();
+    const graded = new Set(db.select().from(grades).where(eq(grades.taskId, demo.tasks.t2.id)).all().map((g) => g.studentId));
+    const fresh = mine.find((a) => {
+      const sub = db.select().from(submissions).where(and(eq(submissions.taskId, demo.tasks.t2.id), eq(submissions.studentId, a.studentId))).get();
+      return sub && !opened.has(sub.id) && !graded.has(a.studentId);
+    });
+    expect(fresh, "an unopened student of Grader Alpha").toBeTruthy();
+    writeFileSync(process.env.E2E_AI_LOG!, "");
+    const page = await signIn(browser, "grader.alpha@example.test");
+    await page.goto(`/review/${demo.tasks.t2.id}/${fresh!.studentId}`);
+    const panel = page.getByTestId("ai-panel");
+    await expect(panel.getByTestId("ai-result")).toBeVisible({ timeout: 45_000 });
+    const sent = readFileSync(process.env.E2E_AI_LOG!, "utf8");
+    expect(sent).toContain("Reference solution (the teacher's; for comparison only)");
+    expect(sent).toContain("REFERENCE_MARKER_T2");
+    expect(sent).not.toContain("REFERENCE_MARKER_T3");
+    expect(sent).toContain("Answer ONLY the rows that reading the files settles");
+    expect(sent).not.toContain("checker's answer:");
+    expect(db.select().from(analysisRuns).all().some((r) => !opened.has(r.submissionId))).toBe(false);
+  } finally {
+    db.update(tasks).set({ specId: "task-2" }).where(eq(tasks.id, demo.tasks.t2.id)).run();
+  }
 });

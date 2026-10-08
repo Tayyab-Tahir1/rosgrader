@@ -61,8 +61,13 @@ export const aiRuns = sqliteTable(
     userId: integer("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    /** The analysis run whose evidence was sent (no foreign key: retention may remove old runs). */
+    /** The analysis run whose evidence was sent (no foreign key: retention may remove old runs); 0 for a run on the files alone. */
     analysisRunId: integer("analysis_run_id").notNull(),
+    /**
+     * S41: what the run was made from — `analysis:<run id>` (a task with checks) or `files:<submission version>` (a task
+     * without): a different value means a new analysis or a resubmission, so the next open asks again.
+     */
+    version: text("version").notNull().default(""),
     result: text("result", { mode: "json" }).$type<StoredAiRun>().notNull(),
     createdAt: timestamp("created_at").notNull(),
   },

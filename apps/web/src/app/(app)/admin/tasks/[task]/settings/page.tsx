@@ -10,7 +10,9 @@ import { shortDate, shortDateTime } from "../../../../_lib/view";
 import { notFoundOn, taskIdParam } from "../../../../_lib/context";
 import { availableSpecs } from "../../../../_lib/specs";
 import { TaskTabs } from "../TaskTabs";
-import { previewFormAction, saveGradeByAction, saveMappingAction, saveSettingsAction, syncNowAction, clearPastGradingAction } from "./actions";
+import { previewFormAction, saveGradeByAction, saveMappingAction, saveReferenceFilesAction, saveSettingsAction, syncNowAction, clearPastGradingAction } from "./actions";
+import { ReferenceFilesForm } from "./ReferenceFilesForm";
+import { referenceStatus, taskReference } from "@/lib/reference/store";
 import { PastGradingPanel } from "./PastGradingPanel";
 import { GradeByForm } from "./GradeByForm";
 import { SheetPanel } from "./SheetPanel";
@@ -39,6 +41,8 @@ export default async function TaskSettingsPage({ params }: PageProps<"/admin/tas
   const readOnly = task.courseStatus === "archived";
   const sync = sheetSyncOf(getDb(), taskId);
   const stored = getDb().select({ n: count() }).from(sheetGradings).where(eq(sheetGradings.taskId, taskId)).get()?.n ?? 0;
+  const reference = taskReference(getDb(), taskId);
+  const referenceOn = task.courseId ? referenceStatus(getDb(), task.courseId).enabled : false;
   return (
     <>
       <PageHeader
@@ -95,6 +99,15 @@ export default async function TaskSettingsPage({ params }: PageProps<"/admin/tas
         value={task.gradeByAt ? tallinnDay(task.gradeByAt) : ""}
         defaultLabel={task.dueAt ? shortDate(effectiveGradeBy({ dueAt: task.dueAt, gradeByAt: null })) : null}
         save={saveGradeByAction}
+      />
+      <ReferenceFilesForm
+        taskId={taskId}
+        readOnly={readOnly}
+        enabled={referenceOn}
+        automatic={reference.automatic}
+        chosen={reference.paths}
+        all={reference.all}
+        save={saveReferenceFilesAction}
       />
     </>
   );

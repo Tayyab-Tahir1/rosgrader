@@ -23,9 +23,54 @@ import { taltechSignInEnabled } from "@/lib/auth/taltech";
 import { manualLoginEnabled } from "@/lib/auth/uniid/settings";
 import { courseLabel, listCourses } from "../../_lib/context";
 import { waitingForDistribution } from "@/lib/allocation/auto";
-import { goLiveAction, goSafeAction, setAiDefaultsAction, setAutoDistributeAction, setReviewerAction, setSignInOptionAction } from "./actions";
+import { referenceStatus } from "@/lib/reference/store";
+import { goLiveAction, goSafeAction, refreshReferenceAction, setAiDefaultsAction, setAutoDistributeAction, setReferenceUrlAction, setReviewerAction, setSignInOptionAction } from "./actions";
 
 export const metadata: Metadata = { title: "Settings" };
+
+/** S41: a course's reference-solution repository — the link, what was downloaded, and "Refresh now". */
+function ReferenceCourse({ course }: { course: Course }) {
+  const status = referenceStatus(getDb(), course.id);
+  return (
+    <div className="grid gap-2 border-b border-rule pb-3 last:border-b-0 last:pb-0" data-testid="reference-course" data-course-id={course.id}>
+      <form action={setReferenceUrlAction} className="flex flex-wrap items-end gap-2">
+        <input type="hidden" name="courseId" value={course.id} />
+        <label className="grid min-w-0 flex-1 gap-1">
+          <span>
+            <strong className="font-medium">{courseLabel(course)}</strong>: GitHub repository
+          </span>
+          <Input name="url" defaultValue={status.url} placeholder="https://github.com/<owner>/<repository> — empty: no reference" className="w-full max-w-[60ch]" autoComplete="off" spellCheck={false} data-testid="reference-url" />
+        </label>
+        <Button type="submit" variant="outline" size="sm" aria-label={`Save link for ${courseLabel(course)}`}>
+          Save link
+        </Button>
+      </form>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-2">
+        <span data-testid="reference-status">
+          {!status.enabled
+            ? "Off: the AI check works without a reference for this course."
+            : status.fetchedAt
+              ? `${status.fileCount} file${status.fileCount === 1 ? "" : "s"}${status.skipped ? ` (${status.skipped} too big, left out)` : ""} · updated ${formatDateTime(status.fetchedAt)}${status.checkedAt ? ` · checked ${formatDateTime(status.checkedAt)}` : ""}`
+              : "Not downloaded yet: it is read within 15 minutes, or now."}
+        </span>
+        {status.enabled && (
+          <form action={refreshReferenceAction}>
+            <input type="hidden" name="courseId" value={course.id} />
+            <Button type="submit" variant="ghost" size="xs" aria-label={`Refresh ${courseLabel(course)}`} data-testid="reference-refresh">
+              Refresh now
+            </Button>
+          </form>
+        )}
+      </div>
+      {status.enabled && status.error && (
+        <p role="alert" className="text-xs text-danger" data-testid="reference-error">
+          Last check failed: {status.error}
+          {status.fetchedAt ? " The files from the earlier download are still used." : ""} It is tried again within the hour.
+        </p>
+      )}
+    </div>
+  );
+}
 
 function Allowlist({ label, env, values, testId }: { label: string; env: string; values: string[]; testId: string }) {
   return (
@@ -93,7 +138,7 @@ function AutoDistributeCourse({ course, me }: { course: Course; me: Actor }) {
 
 export default async function SettingsPage({ searchParams }: PageProps<"/admin/settings">) {
   const me = await requireAdmin();
-  const { switched, ai, aierror, reviewer, reviewerror, signin: signinSaved, auto, assigned, autoerror } = await searchParams;
+  const { switched, ai, aierror, reviewer, reviewerror, signin: signinSaved, auto, assigned, autoerror, ref, files, referror } = await searchParams;
   const db = getDb();
   const signin = signInOptions(db);
   const manualLogin = manualLoginEnabled(db);
@@ -274,6 +319,32 @@ export default async function SettingsPage({ searchParams }: PageProps<"/admin/s
               .filter(({ course }) => course.status === "active")
               .map(({ course }) => (
                 <AutoDistributeCourse key={course.id} course={course} me={actorOf(me)} />
+              ))}
+          </div>
+        </Section>
+      </section>
+      <section id="reference" data-testid="reference-settings">
+        <Section
+          title="Reference solutions"
+          description="The AI check compares a student's files with the course's model solution to choose the options that the files settle. It reads the repository's text files (public GitHub only) and checks it once a day; graders don't see it. Each task uses the files that match its number — adjust them in the task's settings."
+        >
+          <div className="grid gap-3 px-5 pb-5 text-[0.8125rem]">
+            {ref === "saved" && (
+              <p role="status" className="text-pass" data-testid="reference-saved">
+                Saved. A new link is read within 15 minutes, or now with Refresh now.
+              </p>
+            )}
+            {ref === "refreshed" && (
+              <p role="status" className="text-pass" data-testid="reference-saved">
+                Up to date: {files} file{files === "1" ? "" : "s"}.
+              </p>
+            )}
+            {typeof referror === "string" && <p role="alert" className="text-danger">{referror}</p>}
+            {courseRows.filter(({ course }) => course.status === "active").length === 0 && <p className="text-ink-2">No active course.</p>}
+            {courseRows
+              .filter(({ course }) => course.status === "active")
+              .map(({ course }) => (
+                <ReferenceCourse key={course.id} course={course} />
               ))}
           </div>
         </Section>

@@ -10,6 +10,32 @@ import { createServer } from "node:http";
 import { FAKE_AI_KEY, FAKE_AI_PORT, FAKE_GEMINI_KEY } from "./ai-constants";
 
 const PORT = Number(process.env.E2E_AI_PORT ?? FAKE_AI_PORT);
+
+/**
+ * S41: a fake GitHub for the reference repository (`/github-api/…`, `/github-raw/…`), synthetic files only. The app
+ * reaches it through the e2e-only ROSGRADER_GITHUB_*_OVERRIDE (lib/reference/github.ts).
+ */
+const FAKE_REFERENCE: Record<string, string> = {
+  "README.md": "# Synthetic reference solutions",
+  "ias0220_999999/task3/random_walker.py": "# REFERENCE_MARKER_T3 random walker\n",
+  "launch/task2/task2.launch.py": "# REFERENCE_MARKER_T2 launch file for task 2\n",
+  "launch/task3/task3_2.launch.py": "# task 3.2 launch\n",
+  "mujoco/my_robot.xml": "<mujoco model='synthetic'/>\n",
+};
+const REPO = "/Centre-for-Biorobotics/ias0220_mujoco";
+
+function github(url: string): { status: number; body: unknown; raw?: boolean } | null {
+  if (url === `/github-api/repos${REPO}`) return { status: 200, body: { default_branch: "main" } };
+  if (url.startsWith(`/github-api/repos${REPO}/git/trees/main`)) {
+    return { status: 200, body: { sha: "synthetic-tree-1", tree: Object.entries(FAKE_REFERENCE).map(([path, text]) => ({ path, type: "blob", size: text.length })) } };
+  }
+  const prefix = `/github-raw${REPO}/main/`;
+  if (url.startsWith(prefix)) {
+    const text = FAKE_REFERENCE[decodeURIComponent(url.slice(prefix.length))];
+    return text === undefined ? { status: 404, body: "missing", raw: true } : { status: 200, body: text, raw: true };
+  }
+  return url.startsWith("/github-") ? { status: 404, body: { message: "Not Found" } } : null;
+}
 const LOG = process.env.E2E_AI_LOG;
 
 function textOf(content: unknown): string {
@@ -24,6 +50,12 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify(body));
   };
   if (req.url === "/health") return send(200, { ok: true });
+  const gh = github(req.url ?? "");
+  if (gh) {
+    if (!gh.raw) return send(gh.status, gh.body);
+    res.writeHead(gh.status, { "content-type": "text/plain" });
+    return res.end(String(gh.body));
+  }
   // the preset providers reach this fake only through the e2e-only base-URL override (lib/ai/providers.ts)
   if (req.headers.authorization !== `Bearer ${FAKE_AI_KEY}` && req.headers.authorization !== `Bearer ${FAKE_GEMINI_KEY}`) return send(401, { error: { message: "invalid api key" } });
   if (req.method === "GET" && req.url === "/v1/models") return send(200, { data: [{ id: "fake-model" }, { id: "fake-vision-model" }] });
