@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3.0 — 2026-10-08
+
+### Features
+
+- automatic distribution with busy graders and deadline reminders
+
 ## v1.2.0 — 2026-10-08
 
 ### Features
