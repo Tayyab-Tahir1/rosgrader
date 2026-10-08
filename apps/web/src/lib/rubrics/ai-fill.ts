@@ -5,7 +5,8 @@ import { type AutoAnswers, sameAnswer, usableAuto } from "./sheet";
  * S40: the AI's answers on the grading sheet. An AI run answers the rows that need the grader and cross-checks the
  * checker's own answers; this module decides what goes into the sheet (pure, so the rules are pinned by tests):
  *
- * - a row that needs the grader and is still empty gets the AI's option;
+ * - a row that needs the grader and is still empty gets the AI's option when it is at least
+ *   {@link AI_OVERRIDE_CONFIDENCE} sure (S41; below that it is offered, not filled);
  * - a checker answer the grader hasn't changed is replaced only when the AI disagrees with at least
  *   {@link AI_OVERRIDE_CONFIDENCE} confidence and says why; otherwise the checker's answer stays and the row shows
  *   "AI disagrees";
@@ -14,7 +15,7 @@ import { type AutoAnswers, sameAnswer, usableAuto } from "./sheet";
  *   and clears a "needs you" row the new run no longer answers.
  */
 
-/** The AI replaces a checker answer only at this confidence or above (and only with a reason). */
+/** The AI fills a row, or replaces a checker answer (then only with a reason), only at this confidence or above. */
 export const AI_OVERRIDE_CONFIDENCE = 0.7;
 
 /** One row the AI answered: its option exactly as the sheet spells it. */
@@ -45,6 +46,8 @@ export interface AiRowNote {
   status: AiRowStatus;
   /** The checker's answer, when the row had one. */
   checker?: AnswerValue;
+  /** Why an answer that isn't in the row wasn't used: the AI wasn't sure enough, or the row holds the grader's answer. */
+  notUsed?: "unsure" | "yours";
 }
 
 const isEmpty = (v: AnswerValue | undefined) => v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
@@ -55,7 +58,7 @@ const valueOf = (unit: Pick<Unit, "kind">, option: string): AnswerValue => (unit
 function proposed(unit: Pick<Unit, "key" | "kind">, auto: AutoAnswers, pick: AiPick): AnswerValue | null {
   const a = own(auto, unit.key);
   const value = valueOf(unit, pick.option);
-  if (!usableAuto(a)) return value;
+  if (!usableAuto(a)) return pick.confidence >= AI_OVERRIDE_CONFIDENCE ? value : null;
   if (sameAnswer(a.answer, value)) return null;
   return pick.confidence >= AI_OVERRIDE_CONFIDENCE && pick.reason.trim() ? value : null;
 }
@@ -141,7 +144,9 @@ export function aiNotes(units: readonly Unit[], answers: Answers, auto: AutoAnsw
     } else {
       status = checker === undefined ? "suggests" : "disagrees";
     }
-    out[pick.key] = { option: pick.option, value: use, confidence: pick.confidence, reason: pick.reason, status, ...(checker !== undefined ? { checker } : {}) };
+    // an answer the rules would have put in the row, but the row holds something else: the grader's
+    const notUsed = status === "suggests" || status === "disagrees" ? (proposed(unit, auto, pick) === null ? "unsure" : "yours") : undefined;
+    out[pick.key] = { option: pick.option, value: use, confidence: pick.confidence, reason: pick.reason, status, ...(checker !== undefined ? { checker } : {}), ...(notUsed ? { notUsed } : {}) };
   }
   return out;
 }

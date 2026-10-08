@@ -167,6 +167,8 @@ export async function aiSuggestAction(taskId: number, studentId: number, opts: {
         files: material.files,
         screenshots: material.screenshots,
         ctx: material.ctx,
+        instructions: material.instructions,
+        reference: material.reference,
         sendScreenshots: screenshots,
       });
       const result: StoredAiRun = {
@@ -183,20 +185,20 @@ export async function aiSuggestAction(taskId: number, studentId: number, opts: {
         model: r.model,
         imagesSent: r.imagesSent,
       };
-      const kept = keepAiRun(db, key, material.analysisRunId, result);
+      const kept = keepAiRun(db, key, { version: material.version, analysisRunId: material.analysisRunId }, result);
       const usage = usageSummary(db, user.id);
       return { ...keptView(kept), modelSwitch: r.modelSwitch, usage: { requests: usage.requests, last24h: usage.last24h } };
     };
     if (!opts?.automatic) return await onceAtATime(key, () => run(Boolean(opts?.screenshots)), "manual");
     return await onceAtATime(key, async () => {
-      const kept = currentAiRun(db, key, material.analysisRunId);
+      const kept = currentAiRun(db, key, material.version);
       if (kept) return keptView(kept);
-      const failed = recentAutoFailure(key, material.analysisRunId);
+      const failed = recentAutoFailure(key, material.version);
       if (failed) return { error: `${failed} (from the automatic check earlier — Run again tries once more)` };
       try {
         return await run(false);
       } catch (error) {
-        if (error instanceof DomainError || error instanceof AiProviderError) rememberAutoFailure(key, material.analysisRunId, error.message);
+        if (error instanceof DomainError || error instanceof AiProviderError) rememberAutoFailure(key, material.version, error.message);
         throw error;
       }
     });

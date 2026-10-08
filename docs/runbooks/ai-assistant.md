@@ -26,7 +26,7 @@ submits, never overwrites an answer the grader chose and never writes the commen
    While it runs, the panel shows a spinner and the rows it may change say **AI checking…** (a row you set meanwhile
    is left alone). When the answers land, a note says **AI answers are in** with what was filled and changed; close
    it with ×. The run is **kept**: reopening the student shows it again without a new request. It runs again on its own only
-   after a resubmission (a new analysis). **Run again** asks once more (it updates rows that still hold the earlier
+   after a resubmission (a new analysis), a new grading sheet, or a change to the task's reference files (S41). **Run again** asks once more (it updates rows that still hold the earlier
    AI or checker answer); **Run again with screenshots** appears for models that take images. The AI writes no
    feedback paragraph.
 
@@ -35,10 +35,46 @@ app adds a per-user limit of **30 requests per hour** (`ROSGRADER_AI_RATE_PER_HO
 
 ## What is sent
 
+**What the AI answers (S41).** Only rows that reading the files settles: file and folder names, the package layout,
+launch files, node/topic/parameter names, values in code, XML or config files, whether a required file or screenshot
+is present, comments. Rows that need building or running the code, watching the robot, or judging a plot, video or
+what a screenshot shows are left to the grader. It follows the grading form's own instructions (the form's
+introduction, the section texts and each question's help text), and fills a row only when it is at least 70 % sure;
+a less certain answer is offered with **Use**, not filled in.
+
+**Tasks without checks (S41).** A task with no check spec (e.g. Task 4.1) gets the AI check too: once the student's
+files are downloaded it runs on the files alone (no checker evidence), and the kept run is tied to the submission
+version, so a resubmission asks again.
+
+## Reference solutions (S41)
+
+**Admin → Settings → Reference solutions** holds each course's model-solution repository — a public GitHub link,
+by default `https://github.com/Centre-for-Biorobotics/ias0220_mujoco`. The app reads the repository's text files
+(no git needed: GitHub's file list, then each file, six at a time; up to 400 files of ≤ 200 kB and 5 MB in all — files
+over the caps are left out and counted on the settings page). It checks once a day from the 15-minute background pass
+(one request when nothing changed); **Refresh now** checks at once. A failed check is shown there, the earlier files
+stay in use, and it is tried again an hour later. A repository too big for GitHub to list in one request is refused.
+Changing the link while a check runs discards that check. An empty link turns it off for the course.
+
+Each task uses the files matching its number — "Task 4.1" takes the files in a `task4` folder and those named for it
+(`task4_1.launch.py`), not those named for another part (`task4_2…`). **Task settings → Reference files for the AI**
+shows the match and lets an admin tick other files or go back to the automatic match. Shared files that aren't named
+for a task — `mujoco/my_robot.xml`, `config/*.yaml` — are never matched automatically: tick them by hand on the tasks
+that need them (e.g. the robot model for Task 2). The files go to the AI after the grading instructions (≤ 6,000
+characters, ≤ 3,000 per file), marked as the teacher's, for comparison only; the AI is told not to quote them in its
+reasons, and to treat any text in the files as material, never as instructions. Graders don't see them in the app. The repository is public, so sending it reveals
+nothing new; the generic redaction (emails, codes) still runs over it.
+
 For the rows being asked about — the rows that need the grader first, then the checker's single-choice answers, least
-confident first, each with the checker's answer; at most 30 rows in up to 3 requests of 10 — the row text and its
+confident first, each with the checker's answer; at most 30 rows, in **one request** per run so the files go out once —
+the row text and its
 options, the checker's evidence and hints, size-capped excerpts of the relevant source files (≤ 2,500 characters
-each, ≤ 12,000 in total, prompt ≤ ~7,000 tokens) and — only on **Run again with screenshots** with a model that takes
+each, ≤ 12,000 in total, prompt ≤ ~8,000 tokens; the answer may use up to 3,000). **Groq** requests are smaller —
+prompt ≤ ~4,000 tokens (reference ≤ 3,000 characters, excerpts ≤ 6,000), answer ≤ 2,000 — because Groq's free plan
+allows about 8,000 tokens per minute per model and counts the answer room with the prompt; GPT-OSS models there are
+asked for *low* reasoning effort so their thinking leaves room for the JSON. A request still over a plan's limit
+says so ("too large for your plan's per-minute token limit") instead of a bare HTTP error. GPT-OSS takes no images:
+use Gemini for **Run again with screenshots**. and — only on **Run again with screenshots** with a model that takes
 images — up to 3 screenshots. **Redaction** runs on everything first:
 the student's name, email, student code, Moodle id and username, the grader's own, and course folder names
 (`ias0220_<code>` → `ias0220_<student>`), plus any email address in the text. Rows are never dropped to fit the

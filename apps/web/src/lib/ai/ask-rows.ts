@@ -1,9 +1,12 @@
 import type { Unit } from "@/lib/rubrics/model";
 import { type AutoAnswers, usableAuto } from "@/lib/rubrics/sheet";
 
-/** Rows per provider request, and requests per run: a run asks about at most `ROWS_PER_REQUEST × MAX_REQUESTS` rows. */
-export const ROWS_PER_REQUEST = 10;
-export const MAX_REQUESTS = 3;
+/**
+ * Rows per provider request, and requests per run: a run asks about at most `ROWS_PER_REQUEST × MAX_REQUESTS` rows.
+ * S41: one request per run, so the files and the reference go out once (free plans count tokens per minute).
+ */
+export const ROWS_PER_REQUEST = 30;
+export const MAX_REQUESTS = 1;
 
 export interface RowToAsk {
   unit: Unit;

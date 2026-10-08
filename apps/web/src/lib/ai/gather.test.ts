@@ -1,14 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { makeAllocation, makeCourse, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
-import { analysisRuns, rubricVersions } from "@/lib/db/schema";
+import { analysisRuns, referenceFiles, rubricVersions, tasks } from "@/lib/db/schema";
+import { submissionDir } from "@/lib/files/paths";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { rubricSchema, unitsOf } from "@/lib/rubrics/model";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { gatherReviewMaterial, redactionContext } from "./gather";
+import { aiRunVersion, gatherReviewMaterial, redactionContext } from "./gather";
 import { LIMITS } from "./prompt";
 import { redactText } from "./redact";
 
@@ -82,6 +83,45 @@ describe("S40: what an AI run is asked about", () => {
       }
       if (multi) expect(keys).not.toContain(multi.key);
       expect(Object.keys(m.keyByRowId)).toHaveLength(asked);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("S41: a task without checks", () => {
+  it("is run on the files alone once they are here, with the form's instructions, help texts and the task's reference", async () => {
+    testEnv();
+    const db = memoryDb();
+    const admin = makeUser(db, "admin", "Admin", "admin@example.test");
+    const grader = makeUser(db, "grader", "Grader Alpha", "grader.alpha@example.test");
+    const course = makeCourse(db, 1);
+    const task = makeTask(db, course.id, "Task 3.2", 3, null);
+    const student = makeStudents(db, course.id, 1, 0)[0];
+    const sub = makeSubmission(db, task.id, student.id);
+    makeAllocation(db, task.id, student.id, grader.id);
+    assignFixtureRubric(db, { id: admin.id, role: "admin" }, task.id, "task-3.2");
+    db.insert(referenceFiles).values({ courseId: course.id, path: "launch/task3/task3_2.launch.py", text: "L" }).run();
+    db.insert(referenceFiles).values({ courseId: course.id, path: "launch/task4/task4_1.launch.py", text: "other" }).run();
+    const dataDir = mkdtempSync(path.join(tmpdir(), "rg-gather-"));
+    const actor = { id: grader.id, role: "grader" as const };
+    try {
+      await expect(gatherReviewMaterial(db, dataDir, actor, task.id, student.id)).rejects.toThrow(/files aren't here yet/);
+      const dir = submissionDir(dataDir, task.id, student.moodleUserId!, sub.versionHash!);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, sub.files![0].name), Buffer.alloc(2048));
+      const m = await gatherReviewMaterial(db, dataDir, actor, task.id, student.id);
+      expect(m.version).toBe(aiRunVersion(db, task.id, `files:${sub.versionHash}`));
+      expect(m.version).toMatch(/^files:.+;sheet:\d+;ref:[0-9a-f]{16}$/);
+      expect(m.analysisRunId).toBe(0);
+      expect(m.rows.length).toBeGreaterThan(0);
+      expect(m.rows.every((r) => r.checker === undefined && r.evidence.length === 0)).toBe(true);
+      expect(m.instructions.join("\n")).toContain("colcon build");
+      expect(m.rows.find((r) => r.help?.includes("only if they are defined"))).toBeTruthy();
+      expect(m.reference).toEqual([{ path: "launch/task3/task3_2.launch.py", text: "L" }]);
+      // a task with checks still waits for its analysis
+      db.update(tasks).set({ specId: "task-3.2" }).where(eq(tasks.id, task.id)).run();
+      await expect(gatherReviewMaterial(db, dataDir, actor, task.id, student.id)).rejects.toThrow(/Run the analysis first/);
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }

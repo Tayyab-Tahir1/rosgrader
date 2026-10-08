@@ -13,6 +13,40 @@ import { setReviewer } from "@/lib/review/reviewer";
 import { setSignInOption } from "@/lib/auth/signin-options";
 import { autoDistributeCourse, setAutoDistribute } from "@/lib/allocation/auto";
 import { kickMailWorker } from "@/lib/mail/worker";
+import { refreshReference, setReferenceUrl } from "@/lib/reference/store";
+
+function courseIdOf(formData: FormData): number {
+  const courseId = Number(formData.get("courseId"));
+  if (!Number.isSafeInteger(courseId) || courseId <= 0) throw new DomainError("course_not_found", "Course not found");
+  return courseId;
+}
+
+/** S41 Admin → Settings → Reference solutions: the course's GitHub repository link ("" turns it off). */
+export async function setReferenceUrlAction(formData: FormData): Promise<void> {
+  const admin = await requireAdmin();
+  try {
+    setReferenceUrl(getDb(), actorOf(admin), courseIdOf(formData), String(formData.get("url") ?? ""));
+  } catch (error) {
+    if (!(error instanceof DomainError) && !(error instanceof AccessDeniedError)) throw error;
+    redirect(`/admin/settings?referror=${encodeURIComponent(error.message)}#reference`);
+  }
+  revalidatePath("/admin", "layout");
+  redirect("/admin/settings?ref=saved#reference");
+}
+
+/** "Refresh now": download the repository's current files (only what changed since the last check). */
+export async function refreshReferenceAction(formData: FormData): Promise<void> {
+  await requireAdmin();
+  let files = 0;
+  try {
+    files = (await refreshReference(getDb(), courseIdOf(formData))).fileCount;
+  } catch (error) {
+    if (!(error instanceof DomainError)) throw error;
+    redirect(`/admin/settings?referror=${encodeURIComponent(error.message)}#reference`);
+  }
+  revalidatePath("/admin", "layout");
+  redirect(`/admin/settings?ref=refreshed&files=${files}#reference`);
+}
 
 export async function goLiveAction(_prev: GoLiveState, formData: FormData): Promise<GoLiveState> {
   const admin = await requireAdmin();

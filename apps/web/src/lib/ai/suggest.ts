@@ -1,7 +1,7 @@
 import { DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelBusy, isModelRetired, isModelUnavailable, isUnlistedModelRefusal, keyProviderMismatch, listModels, modelSupportsVision } from "./providers";
-import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, LIMITS, parseAnswer, type Suggestion } from "./prompt";
+import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, LIMITS, parseAnswer, promptBudget, type Suggestion } from "./prompt";
 import type { RedactionContext } from "./redact";
 import { finishUsage, reserveUsage, resolveAiKey, setAiModel } from "./vault";
 
@@ -12,6 +12,9 @@ export interface SuggestInput {
   files: AiFile[];
   screenshots: AiScreenshot[];
   ctx: RedactionContext;
+  /** S41: the grading form's instructions and the teacher's reference solution for the task. */
+  instructions?: string[];
+  reference?: AiFile[];
   /** "Run again with screenshots" only; an automatic run never sends them (a screenshot can show names that can't be removed). */
   sendScreenshots?: boolean;
   provider?: string;
@@ -46,14 +49,15 @@ export async function requestSuggestions(
   if (mismatch) throw new DomainError("key_mismatch", mismatch);
   let model = key.model;
   const wantImages = (input.sendScreenshots ?? false) && input.screenshots.length > 0;
+  const budget = promptBudget(key.provider);
   const result: SuggestResult = { suggestions: [], rejected: 0, trimmed: [], provider: key.provider, model, modelSwitch: null, imagesSent: 0, usage: { promptTokens: 0, completionTokens: 0, requests: 0 } };
   /** One provider call with its own rate-limit slot; the prompt is built for that model (images only if it takes them). */
   const ask = async (m: string, rows: SuggestInput["rows"], first: boolean): Promise<{ reply: ChatResponse; trimmed: string[]; imagesSent: number }> => {
-    const built = buildPrompt({ taskTitle: input.taskTitle, rows, files: input.files, screenshots: input.screenshots, ctx: input.ctx, vision: wantImages && modelSupportsVision(key.provider, m) });
+    const built = buildPrompt({ taskTitle: input.taskTitle, rows, files: input.files, screenshots: input.screenshots, ctx: input.ctx, vision: wantImages && modelSupportsVision(key.provider, m), instructions: input.instructions, reference: input.reference, budget });
     const images = first ? built.images : [];
     const slot = reserveUsage(db, input.userId, { provider: key.provider, model: m, kind: "suggest" }, deps.env, now);
     try {
-      const reply = await createProvider({ id: key.provider, apiKey: key.apiKey, model: m, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env }).chat({ system: built.system, messages: [{ role: "user", content: built.user }], images, maxTokens: 1500 });
+      const reply = await createProvider({ id: key.provider, apiKey: key.apiKey, model: m, baseUrl: key.baseUrl, fetch: deps.fetch, env: deps.env }).chat({ system: built.system, messages: [{ role: "user", content: built.user }], images, maxTokens: budget.answerTokens });
       finishUsage(db, slot, { ok: true, promptTokens: reply.promptTokens, completionTokens: reply.completionTokens });
       return { reply, trimmed: built.trimmed, imagesSent: images.length };
     } catch (error) {

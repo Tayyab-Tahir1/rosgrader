@@ -81,7 +81,9 @@ export function AiSuggestionsPanel({
     : !result
       ? config.ready
         ? "Not run yet for this submission."
-        : "Starts once the analysis is ready."
+        : config.waitingFor === "files"
+          ? "Starts once the submission's files are here."
+          : "Starts once the analysis is ready."
       : summaryOf(notes);
 
   return (
@@ -149,7 +151,13 @@ export function AiSuggestionsPanel({
                       </Button>
                     </div>
                     {s.reason && <p className="text-ink-2">{s.reason}</p>}
-                    <p className="text-ink-3">{note.status === "disagrees" ? "The checker's answer was kept: the AI wasn't confident enough to change it, or the answer in the row is yours." : "Your answer was kept."}</p>
+                    <p className="text-ink-3">
+                      {note.notUsed === "yours"
+                        ? "The answer in the row is yours, so it was kept."
+                        : note.status === "disagrees"
+                          ? "The checker's answer was kept: the AI wasn't sure enough (below 70%) to change it — check it yourself."
+                          : "Not filled in: the AI wasn't sure enough (below 70%) — check it yourself."}
+                    </p>
                   </li>
                 );
               })}

@@ -15,6 +15,7 @@ import { clearSheetGradings } from "@/lib/history/responses/clear";
 import { syncDepsFromEnv } from "@/lib/history/responses/read-tabs";
 import { syncTaskFromSheet } from "@/lib/history/responses/sync";
 import { setGradeBy } from "@/lib/notify/grade-by";
+import { setTaskReferencePaths } from "@/lib/reference/store";
 
 export type SettingsState = { ok?: string; error?: string };
 
@@ -160,6 +161,21 @@ export async function clearPastGradingAction(_prev: SettingsState, formData: For
     const { removed } = clearSheetGradings(getDb(), actorOf(admin), taskId, String(formData.get("confirm") ?? ""));
     revalidatePath(`/admin/tasks/${taskId}/settings`);
     return { ok: `Removed ${removed} imported gradings.` };
+  } catch (error) {
+    return refusal(error);
+  }
+}
+
+/** S41 "Reference files for the AI": the admin's choice of files, or back to the automatic match. */
+export async function saveReferenceFilesAction(_prev: SettingsState, formData: FormData): Promise<SettingsState> {
+  const admin = await requireAdmin();
+  try {
+    const taskId = id(formData.get("taskId"));
+    const automatic = formData.get("mode") === "auto";
+    const paths = formData.getAll("path").map(String);
+    setTaskReferencePaths(getDb(), actorOf(admin), taskId, automatic ? null : paths);
+    revalidatePath(`/admin/tasks/${taskId}/settings`);
+    return { ok: automatic ? "Back to the automatic match." : `Saved: ${paths.length} file${paths.length === 1 ? "" : "s"}.` };
   } catch (error) {
     return refusal(error);
   }

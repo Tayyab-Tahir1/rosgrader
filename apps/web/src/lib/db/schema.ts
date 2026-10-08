@@ -190,6 +190,8 @@ export const tasks = sqliteTable(
     formUrl: text("form_url"),
     responsesSheetId: text("responses_sheet_id"),
     specId: text("spec_id"),
+    /** S41: the reference-solution files the AI compares with (paths in the course's repository); null = matched automatically. */
+    referencePaths: text("reference_paths", { mode: "json" }).$type<string[]>(),
     weights: text("weights", { mode: "json" }).$type<Record<string, number>>(),
     dueAt: timestamp("due_at"),
     cutoffAt: timestamp("cutoff_at"),
@@ -782,4 +784,5 @@ export * from "./schema-auth";
 export * from "./schema-ai";
 export * from "./schema-history";
 export * from "./schema-notify";
+export * from "./schema-reference";
 export * from "./schema-retention";

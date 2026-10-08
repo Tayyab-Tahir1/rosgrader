@@ -151,6 +151,9 @@ export function e2eServers({ microsoft, taltech = microsoft }: { microsoft: bool
         // loopback http URL and never in production (lib/ai/providers.ts presetBaseUrlOverride)
         ROSGRADER_E2E: "1",
         ROSGRADER_AI_PRESET_BASE_URL_OVERRIDE: `http://127.0.0.1:${FAKE_AI_PORT}/v1`,
+        // S41: the reference repository is read from a fake GitHub on the same loopback server (e2e/support/fake-ai.ts)
+        ROSGRADER_GITHUB_API_OVERRIDE: `http://127.0.0.1:${FAKE_AI_PORT}/github-api`,
+        ROSGRADER_GITHUB_RAW_OVERRIDE: `http://127.0.0.1:${FAKE_AI_PORT}/github-raw`,
         // dev mail capture keeps invite links readable only because the e2e specs redeem them (default: redacted)
         MAIL_DEV_KEEP_TOKENS: "1",
         E2E_FAKE_SHEETS: "1",

@@ -21,10 +21,12 @@ const pick = (key: string, option: string, confidence = 0.9, reason = "robot.urd
 const opts = { locked: [] as string[] };
 
 describe("applyAiPicks", () => {
-  it("fills an empty row that needs the grader, whatever the confidence", () => {
-    const out = applyAiPicks(units, seeded, auto, [pick(diameter.key, "No", 0.4, "")], opts);
+  it("fills an empty row that needs the grader only when the AI is sure enough (S41)", () => {
+    const out = applyAiPicks(units, seeded, auto, [pick(diameter.key, "No", AI_OVERRIDE_CONFIDENCE, "")], opts);
     expect(out[diameter.key]).toBe("No");
     expect(seeded[diameter.key]).toBeUndefined();
+    expect(applyAiPicks(units, seeded, auto, [pick(diameter.key, "No", 0.69)], opts)).toBe(seeded);
+    expect(aiNotes(units, seeded, auto, [pick(diameter.key, "No", 0.69)])[diameter.key]).toMatchObject({ status: "suggests", notUsed: "unsure" });
   });
 
   it("replaces an untouched checker answer only when confident and explained", () => {
@@ -115,7 +117,7 @@ describe("aiNotes", () => {
   it("says when the AI's answer was not used", () => {
     const picks = [pick(spacing.key, "Yes", 0.5), pick(diameter.key, "No")];
     const notes = aiNotes(units, { ...seeded, [diameter.key]: "Yes" }, auto, picks);
-    expect(notes[spacing.key].status).toBe("disagrees");
-    expect(notes[diameter.key].status).toBe("suggests");
+    expect(notes[spacing.key]).toMatchObject({ status: "disagrees", notUsed: "unsure" });
+    expect(notes[diameter.key]).toMatchObject({ status: "suggests", notUsed: "yours" });
   });
 });
