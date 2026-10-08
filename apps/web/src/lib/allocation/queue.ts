@@ -161,7 +161,7 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
             editedBy: grade.editedBy,
           }
         : null,
-      imported: imp ? { grade: imp.grade, gradedAt: imp.gradedAt, graderName: imp.graderName, resubmitted: imp.resubmitted } : null,
+      imported: imp ? { source: imp.source, grade: imp.grade, gradedAt: imp.gradedAt, graderName: imp.graderName, resubmitted: imp.resubmitted } : null,
     } satisfies QueueRow;
   });
 }

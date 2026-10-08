@@ -163,7 +163,7 @@ export function AllocationBoard({
                 <td className="border-b border-rule px-3">
                   {r.gradedOnSheet ? (
                     <ImportedChip
-                      view={{ label: "Already graded on the sheet", title: "Graded on the responses sheet (imported) — no need to grade it again here", resubmitted: false }}
+                      view={{ label: "Already graded outside the app", title: "Graded on the responses sheet or marked done in the grading workbook (imported) — no need to grade it again here", resubmitted: false }}
                     />
                   ) : (
                     <StatusChip status={STATE[r.state].status} label={STATE[r.state].label} />

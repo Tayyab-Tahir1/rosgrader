@@ -140,7 +140,7 @@ export function courseOverview(db: Reader, actor: Actor, courseId: number): Cour
         overridden: score?.overridden ?? false,
         adjusted: (score?.adjustments.length ?? 0) > 0,
         dropped: drop ? { by: names.get(drop.graderId) ?? "Unknown", at: drop.droppedAt, reason: drop.reason } : null,
-        imported: imp ? { grade: imp.grade, gradedAt: imp.gradedAt, graderName: imp.graderName, resubmitted: imp.resubmitted } : null,
+        imported: imp ? { source: imp.source, grade: imp.grade, gradedAt: imp.gradedAt, graderName: imp.graderName, resubmitted: imp.resubmitted } : null,
       };
     }),
   }));

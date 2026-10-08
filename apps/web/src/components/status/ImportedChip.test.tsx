@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { WORKBOOK_GRADER } from "@/lib/history/responses/workbook-grader";
 import { ImportedChip, importedView, ResubmittedChip } from "./ImportedChip";
 
 afterEach(cleanup);
@@ -18,6 +19,15 @@ describe("ImportedChip (S27)", () => {
 
   it("a grading without a number says so", () => {
     expect(importedView({ grade: null, gradedAt: new Date(0), graderName: "X", resubmitted: false }, () => "d").label).toBe("Imported · no grade");
+  });
+
+  it("S39: a Done mark from the grading workbook reads as graded, with Moodle's points once there", () => {
+    const base = { source: "excel" as const, gradedAt: new Date("2026-10-08T12:00:00Z"), graderName: "Grader Alpha", resubmitted: false };
+    const pending = importedView({ ...base, grade: null }, (d) => d.toISOString().slice(0, 10));
+    expect(pending.label).toBe("Graded · points pending");
+    expect(pending.title).toBe("Marked done in the grading workbook (held by Grader Alpha), imported 2026-10-08; the points show once Moodle has them — not an app grade");
+    expect(importedView({ ...base, graderName: WORKBOOK_GRADER, grade: null }, () => "d").title).toMatch(/^Marked done in the grading workbook, imported d;/);
+    expect(importedView({ ...base, grade: 8.5 }, () => "d").label).toBe("8.5 · Moodle");
   });
 
   it("a resubmission after the imported grade is to do again, and says why", () => {
