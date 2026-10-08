@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.0 — 2026-10-08
+
+### Features
+
+- hold automatic distribution to expected shares, even out after the deadline
+
 ## v1.3.0 — 2026-10-08
 
 ### Features
