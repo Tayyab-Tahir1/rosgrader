@@ -1,7 +1,7 @@
 import { DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { AiProviderError, canSwitchModel, candidateModels, type ChatResponse, createProvider, type FetchLike, isModelBusy, isModelRetired, isModelUnavailable, isUnlistedModelRefusal, keyProviderMismatch, listModels, modelSupportsVision } from "./providers";
-import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, parseAnswer, type Suggestion } from "./prompt";
+import { type AiFile, type AiRow, type AiScreenshot, batches, buildPrompt, LIMITS, parseAnswer, type Suggestion } from "./prompt";
 import type { RedactionContext } from "./redact";
 import { finishUsage, reserveUsage, resolveAiKey, setAiModel } from "./vault";
 
@@ -12,14 +12,13 @@ export interface SuggestInput {
   files: AiFile[];
   screenshots: AiScreenshot[];
   ctx: RedactionContext;
-  /** Grader's choice in the panel; off unless asked for (a screenshot can show names that can't be removed). */
+  /** "Run again with screenshots" only; an automatic run never sends them (a screenshot can show names that can't be removed). */
   sendScreenshots?: boolean;
   provider?: string;
 }
 
 export interface SuggestResult {
   suggestions: Suggestion[];
-  narrative: string | null;
   rejected: number;
   trimmed: string[];
   provider: string;
@@ -31,8 +30,8 @@ export interface SuggestResult {
 }
 
 /**
- * One "AI suggestions" click: rows in batches → redacted, size-capped prompt → the grader's own provider → JSON
- * validated against each row's options. Nothing is stored except the usage counter; nothing is applied.
+ * One AI run: rows in batches → redacted, size-capped prompt → the grader's own provider → JSON validated against
+ * each row's options. Only the usage counter is written here; the caller stores the run (lib/ai/runs).
  */
 export async function requestSuggestions(
   db: Db,
@@ -40,14 +39,14 @@ export async function requestSuggestions(
   deps: { fetch?: FetchLike; env?: Record<string, string | undefined>; now?: Date } = {},
 ): Promise<SuggestResult> {
   const now = deps.now ?? new Date();
-  if (input.rows.length === 0) throw new DomainError("no_rows", "Nothing needs you right now — every row has an answer.");
+  if (input.rows.length === 0) throw new DomainError("no_rows", "This sheet has no rows with options for the AI to answer.");
   const key = resolveAiKey(db, input.userId, input.provider);
   // S34: a key saved under the wrong provider only ever earns a bare HTTP 400 — say what is wrong instead
   const mismatch = keyProviderMismatch(key.provider, key.apiKey, "saved");
   if (mismatch) throw new DomainError("key_mismatch", mismatch);
   let model = key.model;
   const wantImages = (input.sendScreenshots ?? false) && input.screenshots.length > 0;
-  const result: SuggestResult = { suggestions: [], narrative: null, rejected: 0, trimmed: [], provider: key.provider, model, modelSwitch: null, imagesSent: 0, usage: { promptTokens: 0, completionTokens: 0, requests: 0 } };
+  const result: SuggestResult = { suggestions: [], rejected: 0, trimmed: [], provider: key.provider, model, modelSwitch: null, imagesSent: 0, usage: { promptTokens: 0, completionTokens: 0, requests: 0 } };
   /** One provider call with its own rate-limit slot; the prompt is built for that model (images only if it takes them). */
   const ask = async (m: string, rows: SuggestInput["rows"], first: boolean): Promise<{ reply: ChatResponse; trimmed: string[]; imagesSent: number }> => {
     const built = buildPrompt({ taskTitle: input.taskTitle, rows, files: input.files, screenshots: input.screenshots, ctx: input.ctx, vision: wantImages && modelSupportsVision(key.provider, m) });
@@ -104,7 +103,7 @@ export async function requestSuggestions(
     result.model = found.model;
     return found.value;
   };
-  const groups = batches(input.rows).slice(0, 3);
+  const groups = batches(input.rows).slice(0, LIMITS.maxRequests);
   for (const [i, rows] of groups.entries()) {
     let out;
     try {
@@ -124,7 +123,6 @@ export async function requestSuggestions(
       const parsed = parseAnswer(reply.text, rows);
       result.suggestions.push(...parsed.suggestions);
       result.rejected += parsed.rejected;
-      if (!result.narrative && parsed.narrative) result.narrative = parsed.narrative;
     } catch (error) {
       throw new AiProviderError(200, `${error instanceof Error ? error.message : "Unreadable answer"} Try again, or pick a different model.`);
     }

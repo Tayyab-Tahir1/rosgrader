@@ -1,5 +1,6 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import { users } from "./schema";
+import type { StoredAiRun } from "@/lib/ai/run-types";
+import { students, tasks, users } from "./schema";
 
 const timestamp = (name: string) => integer(name, { mode: "timestamp_ms" });
 
@@ -41,4 +42,29 @@ export const aiUsage = sqliteTable(
     createdAt: timestamp("created_at").notNull(),
   },
   (t) => [index("ai_usage_user_idx").on(t.userId, t.createdAt)],
+);
+
+/**
+ * S40: the latest AI run per task, student and grader. A grader's first open of a student runs it once; reopening
+ * reuses it while the analysis it was based on is current (a new submission version, or a new analysis, asks again).
+ */
+export const aiRuns = sqliteTable(
+  "ai_runs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    studentId: integer("student_id")
+      .notNull()
+      .references(() => students.id, { onDelete: "cascade" }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The analysis run whose evidence was sent (no foreign key: retention may remove old runs). */
+    analysisRunId: integer("analysis_run_id").notNull(),
+    result: text("result", { mode: "json" }).$type<StoredAiRun>().notNull(),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("ai_runs_task_student_user_unique").on(t.taskId, t.studentId, t.userId), index("ai_runs_user_idx").on(t.userId)],
 );

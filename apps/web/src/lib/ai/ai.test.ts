@@ -90,6 +90,15 @@ describe("prompt", () => {
     expect(built.system).toBe(SYSTEM_PROMPT);
   });
 
+  it("S40: sends the checker's answer for a row it answered, asks to confirm or correct it, and asks for no feedback paragraph", () => {
+    const checked = [{ ...rows[0], checker: { option: "Yes", confidence: 0.62 } }, { ...rows[1], checker: { option: rows[1].options[0], confidence: null } }];
+    const built = buildPrompt({ ...input, rows: checked });
+    expect(built.user).toContain(`checker's answer: "Yes" (confidence 62%)`);
+    expect(built.user).toContain(`checker's answer: ${JSON.stringify(rows[1].options[0])}\n`);
+    expect(built.system).toMatch(/checker's answer/);
+    expect(built.system).not.toMatch(/narrative|feedback paragraph/);
+  });
+
   it("sends screenshots only when vision is on, as data-URL parts; at most three", () => {
     const shots = Array.from({ length: 5 }, (_, i) => ({ name: `s${i}.png`, mime: "image/png", base64: TINY }));
     expect(buildPrompt({ ...input, screenshots: shots, vision: false }).images).toEqual([]);
@@ -112,10 +121,9 @@ describe("prompt", () => {
 describe("answer validation", () => {
   const ok = { suggestions: [{ rowKeyNorm: "Wheel layout [Wheels are coaxial]", suggestedOption: "No", confidence: 0.8, reason: "axes differ" }], narrative: "Nice start." };
 
-  it("accepts a valid suggestion in the row's own spelling and keeps the narrative", () => {
+  it("accepts a valid suggestion in the row's own spelling; a feedback paragraph is ignored (S40)", () => {
     const r = parseAnswer(JSON.stringify(ok), rows);
-    expect(r.suggestions).toEqual([{ rowKeyNorm: "Wheel layout [Wheels are coaxial]", suggestedOption: "No", confidence: 0.8, reason: "axes differ" }]);
-    expect(r.narrative).toBe("Nice start.");
+    expect(r).toEqual({ suggestions: [{ rowKeyNorm: "Wheel layout [Wheels are coaxial]", suggestedOption: "No", confidence: 0.8, reason: "axes differ" }], rejected: 0 });
     expect(parseAnswer(JSON.stringify({ suggestions: [{ ...ok.suggestions[0], suggestedOption: " no " }] }), rows).suggestions[0].suggestedOption).toBe("No");
   });
 
@@ -274,12 +282,12 @@ describe("suggestions end to end (fake provider)", () => {
   const run = (ai: ReturnType<typeof fakeAi>, extra: Record<string, unknown> = {}) =>
     requestSuggestions(db, { userId, taskTitle: "Task 2", rows, files, screenshots: [{ name: "a.png", mime: "image/png", base64: TINY }], ctx, ...extra }, { fetch: ai.fetch, now: T0 });
 
-  it("sends a redacted prompt, returns validated suggestions + narrative and counts usage", async () => {
+  it("sends a redacted prompt, returns validated suggestions and counts usage", async () => {
     const ai = fakeAi(() => chatReply({ suggestions: [{ rowKeyNorm: "Wheel layout [Wheels are coaxial]", suggestedOption: "No", confidence: 0.7, reason: "see urdf" }, { rowKeyNorm: "Comments", suggestedOption: "Excellent", confidence: 1, reason: "x" }], narrative: "Good effort." }));
     const r = await run(ai);
     expect(r.suggestions).toEqual([{ rowKeyNorm: "Wheel layout [Wheels are coaxial]", suggestedOption: "No", confidence: 0.7, reason: "see urdf" }]);
     expect(r.rejected).toBe(1);
-    expect(r.narrative).toBe("Good effort.");
+    expect(r).not.toHaveProperty("narrative");
     expect(r.provider).toBe("gemini");
     const sent = JSON.stringify(ai.calls[0].body);
     for (const p of PII) expect(sent.toLowerCase(), `leaked ${p}`).not.toContain(p.toLowerCase());
@@ -313,8 +321,8 @@ describe("suggestions end to end (fake provider)", () => {
     await expect(run(fakeAi(() => chatReply("I would say Yes.")))).rejects.toThrow(/valid JSON/);
   });
 
-  it("works with no rows needing a human only as a clear message", async () => {
-    await expect(requestSuggestions(db, { userId, taskTitle: "T", rows: [], files: [], screenshots: [], ctx })).rejects.toThrow(/Nothing needs you/);
+  it("a sheet without option rows is a clear message, not a request", async () => {
+    await expect(requestSuggestions(db, { userId, taskTitle: "T", rows: [], files: [], screenshots: [], ctx })).rejects.toThrow(/no rows with options/);
   });
 
   it("is rate limited per user, per hour", async () => {

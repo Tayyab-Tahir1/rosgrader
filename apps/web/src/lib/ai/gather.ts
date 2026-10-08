@@ -9,7 +9,7 @@ import { sheetUnits } from "@/lib/grades/save";
 import { listSubmission, readSubmissionEntry } from "@/lib/grades/submission-view";
 import { type Rubric, rubricSchema, unitsOf } from "@/lib/rubrics/model";
 import { getTaskRubricVersionId } from "@/lib/rubrics/repo";
-import { originOf } from "@/lib/rubrics/sheet";
+import { rowsToAsk } from "./ask-rows";
 import type { AiFile, AiRow, AiScreenshot } from "./prompt";
 import type { RedactionContext } from "./redact";
 
@@ -21,6 +21,10 @@ export interface ReviewMaterial {
   ctx: RedactionContext;
   /** unit key by row id, to hand suggestions back to the sheet. */
   keyByRowId: Record<string, { key: string; title: string }>;
+  /** The analysis whose evidence is sent: an AI run is kept for it (lib/ai/runs). */
+  analysisRunId: number;
+  /** What was left out ("4 rows not asked (limit)"). */
+  notes: string[];
 }
 
 const MAX_FILES = 8;
@@ -62,9 +66,11 @@ export function redactionContext(db: Db, student: Student, graderUserId: number,
 }
 
 /**
- * Everything the AI panel may use for a student: the rubric rows that still "need you" (no usable checker answer),
- * the checker's evidence for them, a few size-capped source excerpts around that evidence, screenshots, and the
- * identities to redact. Same access rule as the review page: the holder of the student, or an admin.
+ * Everything an AI run may use for a student: the rubric rows with options — first those that "need you" (no usable
+ * checker answer), then (S40) the checker's single answers, least confident first, each with that answer so the AI can
+ * confirm or correct it — the checker's evidence for them, a few size-capped source excerpts around that evidence,
+ * screenshots, and the identities to redact. Same access rule as the review page: the holder of the student, or an
+ * admin.
  */
 export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor, taskId: number, studentId: number): Promise<ReviewMaterial> {
   const access = assertStudentAccess(db, actor, taskId, studentId);
@@ -84,9 +90,8 @@ export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor
   const rows: AiRow[] = [];
   const keyByRowId: ReviewMaterial["keyByRowId"] = {};
   const evidencePaths: { path: string; line: number | null }[] = [];
-  for (const u of units) {
-    if (u.options.length === 0 || u.role === "grader_code" || u.role === "student_code") continue;
-    if (originOf(u, auto) !== "needs") continue;
+  const asked = rowsToAsk(units, auto);
+  for (const { unit: u, checker } of asked.rows) {
     const reportRow = reportRows.get(normKey(u.keyNorm || u.key));
     const rowChecks = (reportRow?.check_ids ?? []).map((id) => checks.get(id)).filter((c): c is NonNullable<typeof c> => c !== undefined);
     const evidence: string[] = [];
@@ -97,10 +102,10 @@ export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor
         evidencePaths.push({ path: e.path, line: e.line ?? null });
       }
     }
-    const row: AiRow = { key: u.key, keyNorm: u.keyNorm, title: u.title, row: u.row, options: u.options.map((o) => o.label), hint: reportRow?.explanation || auto[u.key]?.hint, evidence };
-    rows.push(row);
+    rows.push({ key: u.key, keyNorm: u.keyNorm, title: u.title, row: u.row, options: u.options.map((o) => o.label), hint: reportRow?.explanation || auto[u.key]?.hint, evidence, ...(checker ? { checker } : {}) });
     keyByRowId[normKey(u.keyNorm || u.key)] = { key: u.key, title: u.row ? `${u.title} — ${u.row}` : u.title };
   }
+  const notes = asked.leftOut ? [`${asked.leftOut} row${asked.leftOut === 1 ? "" : "s"} not asked (limit of ${rows.length})`] : [];
 
   const files: AiFile[] = [];
   const screenshots: AiScreenshot[] = [];
@@ -136,5 +141,5 @@ export async function gatherReviewMaterial(db: Db, dataDir: string, actor: Actor
   }
 
   const ctx = redactionContext(db, student, access.user.id, task.courseId);
-  return { taskTitle: task.title, rows, files, screenshots, ctx, keyByRowId };
+  return { taskTitle: task.title, rows, files, screenshots, ctx, keyByRowId, analysisRunId: analysis.runId, notes };
 }

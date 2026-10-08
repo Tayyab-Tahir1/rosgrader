@@ -1,10 +1,14 @@
 import { z } from "zod";
 import { normKey } from "@/lib/checker-client/auto-answers";
+import { MAX_REQUESTS, ROWS_PER_REQUEST } from "./ask-rows";
 import { stripImageMetadata } from "./image";
 import { type ChatImage } from "./providers";
 import { type RedactionContext, redactTeacherText, redactText } from "./redact";
 
-/** A rubric row the checker could not decide ("Needs you") — what the AI is asked about. */
+/**
+ * A rubric row the AI is asked about: one the checker could not decide ("Needs you"), or (S40) one the checker answered,
+ * sent with that answer so the AI can confirm or correct it.
+ */
 export interface AiRow {
   key: string;
   keyNorm: string;
@@ -16,6 +20,8 @@ export interface AiRow {
   hint?: string;
   /** One-line evidence from the checks behind the row ("wheel spacing 0.35 m — robot.urdf:42"). */
   evidence: string[];
+  /** S40: the checker's own answer for the row (one of `options`) and its confidence, when it gave one. */
+  checker?: { option: string; confidence: number | null };
 }
 
 export interface AiFile {
@@ -46,16 +52,19 @@ export const LIMITS = {
   filesChars: 12_000,
   maxImages: 3,
   maxImageBytes: 1_500_000,
-  rowsPerRequest: 8,
+  rowsPerRequest: ROWS_PER_REQUEST,
+  /** Requests per run; rows past `rowsPerRequest × maxRequests` aren't asked about (lib/ai/ask-rows). */
+  maxRequests: MAX_REQUESTS,
 } as const;
 
 export const estimateTokens = (text: string) => Math.ceil(text.length / 4);
 
 export const SYSTEM_PROMPT = [
   "You assist a teaching assistant who grades a student's ROS 2 / robotics assignment against a rubric.",
-  "You only suggest; a human decides. For each rubric row below choose ONE option from the row's list, or leave the row out when the material doesn't tell you.",
+  "A human checks your answers. For each rubric row below choose ONE option from the row's list, or leave the row out when the material doesn't tell you.",
+  "Some rows show the automatic checker's answer. Check it against the evidence: give the same option when you agree; when the evidence supports another option, give that one and say what the checker missed.",
   "Use only the evidence provided. Never invent files, values or names. Personal data has been removed from the material — don't try to recover it.",
-  'Reply with JSON only (no prose, no code fences): {"suggestions":[{"rowKeyNorm":"<the row id exactly as given>","suggestedOption":"<one option exactly as written>","confidence":<number 0..1>,"reason":"<one or two sentences citing the evidence>"}],"narrative":"<a short, constructive, polite feedback paragraph for the student, max 120 words, no names>"}',
+  'Reply with JSON only (no prose, no code fences): {"suggestions":[{"rowKeyNorm":"<the row id exactly as given>","suggestedOption":"<one option exactly as written>","confidence":<number 0..1>,"reason":"<one or two sentences citing the evidence>"}]}',
 ].join("\n");
 
 /** Row ids are what the model must echo back; they are the rubric's normalised keys. */
@@ -98,6 +107,7 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
       `   question: ${teacher(row.row ? `${row.title} — ${row.row}` : row.title)}`,
       `   options: ${row.options.map((o) => JSON.stringify(teacher(o))).join(" | ")}`,
     ];
+    if (row.checker) lines.push(`   checker's answer: ${JSON.stringify(teacher(row.checker.option))}${row.checker.confidence === null ? "" : ` (confidence ${Math.round(row.checker.confidence * 100)}%)`}`);
     if (row.hint) lines.push(`   checker note: ${r(row.hint)}`);
     for (const e of row.evidence.slice(0, 4)) lines.push(`   evidence: ${r(e)}`);
     return lines.join("\n");
@@ -171,7 +181,7 @@ const suggestionSchema = z.object({
   confidence: z.coerce.number().min(0).max(1).catch(0.5),
   reason: z.string().default(""),
 });
-const responseSchema = z.object({ suggestions: z.array(z.unknown()).default([]), narrative: z.string().optional() });
+const responseSchema = z.object({ suggestions: z.array(z.unknown()).default([]) });
 
 export interface Suggestion {
   rowKeyNorm: string;
@@ -183,7 +193,6 @@ export interface Suggestion {
 
 export interface ParsedAnswer {
   suggestions: Suggestion[];
-  narrative: string | null;
   /** Entries refused: not JSON-shaped, unknown row, or an option that isn't one of the row's. */
   rejected: number;
 }
@@ -233,6 +242,5 @@ export function parseAnswer(text: string, rows: readonly Pick<AiRow, "keyNorm" |
     seen.add(id);
     suggestions.push({ rowKeyNorm: id, suggestedOption: option, confidence: s.data.confidence, reason: s.data.reason.trim().slice(0, 600) });
   }
-  const narrative = top.data.narrative?.trim();
-  return { suggestions, narrative: narrative ? narrative.slice(0, 1500) : null, rejected };
+  return { suggestions, rejected };
 }

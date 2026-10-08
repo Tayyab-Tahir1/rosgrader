@@ -183,13 +183,12 @@ test("grader demo", async ({ browser }) => {
   await key.dispatchEvent("paste");
   await expect(panel.getByTestId("ai-suggest")).toBeVisible({ timeout: 30_000 });
   await rec.read(2500);
-  await rec.step("6. Ask for suggestions — names and codes are removed first; nothing is applied until you accept");
-  await panel.getByTestId("ai-suggest").click();
+  await rec.step("6. The AI check runs on its own: it fills the rows that need you and cross-checks the checker's answers — names and codes are removed first");
   await expect(page.getByTestId("ai-result")).toBeVisible({ timeout: 30_000 });
   await rec.read(4000);
-  await page.getByTestId("ai-suggestion").first().getByTestId("ai-accept").click();
-  await page.getByTestId("ai-use-narrative").click();
-  await rec.read(3000);
+  await rec.step("6. Rows the AI answered are marked “AI” with its reason — you verify each one; Run again asks once more");
+  await sheet.getByRole("tab", { name: /^All/ }).click();
+  await rec.read(3500);
 
   await rec.step("6. Then answer what is left yourself, and write the comment to the student");
   await answerNeedsYou(sheet);

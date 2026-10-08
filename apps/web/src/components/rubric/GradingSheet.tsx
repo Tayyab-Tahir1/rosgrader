@@ -4,6 +4,7 @@ import { CircleCheck, Columns2, ListChecks, PanelRight, Send } from "lucide-reac
 import { type KeyboardEvent, type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import type { AiRowNote } from "@/lib/rubrics/ai-fill";
 import { type Answers, type AnswerValue, type Item, own, type Rubric, type Section, type Unit, unitsOf } from "@/lib/rubrics/model";
 import { scoreRubric, validateAnswers } from "@/lib/rubrics/scoring";
 import {
@@ -43,6 +44,10 @@ export interface GradingSheetProps {
   lockedKeys?: readonly string[];
   mediaUrl?: MediaUrl;
   onEvidence?: (key: string, auto: AutoAnswer) => void;
+  /** S40: each row's AI marker (complete mode); a row's "Use AI answer" goes through `onChange`. */
+  aiNotes?: Record<string, AiRowNote>;
+  /** S40: while an AI run is under way, the rows it may change ("AI checking…"). */
+  aiChecking?: ReadonlySet<string>;
   renderEvidence?: (key: string, auto: AutoAnswer) => ReactNode;
   /** Show option points and the running total (off for graders who shouldn't see weights). */
   showPoints?: boolean;
@@ -163,6 +168,9 @@ export function GradingSheet(props: GradingSheetProps) {
         evidence={a && props.renderEvidence ? props.renderEvidence(unit.key, a) : undefined}
         onChange={(v) => setAnswer(unit.key, v)}
         onUndo={() => undo(unit.key)}
+        ai={readOnly ? undefined : props.aiNotes?.[unit.key]}
+        aiChecking={!readOnly && (props.aiChecking?.has(unit.key) ?? false)}
+        onUseAi={(v) => setAnswer(unit.key, v)}
         onEvidence={a && props.onEvidence ? () => props.onEvidence?.(unit.key, a) : undefined}
         onActivate={() => setActiveKey(unit.key)}
       >

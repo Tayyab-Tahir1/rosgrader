@@ -17,6 +17,8 @@ import { saveGrade, saveGradeDraft } from "@/lib/grades/save";
 import { getSafetyMode } from "@/lib/safety/mode";
 import { appendGradeToSheet, sheetRetryable } from "@/lib/grades/sheet-append";
 import { gatherReviewMaterial } from "@/lib/ai/gather";
+import type { StoredAiRun } from "@/lib/ai/run-types";
+import { currentAiRun, keepAiRun, keptView, onceAtATime, recentAutoFailure, rememberAutoFailure } from "@/lib/ai/runs";
 import { requestSuggestions } from "@/lib/ai/suggest";
 import { usageSummary } from "@/lib/ai/vault";
 import { AiProviderError } from "@/lib/ai/providers";
@@ -145,45 +147,62 @@ export async function retrySheetAction(taskId: number, studentId: number, gradeI
 }
 
 /**
- * "AI suggestions" (button only): the rows that still need the grader, asked with the grader's own provider key.
- * Personal data is redacted before anything is sent; the answer is validated against each row's options and is
- * returned as suggestions only — nothing is saved or selected here.
+ * S40 AI run: the sheet's rows with options, asked with the grader's own provider key — the rows that need the grader
+ * and the checker's own answers to cross-check. Personal data is redacted before anything is sent; the answer is
+ * validated against each row's options and kept per task, student and grader (lib/ai/runs); the sheet decides what to
+ * fill (lib/rubrics/ai-fill). `automatic` is the first-open run: never with screenshots, answered from the kept run
+ * when one exists for the current analysis, and not repeated for an hour after it failed (Run again always asks).
  */
-export async function aiSuggestAction(taskId: number, studentId: number, sendScreenshots: boolean): Promise<AiPanelResult> {
+export async function aiSuggestAction(taskId: number, studentId: number, opts: { screenshots?: boolean; automatic?: boolean }): Promise<AiPanelResult> {
   const user = await requireUser();
   try {
     const db = getDb();
     const material = await gatherReviewMaterial(db, dataDir(), actorOf(user), Number(taskId), Number(studentId));
-    const r = await requestSuggestions(db, {
-      userId: user.id,
-      taskTitle: material.taskTitle,
-      rows: material.rows,
-      files: material.files,
-      screenshots: material.screenshots,
-      ctx: material.ctx,
-      sendScreenshots: Boolean(sendScreenshots),
-    });
-    const usage = usageSummary(db, user.id);
-    return {
-      suggestions: r.suggestions.map((s) => ({
-        key: material.keyByRowId[s.rowKeyNorm]?.key ?? s.rowKeyNorm,
-        title: material.keyByRowId[s.rowKeyNorm]?.title ?? s.rowKeyNorm,
-        option: s.suggestedOption,
-        confidence: s.confidence,
-        reason: s.reason,
-      })),
-      narrative: r.narrative,
-      rejected: r.rejected,
-      notes: r.trimmed,
-      provider: r.provider,
-      model: r.model,
-      modelSwitch: r.modelSwitch,
-      imagesSent: r.imagesSent,
-      usage: { requests: usage.requests, last24h: usage.last24h },
+    const key = { taskId: Number(taskId), studentId: Number(studentId), userId: user.id };
+    const run = async (screenshots: boolean): Promise<AiPanelResult> => {
+      const r = await requestSuggestions(db, {
+        userId: user.id,
+        taskTitle: material.taskTitle,
+        rows: material.rows,
+        files: material.files,
+        screenshots: material.screenshots,
+        ctx: material.ctx,
+        sendScreenshots: screenshots,
+      });
+      const result: StoredAiRun = {
+        suggestions: r.suggestions.map((s) => ({
+          key: material.keyByRowId[s.rowKeyNorm]?.key ?? s.rowKeyNorm,
+          title: material.keyByRowId[s.rowKeyNorm]?.title ?? s.rowKeyNorm,
+          option: s.suggestedOption,
+          confidence: s.confidence,
+          reason: s.reason,
+        })),
+        rejected: r.rejected,
+        notes: [...material.notes, ...r.trimmed],
+        provider: r.provider,
+        model: r.model,
+        imagesSent: r.imagesSent,
+      };
+      const kept = keepAiRun(db, key, material.analysisRunId, result);
+      const usage = usageSummary(db, user.id);
+      return { ...keptView(kept), modelSwitch: r.modelSwitch, usage: { requests: usage.requests, last24h: usage.last24h } };
     };
+    if (!opts?.automatic) return await onceAtATime(key, () => run(Boolean(opts?.screenshots)), "manual");
+    return await onceAtATime(key, async () => {
+      const kept = currentAiRun(db, key, material.analysisRunId);
+      if (kept) return keptView(kept);
+      const failed = recentAutoFailure(key, material.analysisRunId);
+      if (failed) return { error: `${failed} (from the automatic check earlier — Run again tries once more)` };
+      try {
+        return await run(false);
+      } catch (error) {
+        if (error instanceof DomainError || error instanceof AiProviderError) rememberAutoFailure(key, material.analysisRunId, error.message);
+        throw error;
+      }
+    });
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError || error instanceof AiProviderError) return { error: error.message };
     console.error("aiSuggestAction", { taskId, studentId }, error instanceof Error ? error.message : "unknown");
-    return { error: "The suggestions could not be fetched (internal error)." };
+    return { error: "The AI answers could not be fetched (internal error)." };
   }
 }
