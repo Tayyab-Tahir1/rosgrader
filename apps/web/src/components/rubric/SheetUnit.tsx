@@ -34,12 +34,15 @@ export interface UnitMetaProps {
   onEvidence?: () => void;
 }
 
-const aiPct = (ai: AiRowNote) => `${Math.round(ai.confidence * 100)}%`;
+const aiPct = (ai: Pick<AiRowNote, "confidence">) => `${Math.round(ai.confidence * 100)}%`;
 
 /** Right-hand meta: confidence dot + auto/edited/needs-you chip (or "AI" when the row holds the AI's answer) + evidence opener. */
 export function UnitMeta({ state, auto, ai, aiChecking, onEvidence }: UnitMetaProps) {
   const pct = auto?.confidence === undefined ? null : Math.round(auto.confidence * 100);
-  const byAi = ai?.status === "filled" || ai?.status === "changed";
+  // S43: the row's auto answer is the AI's own (on a row the checker didn't answer)
+  const fromAi = auto?.source === "ai";
+  const byAi = ai?.status === "filled" || ai?.status === "changed" || (fromAi && state === "auto");
+  const aiConfidence = ai?.confidence ?? (fromAi ? auto?.confidence : undefined) ?? 0;
   return (
     <span className="flex shrink-0 items-center gap-1.5">
       {aiChecking && (
@@ -51,12 +54,12 @@ export function UnitMeta({ state, auto, ai, aiChecking, onEvidence }: UnitMetaPr
         <span
           role="img"
           className={cn("size-2 rounded-full", confidenceClass(auto?.confidence))}
-          aria-label={pct === null ? "No confidence given" : `Checker confidence ${pct} percent`}
-          title={pct === null ? "No confidence given" : `Checker confidence ${pct} %`}
+          aria-label={pct === null ? "No confidence given" : `${fromAi ? "AI" : "Checker"} confidence ${pct} percent`}
+          title={pct === null ? "No confidence given" : `${fromAi ? "AI" : "Checker"} confidence ${pct} %`}
         />
       )}
       {byAi ? (
-        <span className="inline-flex items-center gap-0.5 rounded-[var(--p-radius-1)] bg-accent-soft px-1 text-[0.6875rem] font-medium whitespace-nowrap text-accent" title={`The AI's answer (${aiPct(ai)} confident) — verify it`} data-testid="ai-chip">
+        <span className="inline-flex items-center gap-0.5 rounded-[var(--p-radius-1)] bg-accent-soft px-1 text-[0.6875rem] font-medium whitespace-nowrap text-accent" title={`The AI's answer (${aiPct({ confidence: aiConfidence })} confident) — verify it`} data-testid="ai-chip">
           <Sparkles className="size-3" aria-hidden /> AI
         </span>
       ) : (
@@ -233,6 +236,7 @@ export interface SheetUnitProps {
 /** One answerable row: label + meta, "edited · auto said X" with undo, the control, hint/evidence. */
 export function SheetUnit(props: SheetUnitProps) {
   const { unit, label, value, state, auto, ai, readOnly, locked, active, showMeta, missing, dense } = props;
+  const fromAi = auto?.source === "ai";
   const aiShown = showMeta && !readOnly && !locked ? ai : undefined;
   const name = `u-${hashKey(unit.key)}`;
   const labelId = `${name}-label`;
@@ -273,9 +277,14 @@ export function SheetUnit(props: SheetUnitProps) {
       {props.children}
       {state === "edited" && auto && (
         <p className={cn("flex flex-wrap items-center gap-1.5 text-xs", aiShown?.status === "changed" ? "text-accent" : "text-warn")} data-testid={aiShown?.status === "changed" ? "ai-changed-note" : "edited-note"}>
-          {aiShown?.status === "changed" ? "AI changed this · checker said" : "edited · auto said"} <span className="font-medium">{formatAnswer(auto.answer)}</span>
+          {aiShown?.status === "changed" ? "AI changed this · checker said" : fromAi ? "edited · AI said" : "edited · auto said"} <span className="font-medium">{formatAnswer(auto.answer)}</span>
           {!readOnly && (
-            <button type="button" onClick={props.onUndo} className="inline-flex items-center gap-1 rounded-[var(--p-radius-1)] px-1 text-accent hover:bg-accent-soft hover:text-accent-hover" aria-label={`Undo — back to auto answer ${formatAnswer(auto.answer)}`}>
+            <button
+              type="button"
+              onClick={props.onUndo}
+              className="inline-flex items-center gap-1 rounded-[var(--p-radius-1)] px-1 text-accent hover:bg-accent-soft hover:text-accent-hover"
+              aria-label={`Undo — back to ${fromAi ? "the AI's" : "auto"} answer ${formatAnswer(auto.answer)}`}
+            >
               <RotateCcw className="size-3" aria-hidden /> Undo
             </button>
           )}
@@ -301,7 +310,12 @@ export function SheetUnit(props: SheetUnitProps) {
         </p>
       )}
       {showMeta && state === "needs" && auto?.hint && !readOnly && <p className="text-xs text-needs-human">Hint: {auto.hint}</p>}
-      {showMeta && state !== "needs" && (props.evidence ?? (auto?.evidence && <p className="truncate font-mono text-[0.6875rem] text-ink-3" title={auto.evidence}>{auto.evidence}</p>))}
+      {showMeta && state !== "needs" && fromAi && auto?.evidence && auto.confidence !== undefined && (
+        <p className="text-xs text-ink-2" data-testid="ai-reason">
+          <span className="font-medium text-accent">AI · {aiPct({ confidence: auto.confidence })}:</span> {auto.evidence}
+        </p>
+      )}
+      {showMeta && state !== "needs" && !fromAi && (props.evidence ?? (auto?.evidence && <p className="truncate font-mono text-[0.6875rem] text-ink-3" title={auto.evidence}>{auto.evidence}</p>))}
     </div>
   );
 }

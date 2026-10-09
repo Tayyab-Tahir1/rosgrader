@@ -122,7 +122,7 @@ export function AiSuggestionsPanel({
           <Sparkles className="mt-px size-3.5 shrink-0 text-accent" aria-hidden />
           <span>
             <strong className="font-semibold">AI answers are in:</strong> {summaryOf(notes)}. Each one is marked <strong className="font-semibold text-accent">AI</strong> on its row with
-            the reason — verify them before you submit.
+            the reason, and the rows the AI filled are under <strong className="font-semibold">Auto — verify</strong> — verify them before you submit.
           </span>
           <button type="button" onClick={onDismissLanded} className="ml-auto shrink-0 rounded-[var(--p-radius-1)] p-0.5 text-ink-2 hover:bg-surface hover:text-ink" aria-label="Close this note" data-testid="ai-landed-close">
             <X className="size-3.5" aria-hidden />

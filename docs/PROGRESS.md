@@ -999,3 +999,24 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - The AI's system prompt says the same for file and screenshot names (tasks without a spec rely on it).
   - Checker pytest 316 passed / 1 skipped in a scratch venv (user-approved), and no golden report changed.
 
+## 2026-10-09 — S43 AI answers on the sheet like the checker's (Auto — verify, reasons)
+
+- **Asked (user):** "the AI is working as auto grader to pick the options … but the tab of auto-verify shows 0. It
+  should now display the options taken by the AI … and the reason … Same behavior as the previous auto grading."
+- **Cause:** the sheet's tabs, chips and evidence lines read only the checker's answers. AI-filled rows counted as
+  "Needs you", and on a task without a spec (no checker answers) the row meta, including the AI reason, wasn't drawn
+  at all.
+- **Built:** `withAiAnswers` (lib/rubrics/ai-fill) adds the AI's own answers (≥ 70 %, rows the checker didn't answer)
+  to the sheet's auto answers, marked `source: "ai"`, with the reason as evidence. SheetHost passes them to the sheet,
+  "Accept all auto" uses them, and the separate AI marker is dropped for those rows. Such a row is under **Auto —
+  verify**, shows the **AI** chip, an "AI confidence" dot and "AI · N %: reason", and reads "edited · AI said X" with
+  **Undo** once changed. The checker's rows are unchanged (a replaced checker answer still says "AI changed this ·
+  checker said"). Row meta is shown whenever the checker or an AI run helps. No checker evidence opener on AI rows.
+- **Tests:** 3 unit tests (withAiAnswers), 3 SheetHost tests (no-checker task: tab count, chip, reason, confidence;
+  edited/Undo; with the checker). The S40 test now expects "edited · AI said" with Undo, and the S41 e2e checks the
+  Auto — verify count and a reason in the real app.
+- **Review (code-reviewer: no critical/high):** MEDIUM — after Run again that no longer answered a row the grader had
+  changed, the row lost "AI said"/Undo and moved back to Needs you. SheetHost now remembers the earlier runs' answers of
+  this visit for rows that still hold an answer (the latest run wins; an emptied row needs the grader); test added
+  (fails without the fix). LOW (kept as intended, like the checker): Accept all auto also takes the AI's answers.
+

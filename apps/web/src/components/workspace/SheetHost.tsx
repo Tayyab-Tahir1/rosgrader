@@ -11,8 +11,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatPoints } from "@/lib/grades/score";
 import { rowsToAsk } from "@/lib/ai/ask-rows";
-import { aiNotes, applyAiPicks } from "@/lib/rubrics/ai-fill";
-import { type Answers, own, type Rubric, unitsOf } from "@/lib/rubrics/model";
+import { type AiPick, aiNotes, applyAiPicks, withAiAnswers } from "@/lib/rubrics/ai-fill";
+import { type Answers, type AnswerValue, own, type Rubric, unitsOf } from "@/lib/rubrics/model";
 import { scoreRubric } from "@/lib/rubrics/scoring";
 import { type AutoAnswers, sameAnswer, seedAnswers, stateOf, usableAuto } from "@/lib/rubrics/sheet";
 
@@ -56,6 +56,8 @@ export interface SheetHostProps {
   /** Rendered next to the sheet in the panel layout (the workspace passes the three panes). */
   children?: (sheet: ReactNode, layout: SheetLayout) => ReactNode;
 }
+
+const isEmptyAnswer = (v: AnswerValue | undefined) => v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
 
 /** Remembered per user in this browser; the server reads it for the first render (no layout flash). */
 export const LAYOUT_COOKIE = "rg_sheet_layout";
@@ -138,6 +140,9 @@ export function SheetHost(props: SheetHostProps) {
   }, [props.autoAnswers]);
 
   const [aiRun, setAiRun] = useState<AiPanelResult | null>(props.ai?.kept ?? null);
+  // S43: answers of the runs before the latest (this visit): a row the grader changed keeps its "AI said" and Undo
+  // when Run again no longer answers it
+  const [earlierPicks, setEarlierPicks] = useState<readonly AiPick[]>([]);
   const [aiError, setAiError] = useState<string | null>(null);
   // a fresh run's answers just landed: the panel says so until the grader closes the note
   const [aiLanded, setAiLanded] = useState(false);
@@ -163,6 +168,7 @@ export function SheetHost(props: SheetHostProps) {
         return;
       }
       const picks = r.suggestions;
+      setEarlierPicks((e) => [...e.filter((p) => !previous.some((q) => q.key === p.key)), ...previous]);
       setAiRun(r);
       setAiLanded(true);
       setAnswers((a) => {
@@ -184,6 +190,14 @@ export function SheetHost(props: SheetHostProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per open; runAi reads the latest state when it lands
   }, [autoRunAi]);
   const notes = useMemo(() => aiNotes(units, answers, props.autoAnswers, aiRun?.suggestions ?? []), [units, answers, props.autoAnswers, aiRun]);
+  // S43: the sheet treats the AI's own answers like the checker's (Auto — verify, reason, edited/Undo); those rows show
+  // that instead of a separate AI marker
+  // (the latest run's answer wins; an earlier one counts only while the row holds an answer — an emptied row needs you)
+  const sheetAuto = useMemo(() => {
+    const kept = earlierPicks.filter((p) => !isEmptyAnswer(own(answers, p.key)));
+    return withAiAnswers(units, props.autoAnswers, [...kept, ...(aiRun?.suggestions ?? [])], props.lockedKeys);
+  }, [units, props.autoAnswers, aiRun, earlierPicks, answers, props.lockedKeys]);
+  const sheetNotes = useMemo(() => Object.fromEntries(Object.entries(notes).filter(([key]) => own(sheetAuto, key)?.source !== "ai")), [notes, sheetAuto]);
   // while a run is under way: the rows it may change (the ones the server asks about that the grader hasn't set)
   const aiChecking = useMemo(() => {
     if (!aiPending) return undefined;
@@ -194,7 +208,7 @@ export function SheetHost(props: SheetHostProps) {
   const acceptAllAuto = () => {
     const next: Answers = { ...answers };
     for (const u of units) {
-      const a = own(props.autoAnswers, u.key);
+      const a = own(sheetAuto, u.key);
       if (usableAuto(a) && !props.lockedKeys.includes(u.key)) next[u.key] = a.answer;
     }
     onChange(next);
@@ -214,8 +228,7 @@ export function SheetHost(props: SheetHostProps) {
     const c = { auto: 0, ai: 0, edited: 0, manual: 0 };
     for (const u of units) {
       if (u.options.length === 0 || props.lockedKeys.includes(u.key)) continue;
-      const v = own(answers, u.key);
-      if (v === undefined || v === "" || (Array.isArray(v) && v.length === 0)) continue;
+      if (isEmptyAnswer(own(answers, u.key))) continue;
       const s = stateOf(u, answers, props.autoAnswers);
       const byAi = notes[u.key]?.status === "filled" || notes[u.key]?.status === "changed";
       if (byAi) c.ai += 1;
@@ -252,12 +265,12 @@ export function SheetHost(props: SheetHostProps) {
       }
     });
 
-  const autoCount = units.filter((u) => usableAuto(own(props.autoAnswers, u.key))).length;
+  const autoCount = units.filter((u) => usableAuto(own(sheetAuto, u.key))).length;
   const sheet = (
     <GradingSheet
       rubric={props.rubric}
       answers={answers}
-      autoAnswers={props.autoAnswers}
+      autoAnswers={mode === "complete" ? sheetAuto : props.autoAnswers}
       mode={mode}
       layout={layout}
       onLayoutChange={changeLayout}
@@ -266,7 +279,7 @@ export function SheetHost(props: SheetHostProps) {
       submitLabel={props.reviewerEdit ? "Review & approve" : resubmit ? "Review & resubmit" : "Review & submit"}
       submitting={submitting}
       lockedKeys={props.lockedKeys}
-      aiNotes={mode === "complete" ? notes : undefined}
+      aiNotes={mode === "complete" ? sheetNotes : undefined}
       aiChecking={mode === "complete" ? aiChecking : undefined}
       showPoints
       onEvidence={props.onEvidence ? (key) => props.onEvidence?.(key) : undefined}

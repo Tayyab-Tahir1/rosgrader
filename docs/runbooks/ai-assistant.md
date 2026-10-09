@@ -16,7 +16,10 @@ submits, never overwrites an answer the grader chose and never writes the commen
    again** — not in the page, not to admins, not in logs. **Delete** removes it.
 4. In the review workspace the sheet shows an **AI check** panel above the rows (S40). The **first time you open a
    student** (once the analysis is done) it runs on its own, without screenshots:
-   * a row that **needs you** and is still empty gets the AI's option (marked **AI**, with the model's reason);
+   * a row that **needs you** and is still empty gets the AI's option when it is at least 70 % sure. From then on
+     the row is treated like a checker answer (S43): it is listed under **Auto — verify**, marked **AI** with its
+     confidence dot and the model's reason under it, says "edited · AI said …" with **Undo** if you change it, and
+     **Accept all auto** includes it. On a task without checks every AI-filled row works this way;
    * a **checker answer** you haven't changed is replaced only when the AI disagrees with **at least 70 % confidence**
      and gives a reason — the row then says "AI changed this · checker said …" with **Undo**. Otherwise the checker's
      answer stays and the row says "AI disagrees: … " with **Use AI answer**;

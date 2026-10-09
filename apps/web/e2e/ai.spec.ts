@@ -107,7 +107,7 @@ test("S40: the AI check runs on the first open, fills the rows that need the gra
   expect(sent).toContain("checker's answer:");
   expect(sent).not.toContain("image_url");
 
-  // the grader's own answer wins: change an AI-filled row, and the AI's answer is a button away
+  // the grader's own answer wins: change an AI-filled row, and Undo puts the AI's answer back (S43: like a checker row)
   // by position under All (keys carry quotes, so no attribute selector); the row stays put while its marker changes
   const rows = sheet.getByTestId("sheet-unit");
   const key = await byAi.first().getAttribute("data-unit-key");
@@ -115,8 +115,8 @@ test("S40: the AI check runs on the first open, fills the rows that need the gra
   // centred, so the sticky submit footer does not cover it
   await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await target.getByTitle(`Key ${await target.getByRole("radio").count()}`).click();
-  await expect(target.getByTestId("ai-disagrees")).toBeVisible();
-  await target.getByTestId("ai-use").click();
+  await expect(target.getByTestId("edited-note")).toContainText("edited · AI said");
+  await target.getByRole("button", { name: /^Undo — back to the AI's answer/ }).click();
   await expect(target.getByTestId("ai-chip")).toBeVisible();
   await expect(page.getByTestId("draft-state")).toHaveText("Draft saved", { timeout: 10_000 });
 
@@ -169,6 +169,12 @@ test("S41: the course's reference solutions are downloaded, matched to the task,
     await page.goto(`/review/${demo.tasks.t2.id}/${fresh!.studentId}`);
     const panel = page.getByTestId("ai-panel");
     await expect(panel.getByTestId("ai-result")).toBeVisible({ timeout: 45_000 });
+    // S43: with no checker, the AI's answers are the sheet's auto answers — counted under Auto — verify, each with its reason
+    const autoTab = page.getByRole("tab", { name: /^Auto — verify/ });
+    await expect(autoTab).not.toHaveText(/verify\s*0$/);
+    await autoTab.click();
+    const aiRow = page.getByTestId("sheet-unit").filter({ has: page.getByTestId("ai-chip") }).first();
+    await expect(aiRow.getByTestId("ai-reason")).toHaveText("AI · 77%: Looks right from the evidence.");
     const sent = readFileSync(process.env.E2E_AI_LOG!, "utf8");
     expect(sent).toContain("Reference solution (the teacher's; for comparison only)");
     expect(sent).toContain("REFERENCE_MARKER_T2");
