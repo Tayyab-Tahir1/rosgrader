@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.2 — 2026-10-09
+
+### Features
+
+- show the AI's answers under Auto — verify with their reasons
+
 ## v1.6.1 — 2026-10-08
 
 ### Features
