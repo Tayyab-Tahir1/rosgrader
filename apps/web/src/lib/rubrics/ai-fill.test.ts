@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { AI_OVERRIDE_CONFIDENCE, type AiPick, aiNotes, applyAiPicks } from "./ai-fill";
+import { AI_OVERRIDE_CONFIDENCE, type AiPick, aiNotes, applyAiPicks, withAiAnswers } from "./ai-fill";
 import { DEMO_RUBRIC } from "./demo";
 import { unitsOf } from "./model";
-import { type AutoAnswers, seedAnswers } from "./sheet";
+import { type AutoAnswers, seedAnswers, stateOf, summarize } from "./sheet";
 
 const units = unitsOf(DEMO_RUBRIC);
 const byRow = (row: string) => units.find((u) => u.row === row)!;
@@ -119,5 +119,30 @@ describe("aiNotes", () => {
     const notes = aiNotes(units, { ...seeded, [diameter.key]: "Yes" }, auto, picks);
     expect(notes[spacing.key]).toMatchObject({ status: "disagrees", notUsed: "unsure" });
     expect(notes[diameter.key]).toMatchObject({ status: "suggests", notUsed: "yours" });
+  });
+});
+
+describe("withAiAnswers (S43): the AI's answers on the sheet the way the checker's are", () => {
+  it("makes a confident AI answer the auto answer of a row the checker didn't answer, with its reason", () => {
+    const option = extras.options[0].label;
+    const sheet = withAiAnswers(units, auto, [pick(diameter.key, "No", 0.8, "radius 0.05 in robot.xml"), pick(extras.key, option)], []);
+    expect(sheet[diameter.key]).toEqual({ answer: "No", confidence: 0.8, basis: "auto", evidence: "radius 0.05 in robot.xml", source: "ai" });
+    expect(sheet[extras.key]).toMatchObject({ answer: [option], source: "ai" });
+    expect(sheet[folder.key]).toBe(auto[folder.key]);
+    expect(auto[diameter.key].source).toBeUndefined();
+  });
+
+  it("leaves the checker's answers, unsure answers, locked rows and unknown options alone", () => {
+    expect(withAiAnswers(units, auto, [pick(spacing.key, "Yes"), pick(diameter.key, "No", 0.69), pick(extras.key, "Not an option")], [])).toBe(auto);
+    expect(withAiAnswers(units, auto, [pick(diameter.key, "No")], [diameter.key])).toBe(auto);
+    expect(withAiAnswers(units, auto, [], [])).toBe(auto);
+  });
+
+  it("counts AI rows under Auto — verify, and a row the grader changes stays there as edited", () => {
+    const sheet = withAiAnswers(units, auto, [pick(diameter.key, "No")], []);
+    const filled = applyAiPicks(units, seeded, auto, [pick(diameter.key, "No")], opts);
+    expect(summarize(units, filled, sheet).counts.auto).toBe(summarize(units, seeded, auto).counts.auto + 1);
+    expect(stateOf(diameter, filled, sheet)).toBe("auto");
+    expect(stateOf(diameter, { ...filled, [diameter.key]: "Yes" }, sheet)).toBe("edited");
   });
 });

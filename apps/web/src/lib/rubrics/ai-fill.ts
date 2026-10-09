@@ -1,5 +1,5 @@
 import { type Answers, type AnswerValue, own, setOwn, type Unit } from "./model";
-import { type AutoAnswers, sameAnswer, usableAuto } from "./sheet";
+import { type AutoAnswer, type AutoAnswers, sameAnswer, usableAuto } from "./sheet";
 
 /**
  * S40: the AI's answers on the grading sheet. An AI run answers the rows that need the grader and cross-checks the
@@ -149,4 +149,25 @@ export function aiNotes(units: readonly Unit[], answers: Answers, auto: AutoAnsw
     out[pick.key] = { option: pick.option, value: use, confidence: pick.confidence, reason: pick.reason, status, ...(checker !== undefined ? { checker } : {}), ...(notUsed ? { notUsed } : {}) };
   }
   return out;
+}
+
+/**
+ * S43: the sheet's auto answers with the AI's included, so an AI answer is treated like the checker's — listed under
+ * "Auto — verify", marked with its confidence and reason, "edited · AI said" with Undo once the grader changes it, and
+ * taken by "Accept all auto". Only the answers the AI fills by itself: confident ones ({@link AI_OVERRIDE_CONFIDENCE})
+ * on rows the checker didn't answer. Where the checker answered, its answer stays the row's auto answer and the AI's
+ * shows on the row as before. Returns `auto` itself when nothing is added (never mutated).
+ */
+export function withAiAnswers(units: readonly Unit[], auto: AutoAnswers, picks: readonly AiPick[], locked: readonly string[]): AutoAnswers {
+  const byKey = new Map(units.map((u) => [u.key, u]));
+  const out: AutoAnswers = { ...auto };
+  let added = false;
+  for (const pick of picks) {
+    const unit = byKey.get(pick.key);
+    if (!unit || locked.includes(pick.key) || usableAuto(own(auto, pick.key))) continue;
+    if (pick.confidence < AI_OVERRIDE_CONFIDENCE || !unit.options.some((o) => o.label === pick.option)) continue;
+    setOwn<AutoAnswer>(out, pick.key, { answer: valueOf(unit, pick.option), confidence: pick.confidence, basis: "auto", evidence: pick.reason, source: "ai" });
+    added = true;
+  }
+  return added ? out : auto;
 }

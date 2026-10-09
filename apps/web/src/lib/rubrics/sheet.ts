@@ -18,6 +18,8 @@ export interface AutoAnswer {
   evidence?: string;
   /** Hint for a row that needs a human. */
   hint?: string;
+  /** S43: the answer is the AI's (its reason is `evidence`), on a row the checker didn't answer. */
+  source?: "ai";
 }
 export type AutoAnswers = Record<string, AutoAnswer>;
 

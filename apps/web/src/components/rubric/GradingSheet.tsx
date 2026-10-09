@@ -92,6 +92,8 @@ export function GradingSheet(props: GradingSheetProps) {
   const missingKeys = new Set(validation.missing.map((m) => m.key));
   const score = showPoints ? scoreRubric(rubric, answers) : null;
   const effectiveFilter: SheetFilter = readOnly ? "all" : filter;
+  // rows get their auto/needs-you chips once anything helps with the sheet: the checker, or an AI run (S43)
+  const assisted = Object.keys(auto).length > 0 || Object.keys(props.aiNotes ?? {}).length > 0 || (props.aiChecking?.size ?? 0) > 0;
   // App-filled identity rows never "need you"; they only appear under All.
   const visible = (u: Unit) => (locked.has(u.key) ? effectiveFilter === "all" : inFilter(effectiveFilter, u, answers, auto));
 
@@ -160,18 +162,18 @@ export function GradingSheet(props: GradingSheetProps) {
         readOnly={readOnly}
         locked={locked.has(unit.key)}
         active={activeKey === unit.key}
-        showMeta={!readOnly && (a !== undefined || Object.keys(auto).length > 0)}
+        showMeta={!readOnly && (a !== undefined || assisted)}
         showPoints={showPoints}
         missing={showMissing && missingKeys.has(unit.key)}
         dense={dense}
         mediaUrl={props.mediaUrl}
-        evidence={a && props.renderEvidence ? props.renderEvidence(unit.key, a) : undefined}
+        evidence={a && a.source !== "ai" && props.renderEvidence ? props.renderEvidence(unit.key, a) : undefined}
         onChange={(v) => setAnswer(unit.key, v)}
         onUndo={() => undo(unit.key)}
         ai={readOnly ? undefined : props.aiNotes?.[unit.key]}
         aiChecking={!readOnly && (props.aiChecking?.has(unit.key) ?? false)}
         onUseAi={(v) => setAnswer(unit.key, v)}
-        onEvidence={a && props.onEvidence ? () => props.onEvidence?.(unit.key, a) : undefined}
+        onEvidence={a && a.source !== "ai" && props.onEvidence ? () => props.onEvidence?.(unit.key, a) : undefined}
         onActivate={() => setActiveKey(unit.key)}
       >
         {children}
