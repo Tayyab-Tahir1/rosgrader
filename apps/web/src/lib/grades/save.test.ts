@@ -84,11 +84,63 @@ describe("grade save", () => {
     expect(second.grade.supersededGradeId).toBe(first.grade.id);
   });
 
-  it("posted identity codes are ignored (the app fills them)", () => {
+  it("a posted grader code is ignored (the app fills it); the student code the grader corrected is filed and audited (S44)", () => {
     const units = unitsOf(w.rubric);
     const student = units.find((u) => u.role === "student_code")!;
-    const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: { ...complete(w.rubric), [student.key]: "123456" }, rubricVersionId: w.versionId });
-    expect(r.grade.answers[student.key]).toBe(w.code);
+    const grader = units.find((u) => u.role === "grader_code")!;
+    const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: { ...complete(w.rubric), [student.key]: " 123456 ", [grader.key]: "999999" }, rubricVersionId: w.versionId });
+    expect(r.grade.answers[grader.key]).not.toBe("999999");
+    expect(r.grade.answers[student.key]).toBe("123456");
+    const entry = db.select().from(auditLog).where(eq(auditLog.action, "grade.save")).get();
+    expect(entry?.meta).toMatchObject({ studentCode: { record: w.code, filed: "123456" } });
+    // the student's record itself is left as it is
+    expect(db.select({ code: students.code }).from(students).where(eq(students.id, w.studentId)).get()?.code).toBe(w.code);
+  });
+
+  it("a corrected student code must be six digits and not another student's (S44)", () => {
+    const student = unitsOf(w.rubric).find((u) => u.role === "student_code")!;
+    const [other] = makeStudents(db, db.select().from(tasks).get()!.courseId!, 1, 50);
+    db.update(students).set({ code: "900777" }).where(eq(students.id, other.id)).run();
+    const save = (code: string) => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: { ...complete(w.rubric), [student.key]: code }, rubricVersionId: w.versionId });
+    expect(() => save("12ab56")).toThrow("“12ab56” isn't a student code — a code is six digits (Student field)");
+    expect(() => save("900777")).toThrow("Code 900777 belongs to another student — check the Student field");
+    expect(db.select().from(grades).all()).toEqual([]);
+    // nothing typed: the code on record
+    expect(save("").grade.answers[student.key]).toBe(w.code);
+  });
+
+  it("a typed code already on another student's grade for this task is refused; the record's own never is (S44)", () => {
+    const student = unitsOf(w.rubric).find((u) => u.role === "student_code")!;
+    const [s2] = makeStudents(db, db.select().from(tasks).get()!.courseId!, 1, 90);
+    makeSubmission(db, w.taskId, s2.id, { at: new Date("2026-09-19T12:00:00Z"), late: false });
+    makeAllocation(db, w.taskId, s2.id, w.g.id);
+    saveGrade(db, G(), { taskId: w.taskId, studentId: s2.id, answers: { ...complete(w.rubric), [student.key]: "123456" }, rubricVersionId: w.versionId });
+    const save = (code: string) => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: { ...complete(w.rubric), [student.key]: code }, rubricVersionId: w.versionId });
+    expect(() => save("123456")).toThrow("Code 123456 is already on another student's grade for this task — check the Student field");
+    expect(save(w.code).grade.answers[student.key]).toBe(w.code);
+  });
+
+  it("a resubmit records the Student value it replaced, also when it goes back to the record's (S44)", () => {
+    const student = unitsOf(w.rubric).find((u) => u.role === "student_code")!;
+    const save = (code: string, confirmResubmit = true) =>
+      saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: { ...complete(w.rubric), [student.key]: code }, rubricVersionId: w.versionId, confirmResubmit });
+    save("", false);
+    save("123456");
+    save(w.code);
+    const studentCodeOf = (action: string) => db.select().from(auditLog).where(eq(auditLog.action, action)).all().map((e) => (e.meta as { studentCode?: unknown }).studentCode);
+    // the first grade filed the record's code: nothing to note
+    expect(studentCodeOf("grade.save")).toEqual([undefined]);
+    expect(studentCodeOf("grade.resubmit")).toEqual([
+      { record: w.code, filed: "123456", previous: w.code },
+      { record: w.code, filed: w.code, previous: "123456" },
+    ]);
+  });
+
+  it("the record's own code is filed as it is, even in a shape a grader couldn't type (S44)", () => {
+    const student = unitsOf(w.rubric).find((u) => u.role === "student_code")!;
+    db.update(students).set({ code: "9000011" }).where(eq(students.id, w.studentId)).run();
+    const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: { ...complete(w.rubric), [student.key]: " 9000011 " }, rubricVersionId: w.versionId });
+    expect(r.grade.answers[student.key]).toBe("9000011");
   });
 
   it("refuses missing required rows, unknown keys, foreign options and a changed sheet", () => {
@@ -220,12 +272,16 @@ describe("grade save", () => {
     expect(olderSheetNotice(db, first.grade)).toEqual({ graded: 1, current: 2, text: "Graded with sheet v1; the task now uses v2 — ask an admin to re-score." });
   });
 
-  it("identity codes are never taken from the client: a student without a code cannot be graded", () => {
+  it("a student without a code on record: the grader types it (S44); with nothing typed the grade is refused", () => {
     const studentKey = unitsOf(w.rubric).find((u) => u.role === "student_code")!.key;
     db.update(students).set({ code: null }).where(eq(students.id, w.studentId)).run();
-    const spoofed = { ...complete(w.rubric), [studentKey]: "900002" };
-    expect(() => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: spoofed, rubricVersionId: w.versionId })).toThrow(/no student code/);
+    const answers = { ...complete(w.rubric), [studentKey]: "" };
+    expect(() => saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers, rubricVersionId: w.versionId })).toThrow(
+      "This student has no code on record — type it in the Student field, or use Get from Moodle",
+    );
     expect(db.select().from(grades).all()).toEqual([]);
+    const r = saveGrade(db, G(), { taskId: w.taskId, studentId: w.studentId, answers: { ...answers, [studentKey]: "900002" }, rubricVersionId: w.versionId });
+    expect(r.grade.answers[studentKey]).toBe("900002");
   });
 
   it("a rotation repeat must be confirmed before drafts or grades are saved (not only on the page)", () => {
@@ -446,6 +502,60 @@ describe("grade save", () => {
       sheet.setMode("ok");
       expect(await appendGradeToSheet(db, r.grade.id, sheet.p, new Date(t0.getTime() + SENDING_STALE_MS + 1))).toEqual({ status: "appended", sheetRow: 2 });
       expect(sheet.rows).toHaveLength(1);
+    });
+  });
+
+  describe("S44: the student's code comes from the system, not from the sheet's Student list", () => {
+    const setUp = () => {
+      const course = db.select().from(courses).get()!;
+      const t = makeTask(db, course.id, "Task 3.2", 32, new Date("2026-10-01T10:00:00Z"));
+      const versionId = assignFixtureRubric(db, A(), t.id, "task-3.2");
+      const rubric = getVersionForGrading(db, A(), versionId);
+      makeSubmission(db, t.id, w.studentId, { at: new Date("2026-09-30T12:00:00Z"), late: false });
+      makeAllocation(db, t.id, w.studentId, w.g.id);
+      const studentUnit = unitsOf(rubric).find((u) => u.role === "student_code")!;
+      return { taskId: t.id, versionId, rubric, studentUnit };
+    };
+    const withStudentOptions = (rubric: Rubric, labels: string[]): Rubric =>
+      ({
+        ...rubric,
+        sections: rubric.sections.map((sec) => ({
+          ...sec,
+          items: sec.items.map((i) => ("role" in i && i.role === "student_code" ? { ...i, options: labels.map((label, n) => ({ id: `s${n}`, label, points: 0 })) } : i)),
+        })),
+      }) as Rubric;
+
+    it("a student the form's list lacks is graded and filed under their code from the system", () => {
+      const x = setUp();
+      expect(x.studentUnit.options.some((o) => o.label.includes("999998"))).toBe(false);
+      db.update(students).set({ code: "999998" }).where(eq(students.id, w.studentId)).run();
+      const answers = { ...complete(x.rubric) };
+      delete answers[x.studentUnit.key];
+      const r = saveGrade(db, G(), { taskId: x.taskId, studentId: w.studentId, answers, rubricVersionId: x.versionId });
+      expect(r.grade.answers[x.studentUnit.key]).toBe("999998");
+    });
+
+    it("a correction from the list must be one student's code: a label holding two is refused, one another student holds too", () => {
+      const x = setUp();
+      db.update(students).set({ code: "999998" }).where(eq(students.id, w.studentId)).run();
+      const custom = withStudentOptions(x.rubric, ["999991 / 999992", "999993", "999994"]);
+      db.update(rubricVersions).set({ content: custom }).where(eq(rubricVersions.id, x.versionId)).run();
+      const [holder] = makeStudents(db, db.select().from(courses).get()!.id, 1, 80);
+      db.update(students).set({ code: "999994" }).where(eq(students.id, holder.id)).run();
+      const save = (code: string) => saveGrade(db, G(), { taskId: x.taskId, studentId: w.studentId, answers: { ...complete(custom), [x.studentUnit.key]: code }, rubricVersionId: x.versionId });
+      expect(() => save("999991 / 999992")).toThrow("“999991 / 999992” isn't one student's code — pick or type the student's own (Student field)");
+      expect(() => save("999994")).toThrow("Code 999994 belongs to another student — check the Student field");
+      expect(save("999993").grade.answers[x.studentUnit.key]).toBe("999993");
+    });
+
+    it("an option that is the code is still used, also one with letters attached when it is the only one", () => {
+      const x = setUp();
+      const key = x.studentUnit.key;
+      expect(identityAnswers(withStudentOptions(x.rubric, ["999997", "999998"]), null, "999998")[key]).toBe("999998");
+      expect(identityAnswers(withStudentOptions(x.rubric, ["999997IASM", "999998IASM"]), null, "999998")[key]).toBe("999998IASM");
+      // two options holding the code: not guessed, the code itself
+      expect(identityAnswers(withStudentOptions(x.rubric, ["999998IASM", "999998 IASB"]), null, "999998")[key]).toBe("999998");
+      expect(identityAnswers(withStudentOptions(x.rubric, ["9999981"]), null, "999998")[key]).toBe("999998");
     });
   });
 

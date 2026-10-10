@@ -11,6 +11,7 @@ import { bestFile } from "@/lib/checker-client/regions";
 import { ReviewShell, type ReviewShellProps } from "./ReviewShell";
 import { SheetHost, type SubmitResult } from "./SheetHost";
 import type { WsEvidence } from "./types";
+import type { StudentCodeAssist } from "@/components/rubric/StudentCodeField";
 
 export interface ReviewSheet {
   rubric: Rubric;
@@ -32,6 +33,8 @@ export interface ReviewSheet {
   nextHref: string | null;
   commentSnippets: string[];
   ai?: AiHostConfig;
+  /** S44: the Student item is editable while grading. */
+  studentCode?: StudentCodeAssist;
   saveDraft: (answers: Answers) => Promise<{ ok?: boolean; error?: string }>;
   submit: (answers: Answers, versionId: number, confirmResubmit: boolean) => Promise<SubmitResult>;
 }

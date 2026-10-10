@@ -25,6 +25,16 @@ already in Moodle, and the student codes. Everything here is an admin action, au
   wins over every automatic source and clears the conflict note (audited `student.code_set`).
 - A grade sent to the Google responses sheet without a code still goes out; it is flagged "Student code missing —
   fill it in Admin → Students" (audit `grade.sheet_appended`, `warning`).
+- **Moodle ID numbers** give the code when they are six digits, or six digits followed by letters (a matriculation
+  number such as `900001IASB` → `900001`).
+- **On the grading sheet** the Student item is filled from the student's record, even when the form's own list of
+  codes lacks it (a late enrolment after the form was frozen). The grader may correct it there: one of the form's
+  options, or six digits that no other student holds and that isn't on another student's grade for the same task.
+  The grade keeps the corrected code (audited in `grade.save` / `grade.resubmit` as `studentCode {record, filed,
+  previous}`; a reviewer's change is listed in the note the grader gets). The student's record is not changed, so fix
+  it here if the record was wrong. With no code on record the grader types it, or presses **Get from Moodle**: it reads
+  the student's Moodle ID number and their `ias0220_<code>` file names and saves what it finds on the record (source
+  Moodle or package, audited `student.code_found` with the grader as actor).
 
 ## 3. Invite the workbook's graders
 

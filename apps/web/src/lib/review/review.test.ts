@@ -14,10 +14,11 @@ import { appendGradeToSheet, type SheetsPort } from "@/lib/grades/sheet-append";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { renderQueued } from "@/lib/mail/outbox";
 import { type Answers, type Rubric, unitsOf } from "@/lib/rubrics/model";
+import { DEMO_RUBRIC } from "@/lib/rubrics/demo";
 import { getVersionForGrading } from "@/lib/rubrics/repo";
 import { goSafe } from "@/lib/safety/mode";
 import { memoryDb, testEnv } from "@/test/helpers";
-import { appendApproved, approveAll, approveGrade, editAndApprove, listReview, previewApproveAll, remindMe, returnGrade, reviewCount } from "./review";
+import { appendApproved, approveAll, approveGrade, describeChanges, editAndApprove, listReview, previewApproveAll, remindMe, returnGrade, reviewCount } from "./review";
 import { feedbackHashOf } from "./state";
 import { approveAllNow, approveNow, editNow, expectedNow } from "./testing";
 import { setReviewer } from "./reviewer";
@@ -759,3 +760,12 @@ describe("fix round 1", () => {
   });
 });
 
+
+describe("describeChanges: what the grader is told about a reviewer's edit (S44)", () => {
+  it("lists a corrected student code with both codes; the grader code never", () => {
+    const units = unitsOf(DEMO_RUBRIC);
+    const student = units.find((u) => u.role === "student_code")!;
+    const grader = units.find((u) => u.role === "grader_code")!;
+    expect(describeChanges(DEMO_RUBRIC, { [student.key]: "999998", [grader.key]: "900001" }, { [student.key]: "999997", [grader.key]: "900002" })).toEqual(["Student code: 999998 → 999997"]);
+  });
+});

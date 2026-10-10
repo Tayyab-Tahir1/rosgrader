@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AiHostConfig, AiPanelResult } from "@/components/ai/types";
 import { DEMO_RUBRIC } from "@/lib/rubrics/demo";
-import { unitsOf } from "@/lib/rubrics/model";
+import { type Rubric, unitsOf, withDerivedKeys } from "@/lib/rubrics/model";
 import { type AutoAnswers, seedAnswers } from "@/lib/rubrics/sheet";
 import { SheetHost, type SheetHostProps } from "./SheetHost";
 
@@ -224,5 +224,49 @@ describe("S40: the AI check on the grading sheet", () => {
       expect(within(rowOf(spacing.key)).getByTestId("ai-changed-note")).toHaveTextContent("AI changed this · checker said No");
       expect(within(rowOf(diameter.key)).getByTestId("ai-reason")).toHaveTextContent("radius 0.04");
     });
+  });
+});
+
+describe("S44: the Student item is never filled by the checker or the AI", () => {
+  it("an AI answer or a checker answer for it leaves the student's code as it is, also on Accept all auto", async () => {
+    const user = userEvent.setup();
+    // the demo sheet with its Student item as a dropdown of codes (synthetic), like the Task 3.2 form
+    const rubric = withDerivedKeys({
+      ...DEMO_RUBRIC,
+      sections: DEMO_RUBRIC.sections.map((sec) => ({
+        ...sec,
+        items: sec.items.map((i) =>
+          "role" in i && i.role === "student_code" ? { ...i, type: "dropdown" as const, options: ["910001", "910002"].map((label, n) => ({ id: `s${n}`, label, points: 0 })) } : i,
+        ),
+      })),
+    } as Rubric);
+    const student = unitsOf(rubric).find((u) => u.role === "student_code")!;
+    const auto: AutoAnswers = { ...AUTO, [student.key]: { answer: "910001", confidence: 0.99 } };
+    const run: AiPanelResult = { ...RUN, suggestions: [...(RUN.suggestions ?? []), { key: student.key, title: "student", option: "910002", confidence: 0.99, reason: "-" }] };
+    render(
+      <SheetHost
+        rubric={rubric}
+        versionId={1}
+        initialAnswers={{ ...seedAnswers(rubric, auto), [student.key]: "999998" }}
+        initialLayout="full"
+        autoAnswers={auto}
+        lockedKeys={[]}
+        studentCode={{ recorded: "999998" }}
+        mode="complete"
+        canResubmit={false}
+        toSheet={false}
+        nextHref={null}
+        commentSnippets={[]}
+        saveDraft={vi.fn(async () => ({ ok: true }))}
+        submit={vi.fn(async () => ({ ok: true }))}
+        ai={{ hasKey: true, vision: false, ready: true, hadDraft: false, kept: run, request: vi.fn(async () => run) }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /^All/ }));
+    const input = () => within(rowOf(student.key)).getByTestId("student-code-input");
+    expect(input()).toHaveValue("999998");
+    await user.click(screen.getByTestId("accept-all-auto"));
+    expect(input()).toHaveValue("999998");
+    expect(within(rowOf(student.key)).queryByTestId("ai-reason")).toBeNull();
   });
 });

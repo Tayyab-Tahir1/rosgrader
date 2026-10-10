@@ -10,6 +10,7 @@ import type { AnswerValue, Unit } from "@/lib/rubrics/model";
 import { type AutoAnswer, formatAnswer, type UnitState } from "@/lib/rubrics/sheet";
 import { cn } from "@/lib/utils";
 import { MediaFigure, type MediaUrl } from "./SheetMedia";
+import { type StudentCodeAssist, StudentCodeField } from "./StudentCodeField";
 
 function confidenceClass(c?: number): string {
   if (c === undefined) return "border border-dashed border-needs-human bg-transparent";
@@ -174,7 +175,7 @@ function DropdownControl({ unit, name, labelId, value, readOnly, onChange }: Con
       </option>
       {offList && (
         <option value={current} disabled>
-          {current} — not on this list
+          {current} — {unit.role === "student_code" ? "not on the form's list" : "not on this list"}
         </option>
       )}
       {unit.options.map((o) => (
@@ -231,6 +232,8 @@ export interface SheetUnitProps {
   /** S40: an AI run under way may change this row. */
   aiChecking?: boolean;
   onUseAi?: (v: AnswerValue) => void;
+  /** S44: the Student item while grading — the student's code, editable, with "Get from Moodle". */
+  studentCode?: StudentCodeAssist;
 }
 
 /** One answerable row: label + meta, "edited · auto said X" with undo, the control, hint/evidence. */
@@ -290,7 +293,11 @@ export function SheetUnit(props: SheetUnitProps) {
           )}
         </p>
       )}
-      <Control unit={unit} name={name} labelId={labelId} value={value} readOnly={readOnly || locked} showPoints={props.showPoints} onChange={props.onChange} mediaUrl={props.mediaUrl} />
+      {props.studentCode && !readOnly && !locked ? (
+        <StudentCodeField unit={unit} name={name} labelId={labelId} value={value} assist={props.studentCode} onChange={props.onChange} />
+      ) : (
+        <Control unit={unit} name={name} labelId={labelId} value={value} readOnly={readOnly || locked} showPoints={props.showPoints} onChange={props.onChange} mediaUrl={props.mediaUrl} />
+      )}
       {aiShown && (aiShown.status === "filled" || aiShown.status === "changed") && aiShown.reason && (
         <p className="text-xs text-ink-2" data-testid="ai-reason">
           <span className="font-medium text-accent">AI · {aiPct(aiShown)}:</span> {aiShown.reason}

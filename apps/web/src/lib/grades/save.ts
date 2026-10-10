@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { assertStudentAccess } from "@/lib/allocation/access";
 import { assertRotationConfirmed } from "@/lib/allocation/drops";
 import { audit } from "@/lib/audit";
@@ -7,6 +7,7 @@ import { autoAnswersFor, preselected } from "@/lib/checker-client/auto-answers";
 import type { Db } from "@/lib/db/db";
 import { gradeDrafts, grades, type Grade, rubricVersions, students, tasks, users } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import { normalizeCode } from "@/lib/moodle/student-code";
 import { type Answers, own, type Rubric, type Unit, unitsOf } from "@/lib/rubrics/model";
 import { getSafetyMode } from "@/lib/safety/mode";
 import { getTaskRubricVersionId, getVersionForGrading, markVersionGraded } from "@/lib/rubrics/repo";
@@ -40,12 +41,18 @@ export function identityAnswers(rubric: Rubric, grader: IdentityGrader | null, s
 const words = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 const fold = (s: string) => s.normalize("NFKC").trim().toLocaleLowerCase("et");
 
-/** The one option that is the code, else the one label that has the code as a whole word ("900001 — Jane Doe"). */
+/** A label's six-digit runs: `900001IASM` → 900001 (a matriculation number keeps its code as the leading digits). */
+const sixDigitRuns = (label: string): string[] => label.match(/(?<!\d)\d{6}(?!\d)/g) ?? [];
+
+/**
+ * The one option that is the code, else the one label that holds it as a whole word ("900001 — Jane Doe") or as its
+ * six digits with letters attached (S44: "900001IASM"). Two such labels are ambiguous: none is guessed.
+ */
 function codeOption(u: Unit, code: string): string | null {
   const exact = u.options.find((o) => o.label.trim() === code);
   if (exact) return exact.label;
-  const tokens = u.options.filter((o) => words(o.label).includes(code));
-  return tokens.length === 1 ? tokens[0].label : null;
+  const holding = u.options.filter((o) => words(o.label).includes(code) || sixDigitRuns(o.label).includes(code));
+  return holding.length === 1 ? holding[0].label : null;
 }
 
 /** The one option that is the grader's full name, else the one that is a single word of it ("Tayyab"). */
@@ -64,6 +71,55 @@ function nameOption(u: Unit, fullName: string | null): string | null {
  */
 function identityValue(u: Unit, code: string): string {
   return u.options.length === 0 ? code : (codeOption(u, code) ?? code);
+}
+
+/**
+ * S44: the value a grade's Student item is filed with. The app fills it from the student's record, which the form's
+ * list may lack (a late enrolment); the grader may correct it, or type it when the record has none. A correction is
+ * one of the list's options holding one code, or six digits — never a code another student holds, nor one already on
+ * another student's grade for this task. Returns the item's value — the list's own option for the code when it has
+ * one — and the code it stands for.
+ */
+function studentCodeValue(tx: Reader, taskId: number, u: Unit, posted: unknown, student: Pick<typeof students.$inferSelect, "id" | "code">): { value: string; code: string | null } {
+  const typed = typeof posted === "string" ? posted.trim() : "";
+  const option = typed === "" ? undefined : u.options.find((o) => o.label.trim() === typed);
+  let value: string;
+  let code: string | null;
+  if (typed === "") {
+    if (!student.code) throw new DomainError("no_student_code", "This student has no code on record — type it in the Student field, or use Get from Moodle");
+    code = student.code;
+    value = identityValue(u, code);
+  } else if (option) {
+    value = option.label;
+    const runs = [...new Set(sixDigitRuns(typed))];
+    code = runs.length === 1 ? runs[0] : null;
+    // a label that isn't one student's code goes on a grade only as the app's own pick for the record's code
+    if (code === null && (!student.code || value !== identityValue(u, student.code))) {
+      throw new DomainError("invalid_student_code", `“${typed.slice(0, 20)}” isn't one student's code — pick or type the student's own (Student field)`);
+    }
+  } else if (typed === student.code) {
+    code = student.code;
+    value = identityValue(u, code);
+  } else {
+    code = normalizeCode(typed);
+    if (!code) throw new DomainError("invalid_student_code", `“${typed.slice(0, 20)}” isn't a student code — a code is six digits (Student field)`);
+    value = identityValue(u, code);
+  }
+  if (code && code !== student.code) {
+    const holder = tx.select({ id: students.id }).from(students).where(eq(students.code, code)).get();
+    if (holder && holder.id !== student.id) throw new DomainError("student_code_taken", `Code ${code} belongs to another student — check the Student field`);
+    const filedElsewhere = tx
+      .select({ answers: grades.answers })
+      .from(grades)
+      .where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true), ne(grades.studentId, student.id)))
+      .all()
+      .some((g) => {
+        const v = own(g.answers, u.key);
+        return typeof v === "string" && (v.trim() === code || sixDigitRuns(v).includes(code));
+      });
+    if (filedElsewhere) throw new DomainError("student_code_taken", `Code ${code} is already on another student's grade for this task — check the Student field`);
+  }
+  return { value, code };
 }
 
 /** S35: a Grader dropdown may list codes or names (Task 3.2 lists first names); a text item takes the code. */
@@ -178,13 +234,22 @@ export function saveGradeIn(tx: Tx, actor: Actor, input: SaveGradeInput, now = n
         );
       }
     }
-    if (identityUnits.some((u) => u.role === "student_code") && !student.code) {
-      throw new DomainError("no_student_code", "This student has no student code yet — sync the course or set it under Students first");
-    }
-    // App-filled keys: whatever was posted for them is dropped, then the app's values go in.
+    // App-filled keys: whatever was posted for them is dropped, then the app's values go in — except the Student item,
+    // which the grader may correct (S44); the student's record itself is left as it is
     const answers: Record<string, unknown> = { ...input.answers };
     for (const u of identityUnits) delete answers[u.key];
     Object.assign(answers, identity);
+    // audited when it isn't the record's code, or differs from the grade it replaces
+    const studentCodes: { record: string | null; filed: string; previous?: string | null }[] = [];
+    for (const u of identityUnits.filter((x) => x.role === "student_code")) {
+      const filed = studentCodeValue(tx, input.taskId, u, own(input.answers, u.key), student);
+      answers[u.key] = filed.value;
+      const before = existing ? own(existing.answers, u.key) : undefined;
+      const previous = typeof before === "string" ? before : null;
+      if (filed.code !== student.code || (existing && previous !== filed.value)) {
+        studentCodes.push({ record: student.code, filed: filed.value, ...(existing ? { previous } : {}) });
+      }
+    }
     const check = validateAnswers(rubric, answers);
     if (!check.ok) {
       const parts = [
@@ -249,7 +314,15 @@ export function saveGradeIn(tx: Tx, actor: Actor, input: SaveGradeInput, now = n
         actorId: user.id,
         action: existing ? "grade.resubmit" : "grade.save",
         target: `task:${input.taskId}/student:${input.studentId}`,
-        meta: { gradeId: grade.id, previous: existing?.id ?? null, graderId: grader.id, points: score.points, rubricVersionId: versionId, ...counts },
+        meta: {
+          gradeId: grade.id,
+          previous: existing?.id ?? null,
+          graderId: grader.id,
+          points: score.points,
+          rubricVersionId: versionId,
+          ...counts,
+          ...(studentCodes.length > 0 ? { studentCode: studentCodes[0] } : {}),
+        },
       },
       now,
     );
