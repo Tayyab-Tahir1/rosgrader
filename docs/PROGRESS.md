@@ -1073,4 +1073,5 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
     Use button names the record.
   - Kept as decided: a code typed for a student with no record isn't written to the record (an admin sets it under
     Students, or Get from Moodle does). Graders can learn that a code exists, but they already see the form's code
-    list. The Moodle ID number is trusted, as the course sync already does.
+    list. The Moodle ID number is trusted, as the course sync already does: students can't change it in TalTech's
+    Moodle (confirmed by the user).
