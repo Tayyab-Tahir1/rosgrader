@@ -138,6 +138,19 @@ describe("validateAnswers", () => {
     expect(validateAnswers(DEMO_RUBRIC, fullAnswers())).toEqual({ ok: true, missing: [], invalid: [] });
   });
 
+  it("S44: a Student dropdown takes one of its options or any six-digit code, nothing else", () => {
+    const r = clone(DEMO_RUBRIC);
+    for (const sec of r.sections)
+      for (const [n, item] of sec.items.entries())
+        if ("role" in item && item.role === "student_code") sec.items[n] = { ...item, type: "dropdown", options: [{ id: "s0", label: "910001", points: 0 }] } as typeof item;
+    const sheet = withDerivedKeys(r);
+    const key = unitsOf(sheet).find((u) => u.role === "student_code")!.key;
+    const answers = fullAnswers();
+    expect(validateAnswers(sheet, { ...answers, [key]: "910001" }).ok).toBe(true);
+    expect(validateAnswers(sheet, { ...answers, [key]: "999998" }).ok).toBe(true);
+    for (const bad of ["99999", "Jane Doe", "999998IASM"]) expect(validateAnswers(sheet, { ...answers, [key]: bad }).invalid, bad).toEqual([{ key, reason: "unknown_option" }]);
+  });
+
   it("flags answers that are not the rubric's own options", () => {
     const answers = fullAnswers();
     const joints = unitsOf(DEMO_RUBRIC).find((u) => u.kind === "single_choice")!;

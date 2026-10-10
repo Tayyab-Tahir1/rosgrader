@@ -15,11 +15,25 @@ export function normalizeCode(raw: string | null | undefined): string | null {
   return SIX_DIGITS.test(v) ? v : null;
 }
 
-/** `ias0220_900001`, `ias02220_900001`, `ias0220_900001_task2.zip` → `900001`; falls back to a lone 6-digit run. */
+/**
+ * S44: the code in Moodle's ID number — six digits, or a matriculation number whose six digits come first
+ * (`900001IASM`, the form says "only the six numbers"). Anything else in that free-text field is ignored.
+ */
+export function codeFromIdnumber(raw: string | null | undefined): string | null {
+  const v = (raw ?? "").trim();
+  return normalizeCode(v) ?? /^(\d{6})[A-Za-z]{2,5}$/.exec(v)?.[1] ?? null;
+}
+
+/** `ias0220_900001`, `ias02220_900001`, `ias0220_900001_task2.zip` → `900001`; null for any other name. */
+export function namedPackageCode(name: string | null | undefined): string | null {
+  return /ias\d*_(\d{6})(?!\d)/i.exec(name ?? "")?.[1] ?? null;
+}
+
+/** {@link namedPackageCode}, falling back to a lone 6-digit run. */
 export function detectCodeFromPackageName(name: string | null | undefined): string | null {
   const text = name ?? "";
-  const named = /ias\d*_(\d{6})(?!\d)/i.exec(text);
-  if (named) return named[1];
+  const named = namedPackageCode(text);
+  if (named) return named;
   const runs = text.match(/(?<!\d)\d{6}(?!\d)/g);
   return runs && new Set(runs).size === 1 ? runs[0] : null;
 }

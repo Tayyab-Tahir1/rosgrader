@@ -24,6 +24,8 @@ import { usageSummary } from "@/lib/ai/vault";
 import { AiProviderError } from "@/lib/ai/providers";
 import { MoodleClient } from "@/lib/moodle/client";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
+import type { StudentCodeLookupResult } from "@/components/rubric/StudentCodeField";
+import { fetchStudentCode } from "@/lib/moodle/student-code-lookup";
 import type { Answers } from "@/lib/rubrics/model";
 import { responsesSheet } from "../../../_lib/sheets";
 import type { MoodleAccess } from "@/lib/moodle/access/connections";
@@ -96,6 +98,22 @@ export async function saveDraftAction(taskId: number, studentId: number, answers
   try {
     saveGradeDraft(getDb(), actorOf(user), Number(taskId), Number(studentId), answers);
     return { ok: true };
+  } catch (error) {
+    return refusal(error);
+  }
+}
+
+/**
+ * S44 "Get from Moodle" on the sheet's Student field: a student with no code on record — read it from Moodle (the
+ * profile's ID number, the submitted files' names). Only the holder of the student or an admin.
+ */
+export async function fetchStudentCodeAction(taskId: number, studentId: number): Promise<StudentCodeLookupResult> {
+  const user = await requireUser();
+  try {
+    const moodle = () => new MoodleClient({ baseUrl: process.env.MOODLE_URL || "https://moodle.invalid" });
+    const found = await fetchStudentCode(getDb(), actorOf(user), Number(taskId), Number(studentId), moodle, { onMoodleAuthFailure: expireAccess });
+    revalidatePath(`/review/${taskId}/${studentId}`);
+    return found;
   } catch (error) {
     return refusal(error);
   }

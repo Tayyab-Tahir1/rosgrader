@@ -57,7 +57,7 @@ import { notFoundOn, taskIdParam } from "../../../_lib/context";
 import { flaggedEntries, workspaceAnalysis } from "../../../_lib/review-view";
 import { duration, rotationEntries, scoreView, shortDate, shortDateTime } from "../../../_lib/view";
 import { confirmRotationAction } from "../../../queue/[task]/actions";
-import { aiSuggestAction, analyseAction, fetchFilesAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
+import { aiSuggestAction, analyseAction, fetchFilesAction, fetchStudentCodeAction, retrySheetAction, saveDraftAction, submitGradeAction } from "./actions";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Review" };
@@ -211,7 +211,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   // Grading sheet: the grade's own version in view mode, else the task's assigned version.
   let sheet: ReviewSheet | null = null;
   let sheetMissing = false;
-  // same condition as saveGrade's no_student_code refusal: only a sheet with a student-code field needs one
+  // only a sheet with a student-code field needs one (on record, or typed in that field: saveGrade's no_student_code)
   let needsStudentCode = false;
   const versionId = current?.rubricVersionId ?? getTaskRubricVersionId(db, taskId);
   const notGradedYet = !current && !canGrade;
@@ -234,9 +234,14 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     }
     const identity = identityAnswers(rubric, user, student.code);
     const draft = canGrade && !current ? loadGradeDraft(db, user.id, taskId, studentId) : undefined;
-    const initial: Answers = current ? (current.answers as Answers) : seedAnswers(rubric, auto, { ...((draft?.answers as Answers) ?? {}), ...identity });
+    // the app's grader code always wins; the Student item is the grader's to correct (S44), so a saved draft's value stays
+    const studentKeys = new Set(units.filter((u) => u.role === "student_code").map((u) => u.key));
+    const draftAnswers = (draft?.answers as Answers) ?? {};
+    const keptStudent = Object.fromEntries(Object.entries(draftAnswers).filter(([key, v]) => studentKeys.has(key) && typeof v === "string" && v.trim() !== ""));
+    const initial: Answers = current ? (current.answers as Answers) : seedAnswers(rubric, auto, { ...draftAnswers, ...identity, ...keptStudent });
     const graderName = current ? currentGrade(db, taskId, studentId)?.graderName : null;
     const canActOnSheet = Boolean(current) && !archived && (user.role === "admin" || current?.graderId === user.id);
+    const canResubmit = iAmReviewer ? Boolean(current) && !reviewBlocked : Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id);
     sheet = {
       rubric,
       versionId,
@@ -244,7 +249,9 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
       initialLayout: (await cookies()).get(LAYOUT_COOKIE)?.value === "full" ? "full" : "panel",
       autoAnswers: auto,
       evidenceByKey,
-      lockedKeys: units.filter((u) => u.role === "grader_code" || u.role === "student_code").map((u) => u.key),
+      lockedKeys: units.filter((u) => u.role === "grader_code").map((u) => u.key),
+      // S44: wherever the sheet can be filed (a first grade, a resubmit, a reviewer's edit) the Student item is editable
+      studentCode: (canGrade && !current) || canResubmit ? { recorded: student.code, lookup: canGrade ? fetchStudentCodeAction.bind(null, taskId, studentId) : undefined } : undefined,
       mode: current || !canGrade ? "view" : "complete",
       submittedInfo: current ? (
         <span key="submitted">
@@ -276,7 +283,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
         ) : null,
       reviewerEdit: iAmReviewer && Boolean(current) && !reviewBlocked,
       notice: current ? (olderSheetNotice(db, current)?.text ?? null) : null,
-      canResubmit: iAmReviewer ? Boolean(current) && !reviewBlocked : Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id),
+      canResubmit,
       toSheet: settings.appendToSheet && Boolean(task.responsesSheetId),
       nextHref: null,
       commentSnippets:
@@ -350,7 +357,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {current && bucket ? <ReviewStatusChip key="g" bucket={bucket} published={Boolean(current.publishedAt)} /> : <StatusChip key="g" status="in-progress" />}
             {canGrade && needsStudentCode && !student.code && (
               <span key="no-code" role="status" data-testid="no-code-notice" className="inline-flex items-center gap-1.5 text-xs text-warn">
-                No student code yet — an admin must fill it in Admin → Students before this grade can be saved
+                No student code on record — type it in the sheet&apos;s Student field, or use Get from Moodle there
                 {user.role === "admin" && (
                   <Link href={`/admin/students?${new URLSearchParams({ filter: "missing", q: student.fullName })}`} className="font-medium underline">
                     Fill it in

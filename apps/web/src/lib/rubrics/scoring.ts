@@ -117,6 +117,13 @@ export function validateAnswers(rubric: Pick<Rubric, "sections">, answers: Untru
       continue;
     }
     if (unit.options.length === 0) continue;
+    // S44: the Student item holds the student's code from the system (or the grader's correction), which the form's
+    // list may lack: one of its options, or six digits
+    if (unit.role === "student_code" && typeof answer === "string") {
+      const code = answer.trim();
+      if (!unit.options.some((o) => o.label.trim() === code) && !/^\d{6}$/.test(code)) invalid.push({ key: unit.key, reason: "unknown_option" });
+      continue;
+    }
     const picked = Array.isArray(answer) ? answer : [answer as string];
     if (new Set(picked).size !== picked.length) {
       invalid.push({ key: unit.key, reason: "duplicate_option" });

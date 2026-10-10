@@ -17,7 +17,7 @@ import type { MoodleClient } from "./client";
 import { assertCourseWritable } from "./course-guard";
 import type { MoodleSubmission } from "./schemas";
 import { type CourseSnapshot, fetchCourseSnapshot } from "./snapshot";
-import { applyStudentCode } from "./student-code";
+import { applyStudentCode, codeFromIdnumber } from "./student-code";
 import { slugify, taskSlugFromTitle, taskSortKey } from "./task-slug";
 
 export { slugify };
@@ -148,7 +148,7 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
     }
     studentIdByMoodle.set(u.id, studentId);
     tx.insert(courseStudents).values({ courseId: course.id, studentId, enrolledAt: now }).onConflictDoNothing().run();
-    applyStudentCode(tx, studentId, { moodle: u.idnumber });
+    applyStudentCode(tx, studentId, { moodle: codeFromIdnumber(u.idnumber) });
     const after = tx.select({ c: students.codeConflict }).from(students).where(eq(students.id, studentId)).get();
     if (after?.c) result.codeConflicts += 1;
   }

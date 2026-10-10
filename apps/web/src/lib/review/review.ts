@@ -300,12 +300,14 @@ function show(v: unknown): string {
 export function describeChanges(rubric: Rubric, before: Readonly<Record<string, unknown>>, after: Readonly<Record<string, unknown>>): string[] {
   const out: string[] = [];
   for (const u of unitsOf(rubric)) {
-    if (u.role === "grader_code" || u.role === "student_code") continue;
+    if (u.role === "grader_code") continue;
     const a = own(before, u.key);
     const b = own(after, u.key);
     if (JSON.stringify(a ?? null) === JSON.stringify(b ?? null)) continue;
-    const label = u.role === "student_comment" ? "Comment to the student" : u.role === "teacher_comment" ? "Comment to the teachers" : u.row ? `${u.title} — ${u.row}` : u.title;
-    out.push(u.options.length > 0 ? `${label}: ${show(a)} → ${show(b)}` : `${label} changed`);
+    // the Student item can be corrected since S44: the grader sees both codes
+    const label =
+      u.role === "student_code" ? "Student code" : u.role === "student_comment" ? "Comment to the student" : u.role === "teacher_comment" ? "Comment to the teachers" : u.row ? `${u.title} — ${u.row}` : u.title;
+    out.push(u.options.length > 0 || u.role === "student_code" ? `${label}: ${show(a)} → ${show(b)}` : `${label} changed`);
   }
   return out;
 }

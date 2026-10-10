@@ -147,7 +147,7 @@ test("4. the new grader's queue holds the moved rows; the timeline names Dimitri
   await expect(admin.getByTestId("user-row-dimitris.excel@example.test")).toContainText("Dimitris");
 });
 
-test("5. a student without a code: the review page says why Save is blocked; admins get a link to the code edit", async ({ browser }) => {
+test("5. a student without a code: the review page says where to type it; admins get a link to the code edit", async ({ browser }) => {
   const target = demo.students[4]; // submitted Task 3.2
   const db = e2eDb();
   assignFixtureRubric(db, { id: demo.admin.id, role: "admin" }, demo.tasks.t32.id, "task-2"); // a sheet with a student-code field
@@ -161,7 +161,7 @@ test("5. a student without a code: the review page says why Save is blocked; adm
 
   await admin.goto(`/review/${demo.tasks.t32.id}/${target.id}`);
   const notice = admin.getByTestId("no-code-notice");
-  await expect(notice).toContainText("No student code yet — an admin must fill it in Admin → Students before this grade can be saved");
+  await expect(notice).toContainText("No student code on record — type it in the sheet's Student field, or use Get from Moodle there");
   await notice.getByRole("link", { name: "Fill it in" }).click();
   await expect(admin).toHaveURL(/\/admin\/students\?filter=missing/);
   await expect(admin.getByRole("button", { name: `Edit code of ${target.fullName}` })).toBeVisible();

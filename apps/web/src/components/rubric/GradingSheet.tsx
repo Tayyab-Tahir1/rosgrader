@@ -21,6 +21,7 @@ import {
 import { cn } from "@/lib/utils";
 import { MediaList, type MediaUrl } from "./SheetMedia";
 import { SheetUnit } from "./SheetUnit";
+import type { StudentCodeAssist } from "./StudentCodeField";
 
 export type SheetLayout = "panel" | "full";
 
@@ -48,6 +49,8 @@ export interface GradingSheetProps {
   aiNotes?: Record<string, AiRowNote>;
   /** S40: while an AI run is under way, the rows it may change ("AI checking…"). */
   aiChecking?: ReadonlySet<string>;
+  /** S44: the Student item is editable while grading — the student's code on record, and "Get from Moodle". */
+  studentCode?: StudentCodeAssist;
   renderEvidence?: (key: string, auto: AutoAnswer) => ReactNode;
   /** Show option points and the running total (off for graders who shouldn't see weights). */
   showPoints?: boolean;
@@ -94,8 +97,14 @@ export function GradingSheet(props: GradingSheetProps) {
   const effectiveFilter: SheetFilter = readOnly ? "all" : filter;
   // rows get their auto/needs-you chips once anything helps with the sheet: the checker, or an AI run (S43)
   const assisted = Object.keys(auto).length > 0 || Object.keys(props.aiNotes ?? {}).length > 0 || (props.aiChecking?.size ?? 0) > 0;
+  // the Student item while grading (S44): the app fills it, the grader may edit it
+  const editableCode = (u: Unit) => u.role === "student_code" && Boolean(props.studentCode) && !readOnly;
+  // with no code on record when the sheet opened it needs the grader, and stays under Needs you for the visit once
+  // typed or found (a row never vanishes under the grader's cursor)
+  const [codeMissingAtOpen] = useState(() => props.studentCode?.recorded === null);
   // App-filled identity rows never "need you"; they only appear under All.
-  const visible = (u: Unit) => (locked.has(u.key) ? effectiveFilter === "all" : inFilter(effectiveFilter, u, answers, auto));
+  const identityRow = (u: Unit) => locked.has(u.key) || (editableCode(u) && !codeMissingAtOpen);
+  const visible = (u: Unit) => (identityRow(u) ? effectiveFilter === "all" : inFilter(effectiveFilter, u, answers, auto));
 
   const setAnswer = (key: string, value: AnswerValue) => {
     if (readOnly || locked.has(key)) return;
@@ -162,7 +171,7 @@ export function GradingSheet(props: GradingSheetProps) {
         readOnly={readOnly}
         locked={locked.has(unit.key)}
         active={activeKey === unit.key}
-        showMeta={!readOnly && (a !== undefined || assisted)}
+        showMeta={!readOnly && (a !== undefined || assisted) && !editableCode(unit)}
         showPoints={showPoints}
         missing={showMissing && missingKeys.has(unit.key)}
         dense={dense}
@@ -173,6 +182,7 @@ export function GradingSheet(props: GradingSheetProps) {
         ai={readOnly ? undefined : props.aiNotes?.[unit.key]}
         aiChecking={!readOnly && (props.aiChecking?.has(unit.key) ?? false)}
         onUseAi={(v) => setAnswer(unit.key, v)}
+        studentCode={editableCode(unit) ? props.studentCode : undefined}
         onEvidence={a && a.source !== "ai" && props.onEvidence ? () => props.onEvidence?.(unit.key, a) : undefined}
         onActivate={() => setActiveKey(unit.key)}
       >

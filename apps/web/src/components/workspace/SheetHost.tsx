@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState, useTransition } f
 import { AiSuggestionsPanel } from "@/components/ai/AiSuggestionsPanel";
 import type { AiHostConfig, AiPanelResult } from "@/components/ai/types";
 import { GradingSheet, type SheetLayout } from "@/components/rubric/GradingSheet";
+import type { StudentCodeAssist } from "@/components/rubric/StudentCodeField";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatPoints } from "@/lib/grades/score";
@@ -50,6 +51,8 @@ export interface SheetHostProps {
    * done), fills the rows that need the grader and replaces a checker answer only when the AI is confident; the kept
    * run is shown again on reopening. Never over the grader's own answers (lib/rubrics/ai-fill says which those are).
    */
+  /** S44: the Student item is editable while grading (the student's code on record, "Get from Moodle"). */
+  studentCode?: StudentCodeAssist;
   ai?: AiHostConfig;
   /** "Possible copying (N students)" chip for the sheet header; opens the compare view. */
   copyChip?: ReactNode;
@@ -67,13 +70,16 @@ export const LAYOUT_COOKIE = "rg_sheet_layout";
  * autosave to the server, "Accept all auto", a review summary before Submit, view mode after it and
  * "Edit & resubmit" (confirmation; a correction row goes to the responses sheet).
  */
+/** Rows neither the checker nor the AI fills: the locked ones and the Student item (S44: the app's, or the grader's). */
+const appFilledKeys = (rubric: Rubric, locked: readonly string[]): string[] => [...locked, ...unitsOf(rubric).filter((u) => u.role === "student_code").map((u) => u.key)];
+
 export function SheetHost(props: SheetHostProps) {
   const router = useRouter();
   // a kept AI run is shown again and applied the same way (the draft, if one was saved, already holds it; a row there
   // holding the checker's answer may be the grader's choice)
   const [answers, setAnswers] = useState<Answers>(() =>
     props.mode === "complete" && props.ai?.kept?.suggestions
-      ? applyAiPicks(unitsOf(props.rubric), props.initialAnswers, props.autoAnswers, props.ai.kept.suggestions, { locked: props.lockedKeys, checkerMayBeGraders: props.ai.hadDraft })
+      ? applyAiPicks(unitsOf(props.rubric), props.initialAnswers, props.autoAnswers, props.ai.kept.suggestions, { locked: appFilledKeys(props.rubric, props.lockedKeys), checkerMayBeGraders: props.ai.hadDraft })
       : props.initialAnswers,
   );
   const [layout, setLayout] = useState<SheetLayout>(props.initialLayout);
@@ -91,6 +97,7 @@ export function SheetHost(props: SheetHostProps) {
   // set while a submit is under way: a late autosave must not recreate the draft the save just removed
   const submittingNow = useRef(false);
   const units = useMemo(() => unitsOf(props.rubric), [props.rubric]);
+  const appKeys = useMemo(() => appFilledKeys(props.rubric, props.lockedKeys), [props.rubric, props.lockedKeys]);
   // The report can arrive after the sheet mounted (analysis on open): pre-select its suggestions for rows that
   // are still unanswered, never over the grader's own answers.
   const [seededWith, setSeededWith] = useState(props.autoAnswers);
@@ -172,7 +179,7 @@ export function SheetHost(props: SheetHostProps) {
       setAiRun(r);
       setAiLanded(true);
       setAnswers((a) => {
-        const next = applyAiPicks(units, a, autoAnswers.current, picks, { locked: props.lockedKeys, touched: touched.current, previous, checkerMayBeGraders: props.ai?.hadDraft });
+        const next = applyAiPicks(units, a, autoAnswers.current, picks, { locked: appKeys, touched: touched.current, previous, checkerMayBeGraders: props.ai?.hadDraft });
         if (next !== a) {
           dirty.current = true;
           saveSoon.current = true;
@@ -195,21 +202,21 @@ export function SheetHost(props: SheetHostProps) {
   // (the latest run's answer wins; an earlier one counts only while the row holds an answer — an emptied row needs you)
   const sheetAuto = useMemo(() => {
     const kept = earlierPicks.filter((p) => !isEmptyAnswer(own(answers, p.key)));
-    return withAiAnswers(units, props.autoAnswers, [...kept, ...(aiRun?.suggestions ?? [])], props.lockedKeys);
-  }, [units, props.autoAnswers, aiRun, earlierPicks, answers, props.lockedKeys]);
+    return withAiAnswers(units, props.autoAnswers, [...kept, ...(aiRun?.suggestions ?? [])], appKeys);
+  }, [units, props.autoAnswers, aiRun, earlierPicks, answers, appKeys]);
   const sheetNotes = useMemo(() => Object.fromEntries(Object.entries(notes).filter(([key]) => own(sheetAuto, key)?.source !== "ai")), [notes, sheetAuto]);
   // while a run is under way: the rows it may change (the ones the server asks about that the grader hasn't set)
   const aiChecking = useMemo(() => {
     if (!aiPending) return undefined;
     const keys = rowsToAsk(units, props.autoAnswers).rows.map((r) => r.unit.key);
-    return new Set(keys.filter((k) => !props.lockedKeys.includes(k) && !touchedKeys.has(k)));
-  }, [aiPending, units, props.lockedKeys, props.autoAnswers, touchedKeys]);
+    return new Set(keys.filter((k) => !appKeys.includes(k) && !touchedKeys.has(k)));
+  }, [aiPending, units, appKeys, props.autoAnswers, touchedKeys]);
 
   const acceptAllAuto = () => {
     const next: Answers = { ...answers };
     for (const u of units) {
       const a = own(sheetAuto, u.key);
-      if (usableAuto(a) && !props.lockedKeys.includes(u.key)) next[u.key] = a.answer;
+      if (usableAuto(a) && !appKeys.includes(u.key)) next[u.key] = a.answer;
     }
     onChange(next);
   };
@@ -227,7 +234,7 @@ export function SheetHost(props: SheetHostProps) {
   const counts = useMemo(() => {
     const c = { auto: 0, ai: 0, edited: 0, manual: 0 };
     for (const u of units) {
-      if (u.options.length === 0 || props.lockedKeys.includes(u.key)) continue;
+      if (u.options.length === 0 || appKeys.includes(u.key)) continue;
       if (isEmptyAnswer(own(answers, u.key))) continue;
       const s = stateOf(u, answers, props.autoAnswers);
       const byAi = notes[u.key]?.status === "filled" || notes[u.key]?.status === "changed";
@@ -237,7 +244,7 @@ export function SheetHost(props: SheetHostProps) {
       else c.manual += 1;
     }
     return c;
-  }, [answers, units, props.autoAnswers, props.lockedKeys, notes]);
+  }, [answers, units, props.autoAnswers, appKeys, notes]);
   const score = scoreRubric(props.rubric, answers);
   const comment = (role: string) => {
     const u = units.find((x) => x.role === role);
@@ -281,6 +288,7 @@ export function SheetHost(props: SheetHostProps) {
       lockedKeys={props.lockedKeys}
       aiNotes={mode === "complete" ? sheetNotes : undefined}
       aiChecking={mode === "complete" ? aiChecking : undefined}
+      studentCode={mode === "complete" ? props.studentCode : undefined}
       showPoints
       onEvidence={props.onEvidence ? (key) => props.onEvidence?.(key) : undefined}
       submittedInfo={

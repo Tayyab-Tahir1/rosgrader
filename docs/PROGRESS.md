@@ -1020,3 +1020,58 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   this visit for rows that still hold an answer (the latest run wins; an emptied row needs the grader); test added
   (fails without the fix). LOW (kept as intended, like the checker): Accept all auto also takes the AI's answers.
 
+
+## 2026-10-10 — S44 the Student code comes from the system; graders may correct it or get it from Moodle
+
+- **Reported (user, from a grader):** a Task 4.1 grade could not be submitted: the Student row showed the student's
+  code with "— not on this list". The form's list of codes was frozen before the student enrolled. The user: "the
+  system already have the IDs so it should get the ID from there. Not rely on the grading sheet", and "if ID do not
+  exist then it can get from moodle and also grader can be able to edit the ID while grading".
+- **Cause:** from Task 3.2 on, the forms' Student item is a dropdown of codes. The app filled it with the record's
+  code, which the list lacked, and locked the row; `validateAnswers` then refused the value as an unknown option.
+- **Built:**
+  - A Student dropdown takes one of its options or any six-digit code (`validateAnswers`).
+  - `saveGrade` files the Student value as follows:
+    - nothing posted: the record's code;
+    - one of the form's options, or the record's own code: kept as it is;
+    - anything else: six digits that no other student holds, filed as the list's option for that code when there is
+      one (labels such as `900001IASM` match too).
+  - A Student value that differs from the record, or from the grade it replaces, is audited (`studentCode {record,
+    filed, previous}` in `grade.save` / `grade.resubmit`), and a reviewer's change is listed in the grader's note. The
+    student's record is left as it is. The grader code stays app-filled and locked.
+  - On the sheet the Student item is a field (`StudentCodeField`):
+    - the record's code, with the form's options as suggestions;
+    - a note: from the record / changed (with **Use 900001**) / six digits needed;
+    - with no code on record, **Get from Moodle**.
+  - The field is editable on first grades, resubmits and reviewer edits. The checker, the AI and Accept all auto never
+    fill it.
+  - Get from Moodle (`fetchStudentCode`, `fetchStudentCodeAction`) reads the student's Moodle ID number and their
+    `ias0220_<code>` file names, then saves the code on the record through `applyStudentCode` (audited
+    `student.code_found`). Only the student's grader or an admin may ask, and only while the course is writable.
+  - The Moodle sync also reads matriculation-style ID numbers (`codeFromIdnumber`: six digits plus letters).
+  - The review page's no-code notice now points to the field.
+- **Tests:**
+  - unit: save, model, the sheet (field, notes, Use, Get from Moodle, the six-digit warning), SheetHost (no
+    AI/checker fill), the lookup;
+  - e2e `student-code.spec.ts`, on the synthetic Task 3.2 form: a code missing from the list is submitted, and a
+    student with no code gets it typed after Moodle has none;
+  - `history.spec` 5 updated for the new notice text.
+- **Review (code-reviewer: 2 HIGH, security-reviewer: no critical/high), all fixed with tests that fail without them:**
+  - HIGH: on Needs you, an empty Student row vanished at the first digit (answered identity rows were All-only). A row
+    with no code on record when the sheet opened now stays under Needs you for the visit.
+  - HIGH: a slow Get from Moodle reply answered through the onChange of the click, undoing rows changed meanwhile. It
+    now answers through the latest one.
+  - MEDIUM: a pasted code with spaces left Submit disabled (`validateAnswers` now trims). The lookup took any lone six
+    digits in a file name; it now takes only `ias0220_<code>` names, and its note says where the code was found. An
+    option label holding no or several codes was filed unchecked; it is refused unless it is the app's own pick. A
+    typed code already on another student's grade for the task is refused. The audit also notes a change from the
+    previous grade, and the reviewer's change note lists the Student code.
+  - MEDIUM/LOW (lookup): it checks the course is writable, audits under the grader, gives a fixed message on a
+    conflict (the stored note can name other values), and reports an expired Moodle access (`expireAccess`) or logs
+    another failure.
+  - LOW: the lookup note is a live region present from the start, focus returns to the field after a lookup, and the
+    Use button names the record.
+  - Kept as decided: a code typed for a student with no record isn't written to the record (an admin sets it under
+    Students, or Get from Moodle does). Graders can learn that a code exists, but they already see the form's code
+    list. The Moodle ID number is trusted, as the course sync already does: students can't change it in TalTech's
+    Moodle (confirmed by the user).

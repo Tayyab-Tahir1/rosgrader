@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -176,6 +176,144 @@ describe("GradingSheet — complete mode", () => {
     expect(select.value).toBe("256962");
     expect(select.selectedOptions[0]).toHaveTextContent("256962 — not on this list");
     expect(screen.getByTestId("sheet-submit")).toBeDisabled();
+  });
+});
+
+describe("S44: the Student row holds the student's code from the system, on the list or not", () => {
+  // the demo sheet with its Student item as a dropdown of codes (like the Task 3.2 and 4.1 forms); synthetic codes
+  const withStudentList: Rubric = withDerivedKeys({
+    ...DEMO_RUBRIC,
+    sections: DEMO_RUBRIC.sections.map((sec) => ({
+      ...sec,
+      items: sec.items.map((i) =>
+        "role" in i && i.role === "student_code"
+          ? { ...i, type: "dropdown" as const, options: ["910001", "910002"].map((label, n) => ({ id: `s${n}`, label, points: 0 })) }
+          : i,
+      ),
+    })),
+  } as Rubric);
+  const studentKey = unitsOf(withStudentList).find((u) => u.role === "student_code")!.key;
+
+  const input = () => within(rowOf(studentKey)).getByTestId("student-code-input") as HTMLInputElement;
+  const note = () => within(rowOf(studentKey)).getByTestId("student-code-note");
+
+  it("a code the form's list lacks shows as the student's own and doesn't block Submit", () => {
+    render(<Harness rubric={withStudentList} studentCode={{ recorded: "999998" }} initial={{ ...complete(withStudentList), [studentKey]: "999998" }} onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    expect(input().value).toBe("999998");
+    expect(note()).toHaveTextContent("From the student's record — not on the form's list, which is fine.");
+    expect(screen.queryByText("Some answers don't match the sheet's options")).toBeNull();
+    expect(screen.getByTestId("sheet-submit")).toBeEnabled();
+  });
+
+  it("the grader can correct the code, go back to the record's, and is told a code is six digits", async () => {
+    const user = userEvent.setup();
+    const onAnswers = vi.fn();
+    render(<Harness rubric={withStudentList} studentCode={{ recorded: "999998" }} initial={{ ...complete(withStudentList), [studentKey]: "999998" }} onAnswers={onAnswers} onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    await user.clear(input());
+    await user.type(input(), "999997");
+    expect(onAnswers).toHaveBeenLastCalledWith(expect.objectContaining({ [studentKey]: "999997" }));
+    expect(note()).toHaveTextContent("Changed from the student's record (999998).");
+    expect(screen.getByTestId("sheet-submit")).toBeEnabled();
+
+    await user.type(input(), "x");
+    expect(note()).toHaveTextContent("A student code is six digits.");
+    expect(input()).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByTestId("sheet-submit")).toBeDisabled();
+
+    await user.click(within(rowOf(studentKey)).getByTestId("student-code-use-record"));
+    expect(input().value).toBe("999998");
+    expect(screen.getByTestId("sheet-submit")).toBeEnabled();
+  });
+
+  it("with no code on record the grader types it or gets it from Moodle", async () => {
+    const user = userEvent.setup();
+    const lookup = vi.fn(async () => ({ code: "999996" }));
+    const answers = complete(withStudentList);
+    delete answers[studentKey];
+    render(<Harness rubric={withStudentList} studentCode={{ recorded: null, lookup }} initial={answers} onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    expect(note()).toHaveTextContent("No code on record for this student — type it.");
+    expect(screen.getByTestId("sheet-submit")).toBeDisabled();
+
+    await user.click(within(rowOf(studentKey)).getByTestId("student-code-moodle"));
+    expect(lookup).toHaveBeenCalledOnce();
+    await waitFor(() => expect(within(rowOf(studentKey)).getByTestId("student-code-lookup-note")).toHaveTextContent("Found in Moodle (the student's ID number): 999996."));
+    expect(input().value).toBe("999996");
+    expect(input()).toHaveFocus();
+    expect(note()).toHaveTextContent("Typed by you (no code on record).");
+    expect(screen.getByTestId("sheet-submit")).toBeEnabled();
+  });
+
+  it("says why when Moodle has no code, and leaves the field for the grader", async () => {
+    const user = userEvent.setup();
+    const lookup = vi.fn(async () => ({ error: "Moodle has no code for this student. Type it in the Student field." }));
+    const answers = complete(withStudentList);
+    delete answers[studentKey];
+    render(<Harness rubric={withStudentList} studentCode={{ recorded: null, lookup }} initial={answers} onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    await user.click(within(rowOf(studentKey)).getByTestId("student-code-moodle"));
+    await waitFor(() => expect(within(rowOf(studentKey)).getByTestId("student-code-lookup-note")).toHaveTextContent("Moodle has no code for this student. Type it in the Student field."));
+    expect(input().value).toBe("");
+    await user.type(input(), "999995");
+    expect(screen.getByTestId("sheet-submit")).toBeEnabled();
+  });
+
+  it("with no code on record the row stays under Needs you while it is typed or found (it never vanishes)", async () => {
+    const user = userEvent.setup();
+    let found: (r: { code: string; from: "files" }) => void = () => {};
+    const lookup = vi.fn(() => new Promise<{ code: string; from: "files" }>((resolve) => (found = resolve)));
+    // a row only the grader answers (no checker answer): it is under Needs you too
+    const other = unitsOf(withStudentList).find((u) => !u.role && u.required && u.options.length > 1 && u.kind !== "multi_choice" && !(u.key in AUTO))!;
+    const answers = complete(withStudentList);
+    delete answers[studentKey];
+    delete answers[other.key];
+    render(<Harness rubric={withStudentList} studentCode={{ recorded: null, lookup }} initial={answers} onSubmit={vi.fn()} />);
+    expect(screen.getByRole("tab", { name: /Needs you/ })).toHaveAttribute("aria-selected", "true");
+    await user.type(input(), "9");
+    expect(input()).toHaveValue("9");
+    expect(input()).toHaveFocus();
+    await user.clear(input());
+
+    // a slow lookup: the grader answers another row meanwhile, and the code lands without undoing it
+    await user.click(within(rowOf(studentKey)).getByTestId("student-code-moodle"));
+    const otherOption = within(rowOf(other.key)).getAllByRole("radio")[0];
+    await user.click(otherOption);
+    expect(otherOption).toBeChecked();
+    await act(async () => found({ code: "999995", from: "files" }));
+    expect(input()).toHaveValue("999995");
+    expect(within(rowOf(other.key)).getAllByRole("radio")[0]).toBeChecked();
+    expect(within(rowOf(studentKey)).getByTestId("student-code-lookup-note")).toHaveTextContent("Found in the student's submitted ias0220_ file name: 999995.");
+  });
+
+  it("a pasted code with spaces around it is fine; letters after the record's code offer it back", async () => {
+    const user = userEvent.setup();
+    render(<Harness rubric={withStudentList} studentCode={{ recorded: "999998" }} initial={{ ...complete(withStudentList), [studentKey]: "999998" }} onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    await user.clear(input());
+    await user.paste(" 999997 ");
+    expect(note()).toHaveTextContent("Changed from the student's record (999998).");
+    expect(screen.getByTestId("sheet-submit")).toBeEnabled();
+    await user.clear(input());
+    await user.type(input(), "999998x");
+    expect(note()).toHaveTextContent("A student code is six digits.");
+    expect(within(rowOf(studentKey)).getByRole("button", { name: "Use the code on the student's record, 999998" })).toBeInTheDocument();
+  });
+
+  it("the record's own code is never flagged, whatever its shape", () => {
+    render(<Harness rubric={withStudentList} studentCode={{ recorded: "9000011" }} initial={{ ...complete(withStudentList), [studentKey]: "9000011" }} onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    expect(note()).toHaveTextContent("From the student's record");
+    expect(input()).not.toHaveAttribute("aria-invalid");
+  });
+
+  it("without the assist (a submitted grade, a reviewer) the Student row stays a read-only answer", () => {
+    render(<Harness rubric={withStudentList} lockedKeys={[studentKey]} initial={{ ...complete(withStudentList), [studentKey]: "999998" }} onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    expect(within(rowOf(studentKey)).queryByTestId("student-code-input")).toBeNull();
+    const select = within(rowOf(studentKey)).getByRole("combobox") as HTMLSelectElement;
+    expect(select.selectedOptions[0]).toHaveTextContent("999998 — not on the form's list");
   });
 });
 
