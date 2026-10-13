@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.7.0 — 2026-10-13
+
+### Features
+
+- log weekly TA meetings per student from each TA's Moodle group
+
 ## v1.6.3 — 2026-10-10
 
 ### Fixes
