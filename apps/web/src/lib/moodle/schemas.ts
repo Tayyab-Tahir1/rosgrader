@@ -33,6 +33,8 @@ export const enrolledUserSchema = z.looseObject({
   email: opt(z.string()),
   idnumber: opt(z.string()),
   roles: opt(z.array(z.looseObject({ shortname: opt(z.string()) }))),
+  /** S45: the participant's groups; absent when the token can't see groups. */
+  groups: opt(z.array(z.looseObject({ id: int, name: orDefault(z.string(), "") }))),
 });
 export type EnrolledUser = z.infer<typeof enrolledUserSchema>;
 export const enrolledUsersSchema = z.array(enrolledUserSchema);

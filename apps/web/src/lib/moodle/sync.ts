@@ -12,6 +12,7 @@ import {
   type Task,
   tasks,
 } from "@/lib/db/schema";
+import { rolesOf, syncGroups } from "@/lib/meetings/groups-sync";
 import { notifySubmissionChanges, type SubmissionChange } from "@/lib/notify/submissions";
 import type { MoodleClient } from "./client";
 import { assertCourseWritable } from "./course-guard";
@@ -116,8 +117,8 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
   // --- roster (students only; teachers/TAs are not graded) ---
   const studentIdByMoodle = new Map<number, number>();
   for (const u of snap.users) {
-    const roles = u.roles?.map((r) => r.shortname).filter(Boolean);
-    if (roles && roles.length > 0 && !roles.includes("student")) continue;
+    const roles = rolesOf(u);
+    if (roles.length > 0 && !roles.includes("student")) continue;
     const fullName = u.fullname.trim() || `${u.firstname} ${u.lastname}`.trim();
     const firstName = u.firstname.trim() || null;
     const lastName = u.lastname.trim() || null;
@@ -147,11 +148,18 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
       result.students.created += 1;
     }
     studentIdByMoodle.set(u.id, studentId);
-    tx.insert(courseStudents).values({ courseId: course.id, studentId, enrolledAt: now }).onConflictDoNothing().run();
+    tx.insert(courseStudents).values({ courseId: course.id, studentId, enrolledAt: now, moodleRoles: roles }).onConflictDoNothing().run();
+    tx.update(courseStudents)
+      .set({ moodleRoles: roles })
+      .where(and(eq(courseStudents.courseId, course.id), eq(courseStudents.studentId, studentId)))
+      .run();
     applyStudentCode(tx, studentId, { moodle: codeFromIdnumber(u.idnumber) });
     const after = tx.select({ c: students.codeConflict }).from(students).where(eq(students.id, studentId)).get();
     if (after?.c) result.codeConflicts += 1;
   }
+
+  // --- S45: Moodle groups (one per TA) for the meeting lists; teachers are members but never students ---
+  syncGroups(tx, course.id, snap.users, studentIdByMoodle, now);
 
   // --- tasks (matched on assign id; formUrl / sheet / spec / weights are never touched) ---
   const courseTasks = tx.select().from(tasks).where(eq(tasks.courseId, course.id)).all();

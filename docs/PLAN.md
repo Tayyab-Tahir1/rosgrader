@@ -248,3 +248,18 @@ The user asked for the big-project scheme: two parallel local Opus workers (medi
 | S33b | docs/briefs/S33b-ui.md — pages, components, e2e (`src/app`, `src/components`, `e2e`) | rosgrader-s33b-ui | — |
 
 Then: supervisor DoD + Opus code and security review → fixes → PR → merge → `npm run release -- minor` (v1.1.0) → push → the user runs `rosgrader --update v1.1.0` on lab.
+
+## v1.7 — TA meetings (2026-10-13)
+The user asked for a place to log weekly TA meetings: each TA sees the students of their Moodle group (Participants →
+Groups, one group per TA, named after the TA), logs date, task, attended or absent, a 0–10 rating (attended only),
+comments and image/PDF attachments, and emails students through desktop Outlook (`mailto:`). Admins see every log and
+export it to Excel. Decisions with the user: "student role only" applies to Meetings only; the current TA sees the
+whole history of their students and edits only their own entries; the rating is optional; the task list is the live
+tasks plus "General / other"; attachments are PNG, JPEG, WebP or PDF up to 10 MB, ten per meeting.
+
+| Session | Scope | Worker | Migration |
+|---|---|---|---|
+| S45 | Moodle groups and roles in the sync; `src/lib/meetings`; `/meetings` (My students, student log, All meetings + export, Groups); e2e | supervisor (local) | 0032 |
+
+Then: DoD + code and security review → fixes → PR → merge (by the user) → `npm run release -- minor` (v1.7.0) → push →
+the user runs `rosgrader --update v1.7.0` on lab.

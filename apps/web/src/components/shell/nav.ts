@@ -1,5 +1,6 @@
 import {
   ArrowDownUp,
+  CalendarCheck,
   ClipboardCheck,
   ClipboardList,
   GraduationCap,
@@ -31,6 +32,7 @@ export interface NavItem {
 /** Icons are resolved by key on the client: components can't cross the server/client boundary. */
 export const NAV_ICONS: Record<string, LucideIcon> = {
   queue: ListChecks,
+  meetings: CalendarCheck,
   profile: UserRound,
   overview: LayoutGrid,
   tasks: ClipboardList,
@@ -51,6 +53,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
 
 export const GRADER_NAV: NavItem[] = [
   { key: "queue", label: "My queue", href: "/queue" },
+  { key: "meetings", label: "Meetings", href: "/meetings" },
   { key: "profile", label: "Profile", href: "/profile" },
 ];
 
@@ -58,6 +61,7 @@ export const ADMIN_NAV: NavItem[] = [
   { key: "overview", label: "Overview", href: "/admin/overview" },
   // Every admin is always a grader too (PLAN §3 "Allocation").
   { key: "queue", label: "My queue", href: "/queue" },
+  { key: "meetings", label: "Meetings", href: "/meetings" },
   { key: "review", label: "Review", href: "/admin/review" },
   { key: "tasks", label: "Tasks", href: "/admin/tasks" },
   { key: "rubrics", label: "Grading sheets", href: "/admin/rubrics" },
