@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin", "0027_s37_auto_distribute", "0028_s38_even_out", "0029_s40_ai_runs", "0030_s41_reference", "0031_s42_reference_token"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin", "0027_s37_auto_distribute", "0028_s38_even_out", "0029_s40_ai_runs", "0030_s41_reference", "0031_s42_reference_token", "0032_s45_meetings"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -424,6 +424,28 @@ describe("migrations", () => {
     sqlite.prepare("insert into reference_sources (course_id, url, file_count) values (1, 'https://github.com/o/r', 3)").run();
     migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
     expect(sqlite.prepare("select url, file_count, token_enc from reference_sources").get()).toEqual({ url: "https://github.com/o/r", file_count: 3, token_enc: null });
+  });
+
+  it("0032 on an existing 0031 database: the roster stays with no roles yet, and a course's meetings go with it", () => {
+    const sqlite = new Database(":memory:");
+    sqlite.pragma("foreign_keys = ON");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(31) });
+    sqlite.prepare("insert into users (role, active, username, email, full_name, created_at) values ('grader', 1, 'g', 'g@example.test', 'G', 1)").run();
+    sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at) values (1, 'IAS0220', 'active', 1)").run();
+    sqlite.prepare("insert into students (moodle_user_id, full_name, created_at) values (501, 'Student Synthetic', 1)").run();
+    sqlite.prepare("insert into course_students (course_id, student_id, enrolled_at) values (1, 1, 1)").run();
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    expect(sqlite.prepare("select course_id, student_id, moodle_roles from course_students").get()).toEqual({ course_id: 1, student_id: 1, moodle_roles: null });
+    sqlite.prepare("insert into moodle_groups (course_id, moodle_group_id, name, grader_id, mapped_by, updated_at) values (1, 10, 'G', 1, 'name', 1)").run();
+    sqlite.prepare("insert into moodle_group_members (group_id, moodle_user_id, kind, student_id, full_name) values (1, 501, 'student', 1, 'Student Synthetic')").run();
+    sqlite.prepare("insert into meetings (course_id, student_id, grader_id, meeting_date, attended, score, created_at, updated_at, updated_by) values (1, 1, 1, '2026-10-12', 1, 7, 1, 1, 1)").run();
+    sqlite.prepare("insert into meeting_notes (meeting_id, position, body) values (1, 0, 'note')").run();
+    sqlite.prepare("insert into meeting_files (meeting_id, stored_name, original_name, mime, bytes, sha256, uploaded_by, created_at) values (1, 'x.png', 'a.png', 'image/png', 1, 'h', 1, 1)").run();
+    sqlite.prepare("delete from course_students").run();
+    sqlite.prepare("delete from courses").run();
+    for (const table of ["moodle_groups", "moodle_group_members", "meetings", "meeting_notes", "meeting_files"]) {
+      expect(sqlite.prepare(`select count(*) n from ${table}`).get()).toEqual({ n: 0 });
+    }
   });
 
   describe("0021 (S13 retention) on an existing 0020 database", () => {

@@ -101,7 +101,7 @@ describe("Moodle sync hook — resubmitted", () => {
       moodleCourseId: MOODLE_COURSE,
       fetchedAt: at,
       courseName: null,
-      users: [{ id: 501, username: "s501", idnumber: undefined, fullname: "Student Synthetic", firstname: "Student", lastname: "Synthetic", email: "s501@students.example.test", roles: [{ shortname: "student" }] }],
+      users: [{ id: 501, username: "s501", idnumber: undefined, fullname: "Student Synthetic", firstname: "Student", lastname: "Synthetic", email: "s501@students.example.test", roles: [{ shortname: "student" }], groups: undefined }],
       assignments: [{ id: ASSIGN, cmid: 9801, course: MOODLE_COURSE, name: "Task 2: ROS nodes", duedate: 1790000000, cutoffdate: 0, allowsubmissionsfromdate: 0 }],
       submissions: new Map([
         [ASSIGN, [{ id: 1, userid: 501, groupid: 0, attemptnumber: 0, timemodified, status, latest: undefined, plugins: [{ type: "file", fileareas: [{ area: "submission_files", files: [{ filename: "w.zip", filepath: "/", fileurl: "https://moodle.example.test/f", filesize, mimetype: "application/zip", timemodified }] }] }] }]],

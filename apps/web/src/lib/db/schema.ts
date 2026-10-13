@@ -167,6 +167,8 @@ export const courseStudents = sqliteTable(
       .notNull()
       .references(() => students.id),
     enrolledAt: timestamp("enrolled_at").notNull(),
+    /** S45: the Moodle role shortnames at the last sync; Meetings lists only students with no other role. */
+    moodleRoles: text("moodle_roles", { mode: "json" }).$type<string[]>(),
   },
   (t) => [
     uniqueIndex("course_students_unique").on(t.courseId, t.studentId),
@@ -778,11 +780,12 @@ export type RubricRow = typeof rubrics.$inferSelect;
 export type RubricVersionRow = typeof rubricVersions.$inferSelect;
 
 // Split-out tables: S14 Moodle connections (access), S19 outside grades (history), S20 notifications, S21 graders'
-// AI keys and usage (ai), S13 cleanup runs (retention), S33 passwords and two-step (auth).
+// AI keys and usage (ai), S13 cleanup runs (retention), S33 passwords and two-step (auth), S45 TA meetings.
 export * from "./schema-access";
 export * from "./schema-auth";
 export * from "./schema-ai";
 export * from "./schema-history";
+export * from "./schema-meetings";
 export * from "./schema-notify";
 export * from "./schema-reference";
 export * from "./schema-retention";

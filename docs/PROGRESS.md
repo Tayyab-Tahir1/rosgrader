@@ -1075,3 +1075,60 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
     Students, or Get from Moodle does). Graders can learn that a code exists, but they already see the form's code
     list. The Moodle ID number is trusted, as the course sync already does: students can't change it in TalTech's
     Moodle (confirmed by the user).
+
+
+## 2026-10-13 — S45 TA meetings: each TA's Moodle group, a meeting log per student, Outlook email, Excel export
+
+- **Asked (user):** "add a section in the app so the users (both admin and graders) can see that list [the Moodle
+  participants of their group], click on the student and then put the comments, select the task … select the date of
+  the meeting, also tick mark if the student attended or not … score from 0 to 10", "The admins should be able to see
+  the full information … and also able to export it to excel sheet", an email button that opens Outlook with To and
+  Subject set, "only pick those who have the roles as student only", and "multiple comment boxes or attachments".
+- **Decided with the user:** one Moodle group per TA, named after the TA; "student only" applies to Meetings only
+  (grading keeps its roster); desktop Outlook through `mailto:`; the current TA sees the whole history, edits only
+  their own entries; the rating is asked only when the student attended, with its scale explained, and is optional;
+  the task list is the live tasks plus "General / other"; attachments are images or PDF, 10 MB each, ten per meeting.
+- **Built:**
+  - Sync: `core_enrol_get_enrolled_users` already returns each participant's `groups`; the sync now stores them
+    (`moodle_groups`, `moodle_group_members`, migration 0032) with each enrolment's role shortnames
+    (`course_students.moodle_roles`). No new Moodle function. Memberships are replaced on each sync that sees groups;
+    a sync where nobody is in any group, or no participant carries `groups`, changes nothing.
+  - A group's TA is matched on each sync unless an admin set it: the one active user whose name is the group's name
+    (case and accents ignored), else the one app user among its teacher members (Moodle id, email or a grader email
+    link). Automatic changes are audited (`meeting.group_auto_map`).
+  - `/meetings` (in the side menu for graders and admins): the TA's students (student role only) with last meeting,
+    attended/total, average rating and last task; search; filters All / Not met this week / Absent last time; Email
+    (one student, To + "Hi …"), **Email all** (BCC) and **Email absentees** of a recent day (BCC), all with the subject
+    "TA meeting — IAS0220"; **Copy addresses** when a link would pass Outlook's ~2 000-character limit. Admins can view
+    any TA's list.
+  - `/meetings/[student]`: Log a meeting (date, task, Attended/Absent, the 0–10 rating only when attended, comment
+    boxes added and removed, attachments) and the timeline of every meeting, with Edit and Delete for its TA or an
+    admin. Attachments are checked by their bytes (PNG, JPEG, WebP, `%PDF-`), stored as `<dataDir>/meetings/<course>/
+    <uuid>.<ext>` and served only to staff who may see the student; images open inline, PDFs download.
+  - Admins: **All meetings** (per-TA summary, filters by TA, task, attendance, dates, student, and **Export to Excel**
+    with the same filters: sheets Meetings, Students, TAs) and **Groups** (each Moodle group's TA, set by hand,
+    cleared, or handed back to automatic matching; audited `meeting.group_map`).
+  - Create, change and delete are audited (`meeting.create|update|delete`; a deleted meeting's comments are kept in
+    the audit entry). Archived courses are read-only.
+- **Tests:** unit — sync and matching, access (other group, history from an earlier TA, author/admin edits), save
+  (validation, absent clears the rating, archived course, files by bytes/size/count, partial-write cleanup), queries
+  and filters, mailto encoding and length, export sheets, form parsing, migration 0032 on a 0031 database;
+  component — the meeting form; e2e `meetings.spec.ts` — a TA's list and mailto links, logging an attended meeting
+  with two comments, a rating and a PNG, then an absence, Email absentees, another TA reading the history but not
+  editing, an admin re-mapping a group, filtering and exporting (the xlsx is read back). Screens:
+  `docs/screens/meetings-*` (1440 and 1024, light and dark).
+- **Review (code-reviewer and security-reviewer: no critical/high), fixed with tests that fail without the fix:**
+  - MEDIUM: a sync that saw groups but nobody in them wiped every group's members; now ignored.
+  - MEDIUM: a failed write of a later attachment left the earlier ones on disk; all are removed.
+  - MEDIUM: a lecturer who is the only app user in every group took all of them; the group's name now wins.
+  - MEDIUM: the export prefixed text starting with `=`/`-` with `'`, which Excel shows literally; exceljs writes
+    strings as text, so values are written as typed.
+  - MEDIUM (security): uploads read up to ~100 MB into memory with no limit on parallel posts; a declared size over
+    the cap is refused before reading, and each user has one meeting save at a time (429).
+  - MEDIUM (security): automatic group matches changed who sees a group without a trace; now audited.
+  - LOW: the attachment count is checked again inside the transaction; file removal after a delete is best effort;
+    a TA gets the same refusal for an unknown student id as for another group's student.
+  - Kept as decided: the current TA sees earlier TAs' notes (asked for); "not met in 7 days" counts a meeting with any
+    TA; the deleted meeting's comments stay in the admin-only audit log.
+  - Noted, not changed (pre-existing): `src/proxy.ts` puts the app CSP on every response, replacing the `sandbox` CSP
+    the review file route sets.
