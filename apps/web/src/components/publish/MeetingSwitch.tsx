@@ -52,7 +52,7 @@ export function MeetingSwitch({ courseId, on, min, disabled, action, minAction }
           data-testid="meeting-min-score"
           value={minimum}
           disabled={disabled || pending}
-          className="h-7 w-24 py-0 text-xs"
+          className="h-7 w-32 py-0 text-xs"
           onChange={(e) => {
             const next = e.target.value;
             const before = minimum;

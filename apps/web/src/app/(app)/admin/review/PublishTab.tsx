@@ -61,11 +61,11 @@ export async function PublishTab({ db, actor, course, taskId, adjust }: { db: Db
       <input type="hidden" name="tab" value="publish" />
       <label className="grid gap-0.5 text-ink-2">
         Task
-        <NativeSelect name="task" defaultValue={String(chosen.id)} className="w-56" aria-label="Task to publish">
+        <NativeSelect name="task" defaultValue={String(chosen.id)} className="w-72" aria-label="Task to publish">
           {linked.map((t) => (
             <option key={t.id} value={t.id}>
               {t.title}
-              {(pending.get(t.id) ?? 0) > 0 ? ` (${pending.get(t.id)} approved, not in Moodle)` : ""}
+              {(pending.get(t.id) ?? 0) > 0 ? ` (${pending.get(t.id)} to publish)` : ""}
             </option>
           ))}
         </NativeSelect>
