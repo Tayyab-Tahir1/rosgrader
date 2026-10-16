@@ -112,6 +112,7 @@ export async function PublishTab({ db, actor, course, taskId, adjust }: { db: Db
       name: r.name,
       code: r.code,
       score: formatPoints(r.score),
+      rawScore: r.score,
       maxGrade: a.maxGrade,
       feedback: r.feedback,
       chip: PUBLISH_CHIP[r.status],

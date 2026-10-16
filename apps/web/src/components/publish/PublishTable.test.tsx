@@ -12,6 +12,7 @@ const row = (studentId: number, name: string, over: Partial<PublishRowView> = {}
   name,
   code: null,
   score: "8",
+  rawScore: 8,
   maxGrade: 10,
   feedback: "",
   chip: { status: "pass", label: "Ready" },

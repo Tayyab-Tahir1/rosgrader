@@ -8,7 +8,7 @@ import { getDb } from "@/lib/db/db";
 import { kickMailWorker } from "@/lib/mail/worker";
 import { markAccessExpired } from "@/lib/moodle/access/connections";
 import { publishAccess, publishAccessCandidates } from "@/lib/moodle/access/service";
-import { MoodleAuthError } from "@/lib/moodle/errors";
+import { MoodleAccessError, MoodleAuthError } from "@/lib/moodle/errors";
 import { loadTask } from "@/lib/allocation/access";
 import { applyPublish } from "@/lib/publish/apply";
 import { assertReviewer } from "@/lib/review/reviewer";
@@ -43,6 +43,15 @@ export async function publishAction(_prev: PublishState, formData: FormData): Pr
     if (courseId === null) throw new DomainError("task_without_course", "Task is not attached to a course");
     assertReviewer(db, actor, courseId);
     publishAccess(db, actor); // throws the "connect Moodle" message when nobody's connection works
+    const expectedScores = new Map(
+      formData.getAll("expect").flatMap((v) => {
+        const [sid, score] = String(v).split(":").map(Number);
+        return Number.isSafeInteger(sid) && Number.isFinite(score) ? [[sid, score] as const] : [];
+      }),
+    );
+    const workflow = String(formData.get("workflowState") ?? "");
+    const total = { sent: 0, failed: 0, dryRun: 0, stale: 0, failures: [] as { name: string; error: string }[] };
+    let refused: string | null = null;
     for (const access of publishAccessCandidates(db, actor)) {
       const port = publishPort(access.token);
       let assignment;
@@ -50,13 +59,11 @@ export async function publishAction(_prev: PublishState, formData: FormData): Pr
         // the assignment is read fresh (grade maximum, marking workflow); the dry run itself then makes no request
         assignment = await taskAssignment(db, taskId, port);
       } catch (error) {
-        if (error instanceof MoodleAuthError) {
-          if (markAccessExpired(db, access.userId)) kickMailWorker();
-          continue;
-        }
-        throw error;
+        if (!(error instanceof MoodleAuthError || error instanceof MoodleAccessError)) throw error;
+        if (error instanceof MoodleAuthError && markAccessExpired(db, access.userId)) kickMailWorker();
+        refused = `${access.name}'s Moodle account was refused: ${error.message}`;
+        continue;
       }
-      const workflow = String(formData.get("workflowState") ?? "");
       const result = await applyPublish(db, actor, {
         taskId,
         assignment,
@@ -64,23 +71,38 @@ export async function publishAction(_prev: PublishState, formData: FormData): Pr
         includeAdjustments: formData.get("adjust") === "1",
         workflowState: (WORKFLOW_STATES as readonly string[]).includes(workflow) ? (workflow as WorkflowState) : "",
         studentIds,
+        expectedScores: expectedScores.size ? expectedScores : undefined,
         moodleAccount: { userId: access.userId, via: access.via },
       });
+      total.sent += result.sent;
+      total.failed += result.failed;
+      total.dryRun += result.dryRun;
+      total.stale = result.stale;
+      total.failures.push(...result.results.filter((r) => r.status === "failed").map((r) => ({ name: r.name, error: r.error ?? "" })));
+      if (result.accountRefused) {
+        // Moodle refused the account mid-run: the rest goes out with the next connected admin's (sent ones are skipped)
+        if (result.accountRefused.kind === "auth" && markAccessExpired(db, access.userId)) kickMailWorker();
+        refused = `${access.name}'s Moodle account was refused: ${result.accountRefused.message}`;
+        continue;
+      }
       revalidatePath("/admin/review");
       return {
         result: {
           mode: result.mode,
-          sent: result.sent,
-          failed: result.failed,
-          dryRun: result.dryRun,
+          sent: total.sent,
+          failed: total.failed,
+          dryRun: total.dryRun,
           skipped: result.skipped,
           stopped: result.stopped,
-          failures: result.results.filter((r) => r.status === "failed").map((r) => ({ name: r.name, error: r.error ?? "" })),
+          failures: total.failures,
           via: access.via === "fallback" ? access.name : undefined,
+          stale: total.stale || undefined,
         },
       };
     }
-    return { error: "Every connected Moodle account was refused as expired. Reconnect one in Admin → Moodle connection, then publish again." };
+    revalidatePath("/admin/review");
+    const done = total.sent > 0 ? ` ${total.sent} were sent before that.` : "";
+    return { error: `${refused ?? "No connected Moodle account could publish."} No other admin's Moodle account works; reconnect one in Admin → Moodle connection.${done}` };
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
     return { error: moodleErrorMessage(error) };

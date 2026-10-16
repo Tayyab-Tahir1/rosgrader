@@ -19,6 +19,8 @@ export interface PublishState {
     failures: { name: string; error: string }[];
     /** S46: sent with this admin's Moodle account (the reviewer's own wasn't connected). */
     via?: string;
+    /** S46: selected students whose score changed after the page loaded (not sent). */
+    stale?: number;
   };
 }
 
@@ -60,6 +62,7 @@ function Result({ state }: { state: PublishState }) {
             )}
             {r.skipped > 0 && <span className="text-ink-3"> · {r.skipped} skipped</span>}
             {r.via && <span className="text-ink-3"> · with {r.via}&apos;s Moodle account</span>}
+            {r.stale ? <span className="text-warn"> · {r.stale} not sent: the score changed since this page loaded, check them and publish again</span> : null}
           </>
         )}
       </p>
@@ -91,6 +94,7 @@ export function PublishApply({
   disabled,
   action,
   selected,
+  expected,
   account,
   withoutMeeting = 0,
 }: {
@@ -104,6 +108,8 @@ export function PublishApply({
   action: Action;
   /** S46 (Review → Publish): only these students are sent; the count is theirs. */
   selected?: readonly number[];
+  /** The final score each selected student shows (the server skips a student whose score changed since). */
+  expected?: ReadonlyMap<number, number>;
   /** Whose Moodle account the grades go out with, when it isn't the admin's own. */
   account?: string;
   /** Selected students flagged for their TA meeting (none attended, or rated below the minimum; the dialog says so). */
@@ -118,6 +124,7 @@ export function PublishApply({
       <input type="hidden" name="taskId" value={taskId} />
       <input type="hidden" name="adjust" value={adjust ? "1" : "0"} />
       {selected?.map((id) => <input key={id} type="hidden" name="studentIds" value={id} />)}
+      {selected?.flatMap((id) => (expected?.has(id) ? [<input key={`e${id}`} type="hidden" name="expect" value={`${id}:${expected.get(id)}`} />] : []))}
     </>
   );
   const workflowSelect = workflow && (

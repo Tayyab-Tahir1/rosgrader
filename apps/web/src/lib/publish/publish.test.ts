@@ -43,11 +43,15 @@ function moodleStack(opts: { safe?: boolean; sandbox?: number[]; grade?: number;
   }
   const fake = createFakeMoodle([course]);
   const failUsers = new Set<number>();
+  const refuseUsers = new Set<number>();
   const saves: URLSearchParams[] = [];
   const fetch: typeof fake.fetch = async (url, init) => {
     const params = new URLSearchParams(String(init?.body ?? ""));
     if (params.get("wsfunction") === "mod_assign_save_grade") {
       saves.push(params);
+      if (refuseUsers.has(Number(params.get("userid")))) {
+        return new Response(JSON.stringify({ exception: "moodle_exception", errorcode: "invalidtoken", message: "Invalid token - token expired" }), { status: 200, headers: { "content-type": "application/json" } });
+      }
       if (failUsers.has(Number(params.get("userid")))) {
         fake.calls.push({ fn: "mod_assign_save_grade", params });
         return new Response(JSON.stringify({ exception: "moodle_exception", errorcode: "invalidparameter", message: "Invalid parameter value detected" }), { status: 200, headers: { "content-type": "application/json" } });
@@ -56,7 +60,7 @@ function moodleStack(opts: { safe?: boolean; sandbox?: number[]; grade?: number;
     return fake.fetch(url, init);
   };
   const client = new MoodleClient({ baseUrl: FAKE_BASE_URL, fetch, safety: fixedSafety(opts.safe ?? false, { courses: opts.sandbox ?? [] }) });
-  return { fake, client, port: moodlePort(client, GOOD_TOKEN), failUsers, saves, writes: () => fake.calls.filter((c) => c.fn === "mod_assign_save_grade").length };
+  return { fake, client, port: moodlePort(client, GOOD_TOKEN), failUsers, refuseUsers, saves, writes: () => fake.calls.filter((c) => c.fn === "mod_assign_save_grade").length };
 }
 
 function world(opts: { safe?: boolean; sandbox?: number[]; grade?: number; workflow?: boolean } = {}): World {
@@ -641,5 +645,24 @@ describe("S46: publish a selection, and only students who attended a TA meeting 
     expect(() => setPublishMinMeetingScore(w.db, w.admin, courseId, 5.5, T0)).toThrow(/whole number/);
     const other = makeUser(w.db, "admin", "Admin Second", "a2@example.test");
     expect(() => setPublishMinMeetingScore(w.db, { id: other.id, role: "admin" }, courseId, 5, T0)).toThrow(AccessDeniedError);
+  });
+
+  it("stops when Moodle refuses the account itself, leaving the rest unclaimed for another account", async () => {
+    const w = world();
+    w.moodle.refuseUsers.add(1003);
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r).toMatchObject({ sent: 2, failed: 0, accountRefused: { kind: "auth", message: expect.stringContaining("token") } });
+    // nothing logged as failed or left "sending" for the refused student: the next account's run sends them
+    expect(w.db.select().from(publishLog).all().map((l) => l.status)).toEqual(["sent", "sent"]);
+    w.moodle.refuseUsers.clear();
+    const next = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(next).toMatchObject({ sent: 2, skipped: 2 });
+  });
+
+  it("does not send a selected student whose score changed since the reviewer's page showed it", async () => {
+    const w = world();
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, studentIds: [w.studentIds[0], w.studentIds[1]], expectedScores: new Map([[w.studentIds[0], 8], [w.studentIds[1], 9]]) }, T0);
+    expect(r).toMatchObject({ sent: 1, stale: 1 });
+    expect(w.moodle.saves.map((p) => p.get("userid"))).toEqual(["1001"]);
   });
 });

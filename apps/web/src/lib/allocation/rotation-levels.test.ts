@@ -123,6 +123,15 @@ describe("priorGradings with distance", () => {
     expect(pairDistances(new Map([[w.s.id, list]])).get(w.s.id)).toEqual(new Map([[w.bravo.id, 2], [w.alpha.id, 1]]));
   });
 
+  it("S46: whoever now holds a student someone else already graded on that task is not counted as assigned", () => {
+    makeGrade(db, w.t[4].id, w.s.id, w.alpha.id, 5);
+    makeAllocation(db, w.t[4].id, w.s.id, w.bravo.id);
+    const list = priorGradings(db, w.t[5].id, [w.s.id]).get(w.s.id)!;
+    expect(list.map((p) => [p.graderName, p.assigned ?? false])).toEqual([["Grader Alpha", false]]);
+    makeAllocation(db, w.t[5].id, w.s.id, w.bravo.id);
+    expect(rotationUnconfirmed(db, w.bravo.id, w.t[5].id, w.s.id)).toBe(false);
+  });
+
   it("S46: holding the student on the previous task (not graded yet) asks to confirm, like a grade", () => {
     makeAllocation(db, w.t[5].id, w.s.id, w.alpha.id);
     makeAllocation(db, w.t[4].id, w.s.id, w.alpha.id);

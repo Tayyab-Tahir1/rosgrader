@@ -202,7 +202,8 @@ function addSheetHistory(
 
 /**
  * S46: students allocated on an earlier task and not graded there yet count for their grader too (`assigned`), once
- * per task and grader: a grading of the same grader, already listed, wins.
+ * per task. A student already graded on that task (by anyone: a grade, a Done mark, an imported row) is the grader's
+ * history, not the current holder's: someone who took over a graded student did not grade them.
  */
 function addAllocationHistory(
   db: Reader,
@@ -218,7 +219,7 @@ function addAllocationHistory(
     .where(inArray(allocations.taskId, taskIds))
     .all();
   for (const a of rows) {
-    if ((out.get(a.studentId) ?? []).some((e) => e.taskId === a.taskId && gradedBy(e, a.graderId))) continue;
+    if ((out.get(a.studentId) ?? []).some((e) => e.taskId === a.taskId)) continue;
     add(a.studentId, {
       by: "user",
       taskId: a.taskId,

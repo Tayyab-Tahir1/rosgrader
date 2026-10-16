@@ -16,6 +16,8 @@ export interface PublishRowView {
   name: string;
   code: string | null;
   score: string;
+  /** The final score as sent (null without a grade): the server refuses to send a different one. */
+  rawScore: number | null;
   maxGrade: number | null;
   feedback: string;
   chip: { status: Status; label: string };
@@ -61,6 +63,7 @@ export function PublishTable({
   const all = sendable.length > 0 && selected.length === sendable.length;
   const some = selected.length > 0 && !all;
   const toggle = (id: number) => setPicked((s) => (s.has(id) ? new Set([...s].filter((x) => x !== id)) : new Set([...s, id])));
+  const expected = useMemo(() => new Map(rows.flatMap((r) => (r.rawScore === null ? [] : [[r.studentId, r.rawScore] as const]))), [rows]);
   const withoutMeeting = rows.filter((r) => selected.includes(r.studentId) && r.flagged).length;
   const flagged = rows.filter((r) => r.flagged).length;
 
@@ -76,6 +79,7 @@ export function PublishTable({
           disabled={!canApply}
           action={action}
           selected={selected}
+          expected={expected}
           account={account}
           withoutMeeting={withoutMeeting}
         />
