@@ -52,7 +52,8 @@ export function relative(date: Date, now = new Date()): string {
 }
 
 /**
- * Hover-card entries; "Open that grade" links only where the viewer may open them (their own or admin).
+ * Hover-card entries; "Open that grade" links only where the viewer may open them (their own or admin), and only for
+ * a grading (S46: an earlier allocation not graded yet has none).
  * `private` keeps other graders' points, dates and comments out of a grader's page payload (task + name only).
  */
 export function rotationEntries(
@@ -62,7 +63,7 @@ export function rotationEntries(
   opts: { private?: boolean } = {},
 ): RotationEntryView[] {
   if (opts.private) {
-    return list.map((p) => ({ taskId: p.taskId, taskTitle: p.taskTitle, graderName: p.graderName, gradedAt: null, points: "", comment: null, href: null }));
+    return list.map((p) => ({ taskId: p.taskId, taskTitle: p.taskTitle, graderName: p.graderName, gradedAt: null, points: "", comment: null, href: null, assigned: p.assigned === true }));
   }
   return list.map((p) => ({
     taskId: p.taskId,
@@ -71,7 +72,9 @@ export function rotationEntries(
     gradedAt: p.gradedAt ? shortDate(p.gradedAt) : null,
     points: formatPoints(p.points),
     comment: p.commentFirstLine,
-    href: canOpen(p) ? `/review/${p.taskId}/${studentId}?view=1` : null,
+    // S46: an allocation not graded yet has no grade to open
+    href: !p.assigned && canOpen(p) ? `/review/${p.taskId}/${studentId}?view=1` : null,
+    assigned: p.assigned === true,
   }));
 }
 

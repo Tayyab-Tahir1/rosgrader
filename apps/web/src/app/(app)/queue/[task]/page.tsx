@@ -9,7 +9,7 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { Kbd } from "@/components/ui/kbd";
 import { loadTask } from "@/lib/allocation/access";
 import { arrangeQueue, loadQueue, type QueueFilter, type QueueRow } from "@/lib/allocation/queue";
-import { closestDistance, gradedBy, needsRotationConfirm, rotationLevel, rotationPhrase } from "@/lib/allocation/rotation";
+import { closestDistance, gradedBy, needsRotationConfirm, onlyAssigned, rotationChip, rotationLevel, rotationPhrase } from "@/lib/allocation/rotation";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { allocations } from "@/lib/db/schema";
@@ -56,9 +56,10 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
     copyGroup: badge
       ? { size: badge.size, strong: badge.strong, members: [...badge.members.map((m) => m.name), ...(badge.hidden > 0 ? [`${badge.hidden} more in the group`] : [])] }
       : null,
-    rotationLabel: closest !== null ? `You graded them ${rotationPhrase(closest)}` : null,
+    rotationLabel: closest !== null ? rotationChip(rotationPhrase(closest), onlyAssigned(row.mine)) : null,
     rotationShort: closest !== null ? `You: ${closest === 1 ? "previous task" : rotationPhrase(closest)}` : null,
     rotationLevel: closest !== null ? rotationLevel(closest) : null,
+    rotationAssigned: onlyAssigned(row.mine),
     mine: rotationEntries(row.mine, row.studentId, (p) => gradedBy(p, viewerId)),
     others: rotationEntries(row.others, row.studentId, () => false, { private: true }),
     needsConfirm: needsRotationConfirm(closest) && !confirmed.has(row.studentId) && row.state !== "graded",
@@ -99,6 +100,8 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
   const badges = copyBadges(db, actorOf(user), taskId);
   const graded = rows.filter((r) => r.state === "graded").length;
   const before = rows.filter((r) => r.mine.length > 0).length;
+  // S46: some of them were only assigned to the viewer on an earlier task (not graded there yet)
+  const someAssigned = rows.some((r) => r.mine.some((p) => p.assigned));
   const qs = (next: Record<string, string | undefined>) => {
     const merged = { show: filter === "all" ? undefined : filter, before: hideBefore ? "hide" : undefined, ...next };
     const s = new URLSearchParams(Object.entries(merged).filter((e): e is [string, string] => !!e[1])).toString();
@@ -169,7 +172,8 @@ export default async function TaskQueuePage({ params, searchParams }: PageProps<
                 <strong className="font-semibold">
                   {before} of your {rows.length} students
                 </strong>{" "}
-                were graded by you before. They are listed last; you can still grade them or drop them.
+                {someAssigned ? "were graded by you or assigned to you on an earlier task" : "were graded by you before"}. They are listed last; you can still grade them or
+                drop them.
               </span>
               <Link href={qs({ before: hideBefore ? undefined : "hide" })} className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline">
                 <EyeOff className="size-3.5" aria-hidden />
