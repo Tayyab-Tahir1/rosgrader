@@ -10,7 +10,7 @@ import { DAY_MS, effectiveGradeBy, tallinnDay, tallinnTime } from "@/lib/notify/
 import { notify } from "@/lib/notify/notify";
 import { type Board, type BoardRow, commitPlan, loadBoard, previewDistribution } from "./board";
 import { type Plan, planDistribution, plusOneHolders } from "./distribute";
-import { earlierTasks, pairDistances } from "./rotation";
+import { compareTasks, earlierTasks, pairDistances } from "./rotation";
 
 /**
  * S37 automatic distribution (Admin → Settings, per course; off by default). While it is on, every new eligible
@@ -309,12 +309,14 @@ export function waitingForDistribution(db: Db, actor: Actor, courseId: number, n
   return out;
 }
 
+/** In course task order (S46): an earlier task is handed out first, so the next one sees its new allocations. */
 function liveTasks(db: Reader, courseId: number): Task[] {
   return db
     .select()
     .from(tasks)
     .where(and(eq(tasks.courseId, courseId), isNull(tasks.removedAt)))
-    .all();
+    .all()
+    .sort(compareTasks);
 }
 
 /**

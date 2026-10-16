@@ -86,6 +86,58 @@ describe("automatic distribution (S37)", () => {
     expect(autoDistributeTask(db, w.t2.id, before)?.assignments).toEqual([{ studentId: s[0].id, graderId: w.admin.id, repeat: false, level: null }]);
   });
 
+  it("S46: a lone arrival skips the grader who holds the student on the previous task, graded or not", () => {
+    const w = setup(db, 1);
+    turnOn(db, w);
+    const s = makeStudents(db, w.course.id, 6, 0);
+    // task 1: grader 1 holds student 1 (not graded yet); the admin holds two others, so grader 1 is first for the +1
+    for (const i of [0, 3, 4, 5]) makeSubmission(db, w.t1.id, s[i].id, { at: before });
+    makeAllocation(db, w.t1.id, s[0].id, w.graders[0].id);
+    makeAllocation(db, w.t1.id, s[3].id, w.admin.id);
+    makeAllocation(db, w.t1.id, s[4].id, w.admin.id);
+    for (const [i, g] of [[1, w.admin.id], [2, w.graders[0].id]] as const) {
+      makeSubmission(db, w.t2.id, s[i].id, { at: before });
+      makeAllocation(db, w.t2.id, s[i].id, g);
+    }
+    makeSubmission(db, w.t2.id, s[0].id, { at: before });
+    expect(autoDistributeTask(db, w.t2.id, before)?.assignments).toEqual([{ studentId: s[0].id, graderId: w.admin.id, repeat: false, level: null }]);
+  });
+
+  it("S46: before the deadline a student whose only free grader held them on the previous task waits", () => {
+    const w = setup(db, 1);
+    turnOn(db, w);
+    const s = makeStudents(db, w.course.id, 3, 0);
+    // expected 3 (task 1's count): caps 1 · 2 — the admin (more students this course) is full, grader 1 held student 1 on task 1
+    for (const st of s) makeSubmission(db, w.t1.id, st.id, { at: before });
+    makeAllocation(db, w.t1.id, s[0].id, w.graders[0].id);
+    makeAllocation(db, w.t1.id, s[2].id, w.admin.id);
+    makeSubmission(db, w.t2.id, s[1].id, { at: before });
+    makeAllocation(db, w.t2.id, s[1].id, w.admin.id);
+    makeSubmission(db, w.t2.id, s[0].id, { at: before });
+    expect(autoDistributeTask(db, w.t2.id, before)).toBeNull();
+    expect(allocOf(db, w.t2.id).map((a) => a.studentId)).toEqual([s[1].id]);
+  });
+
+  it("S46: one pass handles the course's tasks in order, so the later task sees the earlier one's new allocations", () => {
+    const admin = makeUser(db, "admin", "Admin Bootstrap", "admin@example.test");
+    const grader = makeUser(db, "grader", "Grader 1", "g1@example.test");
+    const course = makeCourse(db, 37893);
+    // created out of order: Task 4.2 has the lower id
+    const t42 = makeTask(db, course.id, "Task 4.2", 2, due);
+    const t41 = makeTask(db, course.id, "Task 4.1", 1, due);
+    setAutoDistribute(db, actor(admin), course.id, true, before);
+    const s = makeStudents(db, course.id, 2, 0);
+    // task 4.1: the admin already holds student 2, so student 1 goes to the grader there
+    makeSubmission(db, t41.id, s[1].id, { at: before });
+    makeAllocation(db, t41.id, s[1].id, admin.id);
+    makeSubmission(db, t41.id, s[0].id, { at: before });
+    makeSubmission(db, t42.id, s[0].id, { at: before });
+    runDistributionChecks(db, new Date(due.getTime() + HOUR));
+    const holder = (taskId: number) => allocOf(db, taskId).find((a) => a.studentId === s[0].id)?.graderId;
+    expect(holder(t41.id)).toBe(grader.id);
+    expect(holder(t42.id)).toBe(admin.id);
+  });
+
   it("leaves dropped students to the admins", () => {
     const w = setup(db);
     const s = makeStudents(db, w.course.id, 1, 0);
