@@ -1132,3 +1132,56 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
     TA; the deleted meeting's comments stay in the admin-only audit log.
   - Noted, not changed (pre-existing): `src/proxy.ts` puts the app CSP on every response, replacing the `sandbox` CSP
     the review file route sets.
+
+
+## 2026-10-16 — S46 Publish from Review, TA-meeting markers, strict rotation, full grading history
+
+- **Asked (user):** "once the reviewer approves the grades then they are not being published on the moodle"; a marker
+  on the Overview "if the students have attended the meetings or not with the score and the TA name (different icon
+  and color)", the same in Review, and "a toggle switch so … only students who have attended the sessions" are
+  published; later "set the threshold for score in TA sessions so those students who are less than that threshold
+  will not [be published]"; a student allocated (not yet graded) to a grader on Task 4.1 was given to the same grader
+  on 4.2; My queue → History "only showing till task 3.1", and should look professional.
+- **Found:** approval never sent anything to Moodle, and the separate Tasks → Publish page had never been run (live
+  database, read-only: 49 approved grades on Task 4.1, 11 on 4.2, no publish log rows). `priorGradings` read grades,
+  Done marks and imported rows but not plain allocations. The history read only imported responses-sheet rows.
+- **Decided with the user:** Publish moves into Review (tick or untick any student, non-attendees flagged red, the
+  switch and the minimum rating on that tab); a meeting counts for a task only when logged for it; publishing relies
+  only on a working Moodle connection (the reviewer's, else any connected admin's); the previous task's grader is never
+  repeated unless nobody else can take the student, and before the deadline such a student waits.
+- **Built:**
+  - `lib/meetings/marks.ts`: one light query per course; the latest attended meeting for the task gives rating and
+    TA, else the latest absence. Shown in magenta (new `--status-meeting` tokens, AA in both themes) with calendar
+    icons on the Overview (plus a TA-meeting filter and legend), the Review list (new column) and the review
+    workspace header, admins only.
+  - Review → **Publish** tab (badge: approved grades never sent): one task at a time, every Ready/Changed student
+    ticked, select all/none, TA meeting column, red flag for students who would go out without an attended meeting
+    or below the minimum rating. **Only students who attended a TA meeting** (per course, migration 0033) holds them
+    (`no_meeting`), and **with a TA rating of at least N/10** holds lower or unrated ones (`low_meeting_score`).
+    Already-published unchanged students stay Published. Reviewer only; audited. The Review list flags the same
+    students. Tasks → Publish redirects to the tab.
+  - Publishing uses the reviewer's Moodle connection, else another connected active admin's (those able to call
+    `mod_assign_save_grade` first); the tab and the result name the account; the audit records it. An account Moodle
+    refuses (expired or no right) stops the run without failing the student, is marked expired when the token is, and
+    the next account sends the rest. A score changed since the page loaded is not sent.
+  - Rotation: earlier-task allocations count as `assigned` priors (not when someone already graded the student on that
+    task); a previous-task pair costs more than any imbalance, so it is used only when no other grader can take the
+    student, and with hold-back caps the student waits; the distribution pass runs tasks in course order. Wording
+    says "assigned … (not graded yet)" where nothing was graded.
+  - History: app grades (with review state and published), workbook Done marks and sheet/upload rows, deduped per
+    task and student; each task on its own scale. Redesigned `/queue/history`: KPI strip, four inline-SVG charts in an
+    OriginPro style (boxed axes, inward major and minor ticks, takeaway titles, sr-only tables): gradings per task by
+    review state, score strip, per-task histograms, gradings per Tallinn week; the table filters by review state and
+    source and expands app rows to the comment, adjustments and a link to the grade.
+- **Review (code-reviewer ×2, security-reviewer; no critical), fixed with tests:**
+  - MEDIUM (security): a non-reviewer admin's publish post read the assignment with another admin's token before
+    being refused; the reviewer is checked first.
+  - HIGH: an account refused during the saves turned every student into a failure and never fell back; now the run
+    stops and the next account continues. MEDIUM: a permission error on the first account aborted the fallback;
+    a stale page could send a re-approved, different score; the current holder of a student graded by someone else
+    counted as "assigned".
+  - MEDIUM: an older imported row stretched a task graded out of 10 to a 0–100 axis. LOW: point medians rounded,
+    case-sensitive code search.
+  - Noted, not changed: with the strict rule a split can be uneven (by design); history loads the course's grades
+    per request (class-sized); a regraded app grade lists only the current grader; a Done mark follows the current
+    allocation holder.

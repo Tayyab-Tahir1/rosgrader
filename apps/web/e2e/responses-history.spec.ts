@@ -224,7 +224,7 @@ test("2c. admins see every grader's past grading per task and per grader, and th
   const byGrade = admin.getByRole("columnheader", { name: "Grade", exact: true }).getByRole("link");
   await expect(byGrade).toHaveAttribute("href", "/queue/history?scope=all&source=upload&sort=grade");
   await admin.goto("/queue/history?scope=all&source=upload&sort=grade");
-  await expect(admin.getByRole("columnheader", { name: "Grade", exact: true })).toHaveAttribute("aria-sort", "ascending");
+  await expect(admin.getByTestId("history-table").getByRole("columnheader", { name: "Grade", exact: true })).toHaveAttribute("aria-sort", "ascending");
   await expect(admin.getByTestId("history-row").first()).toContainText(demo.students[1].fullName);
 });
 
