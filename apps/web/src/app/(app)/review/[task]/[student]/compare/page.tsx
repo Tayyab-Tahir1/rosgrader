@@ -61,7 +61,8 @@ export default async function ComparePage({ params, searchParams }: PageProps<"/
     if (error instanceof DomainError && error.code === "rotation_unconfirmed") {
       return (
         <EmptyState icon={Lock} title="Open the student from your queue first" level={1} action={back}>
-          You graded this student before; confirm that when you open them, then come back to the comparison.
+          You graded this student before, or they were assigned to you on an earlier task; confirm that when you open them, then come back to
+          the comparison.
         </EmptyState>
       );
     }

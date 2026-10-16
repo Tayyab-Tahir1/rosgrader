@@ -16,11 +16,13 @@ export interface RotationEntryView {
   comment: string | null;
   /** Read-only link to that grade (only for grades the viewer may open). */
   href: string | null;
+  /** S46: allocated to that grader on that task, not graded yet (no points or date). */
+  assigned: boolean;
 }
 
 /**
  * Amber "graded before" chip with a hover card (PLAN §3 rotation). Opens on mouse hover, on keyboard focus and
- * on tap/click; the card lists each earlier task the viewer (or the named grader) graded this student in, plus
+ * on tap/click; the card lists each earlier task the viewer (or the named grader) graded — or, S46, holds — this student in, plus
  * the student's other graders.
  */
 export function RotationCard({
@@ -153,10 +155,11 @@ function Entry({ entry }: { entry: RotationEntryView }): ReactNode {
     <li className="rounded-[var(--p-radius-1)] border border-rule bg-surface px-2.5 py-2">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-[0.8125rem] font-medium">{entry.taskTitle}</span>
-        <span className="font-mono text-xs text-ink-2 tabular-nums">{entry.points} pts</span>
+        <span className="font-mono text-xs text-ink-2 tabular-nums">{entry.assigned ? "Assigned, not graded" : `${entry.points} pts`}</span>
       </div>
       <p className="text-xs text-ink-3">
-        {entry.graderName} · {entry.gradedAt ?? "date unknown"}
+        {entry.graderName}
+        {!entry.assigned && ` · ${entry.gradedAt ?? "date unknown"}`}
       </p>
       {entry.comment && <p className="mt-1 line-clamp-2 text-xs text-ink-2">“{entry.comment}”</p>}
       {entry.href && (

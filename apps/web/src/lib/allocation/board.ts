@@ -23,7 +23,7 @@ import { notify } from "@/lib/notify/notify";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { assertTaskAssignable, loadTask } from "./access";
 import { fairTargets, type Plan, type PlanGrader, type PlanStudent, planDistribution } from "./distribute";
-import { closestDistance, compareTasks, gradedBy, needsRotationConfirm, type PriorGrading, pairDistances, priorGradings, rotationPhrase } from "./rotation";
+import { closestDistance, compareTasks, gradedBy, needsRotationConfirm, onlyAssigned, type PriorGrading, pairDistances, priorGradings, rotationPhrase, rotationSentence } from "./rotation";
 import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
 
 type Reader = Pick<Db, "select">;
@@ -310,7 +310,8 @@ export function previewDistribution(db: Reader, actor: Actor, taskId: number, ki
     // a dropped student never goes back to the grader who dropped them
     forbidden: e.drop ? [e.drop.graderId] : undefined,
   }));
-  const plan = planDistribution(planStudents, graders);
+  // S46: before the deadline a student only the previous task's grader could take waits; afterwards that is the last resort
+  const plan = planDistribution(planStudents, graders, { strongRepeats: hold ? "wait" : "last_resort" });
   const fingerprint = createHash("sha256")
     .update(JSON.stringify([kind, graders, planStudents.map((s) => [s.id, [...s.prior], s.forbidden ?? []]), plan.assignments]))
     .digest("hex")
@@ -393,7 +394,7 @@ export function commitPlan(tx: Pick<Db, "select" | "insert" | "update">, adminId
 }
 
 /**
- * Admin moves one student to a grader (or to themselves). Refuses a grader who graded the student before unless
+ * Admin moves one student to a grader (or to themselves). Refuses a grader who graded (or held, S46) the student before unless
  * the admin confirmed the rotation warning; resolves an open drop; audited.
  */
 export function reassignStudent(
@@ -418,10 +419,12 @@ export function reassignStudent(
       .get();
     if (graded) throw new DomainError("already_graded", "This student is already graded");
     // S27: only a strong or medium repeat (the previous task or two back) asks to confirm; three back is a note
-    const distance = closestDistance((priorGradings(tx, taskId, [studentId]).get(studentId) ?? []).filter((p) => gradedBy(p, graderId)));
+    const pairs = (priorGradings(tx, taskId, [studentId]).get(studentId) ?? []).filter((p) => gradedBy(p, graderId));
+    const distance = closestDistance(pairs);
     const repeat = needsRotationConfirm(distance);
     if (repeat && !opts.confirmRotation) {
-      throw new DomainError("rotation_confirm_required", `${grader.fullName} graded this student ${rotationPhrase(distance!)} — confirm to assign anyway`);
+      const said = rotationSentence("this student", grader.fullName, rotationPhrase(distance!), onlyAssigned(pairs));
+      throw new DomainError("rotation_confirm_required", `${said} — confirm to assign anyway`);
     }
     const existing = tx.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
     if (existing?.graderId === graderId) return existing;

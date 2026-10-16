@@ -6,7 +6,7 @@ import { allocationDrops, allocations, gradeDrafts, grades } from "@/lib/db/sche
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
 import { notify } from "@/lib/notify/notify";
 import { activeUser, assertTaskAssignable, type StudentAccess } from "./access";
-import { closestDistance, gradedBy, needsRotationConfirm, priorGradings } from "./rotation";
+import { closestDistance, gradedBy, needsRotationConfirm, onlyAssigned, type PriorGrading, priorGradings } from "./rotation";
 
 export const DROP_REASON_MAX = 200;
 
@@ -101,26 +101,35 @@ export function confirmRotation(db: Db, actor: Actor, taskId: number, studentId:
 }
 
 /**
- * PLAN §3 rotation: the holder graded this student on an earlier task and has not confirmed opening them yet
+ * PLAN §3 rotation: the holder graded (or held, S46) this student on an earlier task and has not confirmed opening them yet
  * (a current grade on this task means that already happened). The review page asks first; analysis, drafts and
  * saves refuse until then, since the page is not the only way to reach them.
  */
 export function rotationUnconfirmed(db: Pick<Db, "select">, userId: number, taskId: number, studentId: number): boolean {
+  return unconfirmedPairs(db, userId, taskId, studentId) !== null;
+}
+
+/** The holder's earlier pairs with the student while they still need confirming (null: nothing to confirm). */
+function unconfirmedPairs(db: Pick<Db, "select">, userId: number, taskId: number, studentId: number): PriorGrading[] | null {
   const alloc = db.select().from(allocations).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentId))).get();
-  if (!alloc || alloc.graderId !== userId || alloc.overrideConfirmed) return false;
+  if (!alloc || alloc.graderId !== userId || alloc.overrideConfirmed) return null;
   const graded = db
     .select({ id: grades.id })
     .from(grades)
     .where(and(eq(grades.taskId, taskId), eq(grades.studentId, studentId), eq(grades.isCurrent, true)))
     .get();
-  if (graded) return false;
-  // S27: a strong or medium repeat (the previous task, or two back) asks first; three back is only a note
-  return needsRotationConfirm(closestDistance((priorGradings(db, taskId, [studentId]).get(studentId) ?? []).filter((g) => gradedBy(g, userId))));
+  if (graded) return null;
+  // S27: a strong or medium repeat (the previous task, or two back) asks first; three back is only a note. S46: an
+  // earlier allocation not graded yet counts the same
+  const pairs = (priorGradings(db, taskId, [studentId]).get(studentId) ?? []).filter((g) => gradedBy(g, userId));
+  return needsRotationConfirm(closestDistance(pairs)) ? pairs : null;
 }
 
 export function assertRotationConfirmed(db: Pick<Db, "select">, userId: number, taskId: number, studentId: number): void {
-  if (rotationUnconfirmed(db, userId, taskId, studentId)) {
-    throw new DomainError("rotation_unconfirmed", "You graded this student before — open them from your queue and confirm first");
+  const pairs = unconfirmedPairs(db, userId, taskId, studentId);
+  if (pairs) {
+    const said = onlyAssigned(pairs) ? "This student was assigned to you before (not graded yet)" : "You graded this student before";
+    throw new DomainError("rotation_unconfirmed", `${said} — open them from your queue and confirm first`);
   }
 }
 

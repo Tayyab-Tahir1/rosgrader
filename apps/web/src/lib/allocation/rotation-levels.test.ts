@@ -8,7 +8,7 @@ import { reassignStudent } from "./board";
 import { type PlanGrader, type PlanStudent, planDistribution, suggestGraders } from "./distribute";
 import { rotationUnconfirmed } from "./drops";
 import { needsRotationConfirm, pairDistances, priorGradings, rotationLevel, rotationPhrase } from "./rotation";
-import { repeatSummary } from "./rotation-level";
+import { onlyAssigned, repeatSummary, rotationChip, rotationSentence } from "./rotation-level";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeTask, makeUser, TEST_EPOCH } from "./testing/synthetic";
 
 /**
@@ -20,6 +20,21 @@ describe("rotation distance and levels", () => {
     expect([1, 2, 3, 4, 7].map(rotationLevel)).toEqual(["strong", "medium", "light", null, null]);
     expect([1, 2, 3].map(rotationPhrase)).toEqual(["in the previous task", "2 tasks ago", "3 tasks ago"]);
     expect([1, 2, 3, null].map(needsRotationConfirm)).toEqual([true, true, false, false]);
+  });
+
+  it("S46: an allocation not graded yet reads 'assigned', a grading 'graded'", () => {
+    expect(rotationSentence("Student 01", null, "in the previous task", false)).toBe("You graded Student 01 in the previous task");
+    expect(rotationSentence("Student 01", null, "in the previous task", true)).toBe("Student 01 was assigned to you in the previous task (not graded yet)");
+    expect(rotationSentence("Student 01", "Grader Alpha", "2 tasks ago", false)).toBe("Grader Alpha graded Student 01 2 tasks ago");
+    expect(rotationSentence("Student 01", "Grader Alpha", "before", true)).toBe("Student 01 was assigned to Grader Alpha before (not graded yet)");
+    expect(rotationSentence("this student", "Grader Alpha", "before", true)).toBe("This student was assigned to Grader Alpha before (not graded yet)");
+    expect(rotationChip("in the previous task", false)).toBe("You graded them in the previous task");
+    expect(rotationChip("2 tasks ago", true)).toBe("Assigned to you 2 tasks ago");
+    // the closest distance decides; a grading there wins over an allocation at the same distance
+    expect(onlyAssigned([{ distance: 1, assigned: true }, { distance: 2 }])).toBe(true);
+    expect(onlyAssigned([{ distance: 1, assigned: true }, { distance: 1 }])).toBe(false);
+    expect(onlyAssigned([{ distance: 2 }])).toBe(false);
+    expect(onlyAssigned([])).toBe(false);
   });
 
   it("the preview's repeat summary by level", () => {
@@ -94,6 +109,33 @@ describe("priorGradings with distance", () => {
     expect(rotationUnconfirmed(db, w.alpha.id, w.t[5].id, w.s.id)).toBe(false);
     makeGrade(db, w.t[3].id, w.s.id, w.alpha.id, 5);
     expect(rotationUnconfirmed(db, w.alpha.id, w.t[5].id, w.s.id)).toBe(true);
+  });
+
+  it("S46: an allocation not graded yet counts at its distance, once per task and grader (a grade wins)", () => {
+    makeAllocation(db, w.t[4].id, w.s.id, w.alpha.id);
+    makeAllocation(db, w.t[3].id, w.s.id, w.bravo.id);
+    makeGrade(db, w.t[3].id, w.s.id, w.bravo.id, 5);
+    const list = priorGradings(db, w.t[5].id, [w.s.id]).get(w.s.id)!;
+    expect(list.map((p) => [p.taskTitle, p.graderName, p.distance, p.assigned ?? false, p.points])).toEqual([
+      ["Task 4", "Grader Bravo", 2, false, 5],
+      ["Task 5", "Grader Alpha", 1, true, null],
+    ]);
+    expect(pairDistances(new Map([[w.s.id, list]])).get(w.s.id)).toEqual(new Map([[w.bravo.id, 2], [w.alpha.id, 1]]));
+  });
+
+  it("S46: holding the student on the previous task (not graded yet) asks to confirm, like a grade", () => {
+    makeAllocation(db, w.t[5].id, w.s.id, w.alpha.id);
+    makeAllocation(db, w.t[4].id, w.s.id, w.alpha.id);
+    expect(rotationUnconfirmed(db, w.alpha.id, w.t[5].id, w.s.id)).toBe(true);
+    expect(rotationUnconfirmed(db, w.bravo.id, w.t[5].id, w.s.id)).toBe(false);
+  });
+
+  it("S46: reassigning to the grader who holds the student on the previous task says so", () => {
+    const admin = { id: w.admin.id, role: "admin" as const };
+    makeAllocation(db, w.t[4].id, w.s.id, w.alpha.id);
+    expect(() => reassignStudent(db, admin, w.t[5].id, w.s.id, w.alpha.id)).toThrow(
+      "This student was assigned to Grader Alpha in the previous task (not graded yet) — confirm to assign anyway",
+    );
   });
 
   it("reassign asks to confirm only for a strong or medium repeat", () => {

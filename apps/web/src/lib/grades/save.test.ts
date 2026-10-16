@@ -513,6 +513,8 @@ describe("grade save", () => {
       const rubric = getVersionForGrading(db, A(), versionId);
       makeSubmission(db, t.id, w.studentId, { at: new Date("2026-09-30T12:00:00Z"), late: false });
       makeAllocation(db, t.id, w.studentId, w.g.id);
+      // S46: the grader holds the student on Task 2 too (not graded yet) — the rotation is confirmed first
+      confirmRotation(db, G(), t.id, w.studentId);
       const studentUnit = unitsOf(rubric).find((u) => u.role === "student_code")!;
       return { taskId: t.id, versionId, rubric, studentUnit };
     };
@@ -576,6 +578,7 @@ describe("grade save", () => {
     it("files the grade under the grader's name option, not the first option, when the list has no codes", () => {
       const x = setUp();
       makeAllocation(db, x.taskId, w.studentId, w.g.id);
+      confirmRotation(db, G(), x.taskId, w.studentId);
       const r = saveGrade(db, G(), { taskId: x.taskId, studentId: w.studentId, answers: complete(x.rubric), rubricVersionId: x.versionId });
       expect(r.grade.answers[x.graderKey]).toBe("Grader Alpha");
     });
@@ -584,6 +587,7 @@ describe("grade save", () => {
       const x = setUp();
       db.update(users).set({ graderCode: null }).where(eq(users.id, w.g.id)).run();
       makeAllocation(db, x.taskId, w.studentId, w.g.id);
+      confirmRotation(db, G(), x.taskId, w.studentId);
       const r = saveGrade(db, G(), { taskId: x.taskId, studentId: w.studentId, answers: complete(x.rubric), rubricVersionId: x.versionId });
       expect(r.grade.answers[x.graderKey]).toBe("Grader Alpha");
     });

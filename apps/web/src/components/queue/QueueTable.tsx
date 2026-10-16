@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import { type DropActionState, DropDialog } from "./DropDialog";
 import { RotationConfirmDialog } from "./RotationConfirmDialog";
 import { ImportedChip, type ImportedView, ResubmittedChip } from "@/components/status/ImportedChip";
-import type { RotationLevel } from "@/lib/allocation/rotation-level";
+import { type RotationLevel, rotationSentence } from "@/lib/allocation/rotation-level";
 
 export interface QueueRowView {
   studentId: number;
@@ -32,6 +32,8 @@ export interface QueueRowView {
   rotationShort: string | null;
   /** S27: how recent the viewer's repeat is (null without one). */
   rotationLevel?: RotationLevel | null;
+  /** S46: the viewer's closest pair is an earlier allocation not graded yet ("assigned to you", not "you graded"). */
+  rotationAssigned?: boolean;
   mine: RotationEntryView[];
   others: RotationEntryView[];
   /** Opening asks for confirmation first (graded before, not yet confirmed). */
@@ -205,7 +207,7 @@ export function QueueTable({
                     <RotationCard
                       label={row.rotationLabel}
                       shortLabel={row.rotationShort ?? undefined}
-                      heading={`You graded ${row.name} before`}
+                      heading={rotationSentence(row.name, null, "before", row.rotationAssigned ?? false)}
                       mine={row.mine}
                       others={row.others}
                       testId="rotation-chip"

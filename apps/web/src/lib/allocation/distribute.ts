@@ -4,9 +4,13 @@
  *   previous task go last, ties by fewer students this course, then id (rotates the +1 across tasks);
  * - students are then assigned within those capacities minimising the repeat penalty, exactly (min-cost flow; the
  *   numbers are tiny: ~70 students × ~10 graders). S37: who gets the +1 is part of that flow, with the rotation order
- *   as the tie-break, so a student placed on their own (automatic distribution) still avoids a repeat. S27: a repeat costs 3 / 2 / 1 for the previous task / two / three
- *   back (×10 in the flow) plus a 500 surcharge on a previous-task repeat, so one previous-task repeat (530) is taken
- *   only when every fair alternative adds at least as much repeat cost — e.g. 27+ two-back or 53+ three-back repeats.
+ *   as the tie-break, so a student placed on their own (automatic distribution) still avoids a repeat. S27: a repeat
+ *   two / three back costs 2 / 1 (×10 in the flow), below any overflow, so the split stays within ±1 and older repeats
+ *   are only avoided where the split allows;
+ * - S46: a previous-task repeat (graded, or only allocated there) costs more than every other cost of the plan together:
+ *   the student goes to anyone else who may take them, however uneven that makes the split, and to the previous grader
+ *   only when nobody else can (forbidden or at their cap) — or, with `strongRepeats: "wait"` (before the deadline),
+ *   not at all: the student stays unassigned.
  */
 import { type RotationLevel, rotationLevel } from "./rotation-level";
 
@@ -29,7 +33,7 @@ export interface PlanGrader {
 
 export interface PlanStudent {
   id: number;
-  /** graderId → closest distance (1–3, 1 = the previous task) at which that grader graded this student. */
+  /** graderId → closest distance (1–3, 1 = the previous task) at which that grader graded (or held, S46) this student. */
   prior: ReadonlyMap<number, number>;
   /** Graders who must not get this student (e.g. the grader who dropped them). */
   forbidden?: readonly number[];
@@ -89,11 +93,19 @@ const OVERFLOW_STEP = 50;
  * grade them before, and the +1 rotation decides among the rest.
  */
 const SCALE = 10_000;
-/** Repeat penalty per level (×10 in the flow); the surcharge makes a previous-task repeat cost 530, i.e. ~26 two-back repeats. */
+/**
+ * Repeat penalty per level (×10); the surcharge orders the reassign suggestions. In the flow a previous-task repeat
+ * costs a tier above everything else instead (S46, `planAmong`).
+ */
 const PENALTY: Record<RotationLevel, number> = { strong: 3, medium: 2, light: 1 };
 const STRONG_SURCHARGE = 500;
 
-/** Flow cost of giving a student to a grader who graded them `distance` tasks back (undefined: never). */
+/** S46: before the deadline a student whose only possible grader had them on the previous task waits ("wait"). */
+export interface PlanOptions {
+  strongRepeats?: "last_resort" | "wait";
+}
+
+/** Repeat cost of giving a student to a grader who graded them `distance` tasks back (undefined: never). */
 export function repeatCost(distance: number | undefined): number {
   const level = distance === undefined ? null : rotationLevel(distance);
   if (!level) return 0;
@@ -142,11 +154,11 @@ function minCostFlow(nodes: number, edges: Edge[][], s: number, t: number): void
  * Assign `students` to `graders`. `totalAfter` = students on this task after the plan (existing allocations +
  * these), which fixes everyone's fair target. Deterministic for the same input.
  */
-export function planDistribution(students: readonly PlanStudent[], graders: readonly PlanGrader[]): Plan {
+export function planDistribution(students: readonly PlanStudent[], graders: readonly PlanGrader[], opts: PlanOptions = {}): Plan {
   const free = graders.filter((g) => !g.busy);
-  if (free.length === graders.length) return planAmong(students, graders);
+  if (free.length === graders.length) return planAmong(students, graders, opts);
   // busy graders sit the plan out; with nobody free, everyone waits
-  const plan = planAmong(students, free);
+  const plan = planAmong(students, free, opts);
   const busy = graders.filter((g) => g.busy);
   const loads = new Map([...busy.map((g): [number, number] => [g.id, g.load]), ...plan.loads]);
   const targets = new Map([...busy.map((g): [number, number] => [g.id, g.load]), ...plan.targets]);
@@ -154,7 +166,7 @@ export function planDistribution(students: readonly PlanStudent[], graders: read
   return { ...plan, loads, targets, deferred: busy.map((g) => g.id).sort((a, b) => a - b) };
 }
 
-function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrader[]): Plan {
+function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrader[], opts: PlanOptions): Plan {
   const existing = graders.reduce((s, g) => s + g.load, 0);
   const total = existing + students.length;
   const loads = new Map(graders.map((g) => [g.id, g.load]));
@@ -173,6 +185,10 @@ function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrade
   const S = sortedStudents.length;
   const G = sortedGraders.length;
   const sink = S + G + 1;
+  // S46: one previous-task repeat outweighs the rest of any plan — S students, each on at most the dearest overflow slot
+  // plus a medium repeat (the rank stays below SCALE). ~70 students and loads stay ~1e10 in the flow, far below 2^53.
+  const maxSlot = 2 * OVERFLOW_COST + OVERFLOW_STEP * (Math.max(...sortedGraders.map((g) => g.load)) + 2 * S + 1);
+  const strongTier = S * (maxSlot + repeatCost(2) + 1) + 1;
   const edges: Edge[][] = Array.from({ length: sink + 1 }, () => []);
   const add = (u: number, v: number, c: number, cost: number) => {
     edges[u].push({ to: v, cap: c, cost, rev: edges[v].length });
@@ -182,8 +198,10 @@ function planAmong(students: readonly PlanStudent[], graders: readonly PlanGrade
     add(0, 1 + i, 1, 0);
     sortedGraders.forEach((g, j) => {
       if (st.forbidden?.includes(g.id)) return;
+      const d = st.prior.get(g.id);
+      if (d === 1 && opts.strongRepeats === "wait") return;
       // the repeat penalty by distance; ties resolve by id order (deterministic)
-      add(1 + i, S + 1 + j, 1, repeatCost(st.prior.get(g.id)) * SCALE);
+      add(1 + i, S + 1 + j, 1, (d === 1 ? strongTier + repeatCost(1) : repeatCost(d)) * SCALE);
     });
   });
   const plusOneEdge = new Map<number, Edge>();
