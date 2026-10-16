@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
 import { allocations, grades, students, submissions, tasks } from "@/lib/db/schema";
@@ -8,7 +8,7 @@ import { e2eDb, seedCourse } from "./support/seed";
 
 /**
  * S26 on a synthetic course and a synthetic responses sheet (.xlsx): the admin uploads it into Task 1 (dry run, then
- * apply); the grader who graded sees it under My queue → History (a summary) and /queue/history; a grader with the student allocated now sees it in
+ * apply); the grader who graded sees it under My queue → History (a summary, next to their app grades, S46) and /queue/history; a grader with the student allocated now sees it in
  * the review workspace without the comment to the teachers; the admin's task settings show the stored count.
  */
 test.describe.configure({ mode: "serial" });
@@ -36,6 +36,16 @@ async function signIn(browser: Browser, email: string): Promise<Page> {
   await page.getByRole("region", { name: "Development sign-in" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login/);
   return page;
+}
+
+/** The demo course's current, not discarded app grades (one grader's, or everyone's). */
+function currentGrades(course: DemoCourse, graderId?: number) {
+  const taskIds = Object.values(course.tasks).map((t) => t.id);
+  return e2eDb()
+    .select({ taskId: grades.taskId, studentId: grades.studentId })
+    .from(grades)
+    .where(and(inArray(grades.taskId, taskIds), eq(grades.isCurrent, true), isNull(grades.discardedAt), graderId === undefined ? undefined : eq(grades.graderId, graderId)))
+    .all();
 }
 
 async function sheet(): Promise<Buffer> {
@@ -93,29 +103,55 @@ test("1. admin uploads a responses sheet: dry run lists the counts, apply stores
 
 test("2. the grader who graded sees a summary under My queue → History, and the row on Past grading — only their own", async ({ browser }) => {
   const alpha = await signIn(browser, "grader.alpha@example.test");
+  // S46: the demo grades Task 1 (and part of Task 2) in the app, so Alpha's history holds those app grades too; the
+  // admin's app grade of Student 01 makes Alpha's imported grading of them an earlier one
+  const db = e2eDb();
+  const t1 = demo.tasks.t1.id;
+  const mine = currentGrades(demo, demo.graders[0].id);
+  const s0Graded = currentGrades(demo).some((g) => g.taskId === t1 && g.studentId === demo.students[0].id);
+  const mineT1 = mine.filter((g) => g.taskId === t1).length;
+  const t1Latest = mineT1 + (s0Graded ? 0 : 1);
   await alpha.goto("/queue");
   const history = alpha.getByTestId("my-history");
   await expect(history).toContainText("History · My past grading");
-  await expect(history.getByRole("list", { name: "Totals" })).toContainText("Gradings1");
-  const card = history.getByTestId("history-task");
+  await expect(history).not.toContainText("From the imported responses sheets");
+  await expect(history.getByRole("list", { name: "Totals" })).toContainText(`Gradings${mine.length + (s0Graded ? 0 : 1)}`);
+  await expect(history.getByRole("list", { name: "By review state" })).toContainText("Awaiting review");
+  const card = history.getByTestId("history-task").filter({ hasText: "Task 1" });
   await expect(card).toHaveCount(1);
-  await expect(card).toContainText("Task 1");
-  await expect(card).toContainText("avg72.5");
-  await expect(card.getByRole("img", { name: /^Task 1: grade distribution of 1 grading/ })).toBeVisible();
+  await expect(card).toContainText(`${t1Latest} gradings`);
+  await expect(card.getByRole("img", { name: new RegExp(`^Task 1: grade distribution of ${t1Latest} grading`) })).toBeVisible();
   // no card per student on My queue any more
   await expect(history).not.toContainText(demo.students[0].fullName);
 
   // the links are plain next/link; following them by URL keeps the test off client-navigation timing on CI
   const all = history.getByRole("link", { name: "View all past grading" });
   await expect(all).toHaveAttribute("href", "/queue/history");
-  await expect(card.getByRole("link", { name: "See the gradings: Task 1" })).toHaveAttribute("href", `/queue/history?task=${demo.tasks.t1.id}`);
+  await expect(card.getByRole("link", { name: "See the gradings: Task 1" })).toHaveAttribute("href", `/queue/history?task=${t1}`);
   await alpha.goto("/queue/history");
+  for (const chart of ["chart-task-bars", "chart-score-strip", "chart-histograms", "chart-weekly"]) await expect(alpha.getByTestId(chart)).toBeVisible();
+  await expect(alpha.getByTestId("chart-task-bars").getByRole("img", { name: /^Gradings per task, by review state: / })).toBeVisible();
+
+  // an app grade: listed with its review state; it opens in place with the comment and a link to the grade
+  await alpha.goto(`/queue/history?source=app&task=${t1}`);
+  const appRows = alpha.getByTestId("history-row");
+  await expect(appRows).toHaveCount(mineT1);
+  await expect(appRows.first().getByTestId("history-source")).toHaveText("App");
+  await expect(appRows.first().getByTestId("history-status")).toBeVisible();
+  const appOpen = alpha.getByRole("button", { name: /^Comment and adjustments: .*, Task 1$/ }).first();
+  await appOpen.click();
+  await expect(appOpen).toHaveAttribute("aria-expanded", "true");
+  await expect(alpha.getByRole("table", { name: "Past grading" })).toContainText("To the student: ");
+  await expect(alpha.getByRole("link", { name: "Open the grade" }).first()).toHaveAttribute("href", new RegExp(`^/review/${t1}/\\d+\\?view=1$`));
+
+  // the imported grading of Student 01
+  await alpha.goto("/queue/history?source=upload");
   const table = alpha.getByRole("table", { name: "Past grading" });
   await expect(alpha.getByTestId("history-row")).toHaveCount(1);
   await expect(table).toContainText("72.5");
+  if (s0Graded) await expect(table).toContainText("earlier");
   // the student links to their review page only when it would open for Alpha (allocated now, or Alpha's current app
   // grade — the review page's own rule); otherwise plain text
-  const db = e2eDb();
   const pair = [eq(allocations.taskId, demo.tasks.t1.id), eq(allocations.studentId, demo.students[0].id), eq(allocations.graderId, demo.graders[0].id)] as const;
   const opens =
     !!db.select({ id: allocations.id }).from(allocations).where(and(...pair)).get() ||
@@ -134,7 +170,7 @@ test("2. the grader who graded sees a summary under My queue → History, and th
   await expect(table).not.toContainText(TEACHERS_NOTE);
 
   // a grader asking for everyone's still gets only their own
-  await alpha.goto("/queue/history?scope=all");
+  await alpha.goto("/queue/history?scope=all&source=upload");
   await expect(alpha.getByTestId("history-row")).toHaveCount(1);
   await expect(alpha.getByRole("combobox", { name: "Whose grading" })).toHaveCount(0);
   await expect(alpha.getByRole("columnheader", { name: "Grader" })).toHaveCount(0);
@@ -170,11 +206,15 @@ test("2c. admins see every grader's past grading per task and per grader, and th
   await expect(admin.getByRole("navigation", { name: "Import/Export sections" }).getByRole("link", { name: "Past grading" })).toHaveAttribute("href", "/admin/import-export/history");
   await admin.goto("/admin/import-export/history");
   const summary = admin.getByTestId("admin-history");
-  await expect(summary.getByRole("list", { name: "Totals" })).toContainText("Gradings2");
-  await expect(summary.getByTestId("history-task")).toContainText("avg63.75");
+  // S46: every grader's app grades plus the imported rows no app grade covers (the demo grades Task 1 in the app)
+  const t1 = demo.tasks.t1.id;
+  const current = currentGrades(demo);
+  const uncovered = [demo.students[0], demo.students[1]].filter((s) => !current.some((g) => g.taskId === t1 && g.studentId === s.id)).length;
+  await expect(summary.getByRole("list", { name: "Totals" })).toContainText(`Gradings${current.length + uncovered}`);
+  await expect(summary.getByTestId("history-task").filter({ hasText: "Task 1" })).toContainText(`${current.filter((g) => g.taskId === t1).length + uncovered} gradings`);
   await expect(summary.getByTestId("grader-bar").first()).toBeVisible();
   await expect(summary.getByRole("link", { name: "View all past grading" })).toHaveAttribute("href", "/queue/history?scope=all");
-  await admin.goto("/queue/history?scope=all");
+  await admin.goto("/queue/history?scope=all&source=upload");
   await expect(admin.getByTestId("history-row")).toHaveCount(2);
   await expect(admin.getByRole("columnheader", { name: "Grader" })).toBeVisible();
   // admins can open any row in place, and every student links to the review page
@@ -182,9 +222,9 @@ test("2c. admins see every grader's past grading per task and per grader, and th
   await expect(admin.getByRole("table", { name: "Past grading" }).getByRole("link", { name: demo.students[1].fullName })).toBeVisible();
   // sorting by grade, low to high
   const byGrade = admin.getByRole("columnheader", { name: "Grade", exact: true }).getByRole("link");
-  await expect(byGrade).toHaveAttribute("href", "/queue/history?scope=all&sort=grade");
-  await admin.goto("/queue/history?scope=all&sort=grade");
-  await expect(admin.getByRole("columnheader", { name: "Grade", exact: true })).toHaveAttribute("aria-sort", "ascending");
+  await expect(byGrade).toHaveAttribute("href", "/queue/history?scope=all&source=upload&sort=grade");
+  await admin.goto("/queue/history?scope=all&source=upload&sort=grade");
+  await expect(admin.getByTestId("history-table").getByRole("columnheader", { name: "Grade", exact: true })).toHaveAttribute("aria-sort", "ascending");
   await expect(admin.getByTestId("history-row").first()).toContainText(demo.students[1].fullName);
 });
 

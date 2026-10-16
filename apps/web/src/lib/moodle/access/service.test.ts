@@ -1,12 +1,12 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/db";
-import { courses, users } from "@/lib/db/schema";
+import { courses, moodleConnections, users } from "@/lib/db/schema";
 import type { ResolvedIdentity } from "@/lib/auth/uniid/moodle-identity";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { markAccessExpired, saveConnection } from "./connections";
 import { DomainError } from "@/lib/auth/types";
-import { publishAccess, serviceAccess, serviceAccessState } from "./service";
+import { publishAccess, publishAccessCandidates, serviceAccess, serviceAccessState } from "./service";
 
 const NOW = new Date("2026-10-02T09:00:00Z");
 let next = 8000;
@@ -69,29 +69,46 @@ describe("serviceAccess (sync and file downloads)", () => {
   });
 });
 
-describe("publishAccess (S9 rule: the reviewer publishes with their own Moodle access)", () => {
+describe("publishAccess (S46: any working Moodle connection, the reviewer's own first)", () => {
   let db: Db;
   beforeEach(() => {
     testEnv();
     db = memoryDb();
   });
 
-  it("is the acting admin's own connection, never another admin's", () => {
-    const reviewer = insertUser(db, "admin", { email: "reviewer@example.test" });
-    const other = insertUser(db, "admin", { email: "other@example.test" });
+  it("is the acting admin's own connection when it works, else another connected admin's", () => {
+    const reviewer = insertUser(db, "admin", { email: "reviewer@example.test", fullName: "Rita Reviewer" });
+    const other = insertUser(db, "admin", { email: "other@example.test", fullName: "Otto Other" });
     connect(db, other.id, "other@example.test");
+    expect(publishAccess(db, { id: reviewer.id, role: "admin" })).toEqual({ userId: other.id, token: "tok-other@example.test", via: "fallback", name: "Otto Other" });
+    connect(db, reviewer.id, "reviewer@example.test");
+    expect(publishAccess(db, { id: reviewer.id, role: "admin" })).toEqual({ userId: reviewer.id, token: "tok-reviewer@example.test", via: "own", name: "Rita Reviewer" });
+    expect(publishAccessCandidates(db, { id: reviewer.id, role: "admin" }).map((c) => c.userId)).toEqual([reviewer.id, other.id]);
+  });
+
+  it("skips expired, inactive and non-admin connections, and tries one known to lack the grade function last", () => {
+    const reviewer = insertUser(db, "admin", { email: "reviewer@example.test" });
+    const a = insertUser(db, "admin", { email: "a@example.test" });
+    const b = insertUser(db, "admin", { email: "b@example.test" });
+    const gone = insertUser(db, "admin", { email: "gone@example.test" });
+    for (const [u, e] of [[a, "a@example.test"], [b, "b@example.test"], [gone, "gone@example.test"]] as const) connect(db, u.id, e);
+    db.update(moodleConnections).set({ capabilities: { checkedAt: NOW.toISOString(), available: [], missing: ["mod_assign_save_grade"] } }).where(eq(moodleConnections.userId, a.id)).run();
+    db.update(users).set({ active: false }).where(eq(users.id, gone.id)).run();
+    connect(db, reviewer.id, "reviewer@example.test");
+    markAccessExpired(db, reviewer.id, NOW);
+    expect(publishAccessCandidates(db, { id: reviewer.id, role: "admin" }).map((c) => c.userId)).toEqual([b.id, a.id]);
+    db.update(users).set({ role: "grader", adminSince: null }).where(eq(users.id, b.id)).run();
+    expect(publishAccess(db, { id: reviewer.id, role: "admin" }).userId).toBe(a.id);
+  });
+
+  it("is refused only when no admin's connection works", () => {
+    const reviewer = insertUser(db, "admin", { email: "reviewer@example.test" });
     expect(() => publishAccess(db, { id: reviewer.id, role: "admin" })).toThrow(DomainError);
     try {
       publishAccess(db, { id: reviewer.id, role: "admin" });
     } catch (error) {
       expect(error).toMatchObject({ code: "no_moodle_access", message: expect.stringContaining("Moodle connection") });
     }
-    connect(db, reviewer.id, "reviewer@example.test");
-    expect(publishAccess(db, { id: reviewer.id, role: "admin" })).toEqual({ userId: reviewer.id, token: "tok-reviewer@example.test" });
-  });
-
-  it("is refused once the reviewer's own access expired", () => {
-    const reviewer = insertUser(db, "admin", { email: "reviewer@example.test" });
     connect(db, reviewer.id, "reviewer@example.test");
     markAccessExpired(db, reviewer.id, NOW);
     expect(() => publishAccess(db, { id: reviewer.id, role: "admin" })).toThrow(/expired/);

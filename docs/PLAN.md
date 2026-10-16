@@ -263,3 +263,18 @@ tasks plus "General / other"; attachments are PNG, JPEG, WebP or PDF up to 10 MB
 
 Then: DoD + code and security review → fixes → PR → merge (by the user) → `npm run release -- minor` (v1.7.0) → push →
 the user runs `rosgrader --update v1.7.0` on lab.
+
+### S46: Publish from Review, TA-meeting markers, strict rotation, full grading history (2026-10-16)
+
+Asked by the user: approved grades never reached Moodle (approval sends nothing, and the separate Publish page was
+never run: 60 approved grades waiting); show each student's TA meeting (attended, rating, TA) on the Overview and in
+Review; a switch, plus a minimum TA rating, so only students who attended are published; a student allocated but not
+yet graded on Task 4.1 must not go to the same grader on 4.2; My queue → History stopped at Task 3.1 and should look
+professional. Decisions with the user: Publish moves into Review (select or unselect any student, non-attendees
+flagged red, the switch on that tab); a meeting counts for a task only when logged for it; publishing relies only on
+a working Moodle connection (the reviewer's, else any connected admin's); the previous task's grader is never
+repeated unless nobody else can take the student (before the deadline the student waits).
+
+| Session | Scope | Worker | Migration |
+|---|---|---|---|
+| S46 | `lib/meetings/marks`; Review → Publish tab, `no_meeting` / `low_meeting_score`, publish account fallback; rotation counts allocations, strict previous-task rule; history from app grades, workbook marks and sheets, redesigned with charts | supervisor + two worktree workers | 0033 |

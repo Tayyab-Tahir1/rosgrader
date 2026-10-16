@@ -1,6 +1,7 @@
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
+import { confirmRotation } from "@/lib/allocation/drops";
 import { makeAllocation } from "@/lib/allocation/testing/synthetic";
 import { grades, students } from "@/lib/db/schema";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
@@ -21,7 +22,11 @@ test.beforeAll(() => {
   t32 = demo.tasks.t32.id;
   assignFixtureRubric(db, { id: demo.admin.id, role: "admin" }, t32, "task-3.2");
   // Students 01 and 03: submitted Task 3.2, never graded by Alpha before (no rotation warning)
-  for (const s of [demo.students[0], demo.students[2]]) makeAllocation(db, t32, s.id, demo.graders[0].id);
+  for (const s of [demo.students[0], demo.students[2]]) {
+    makeAllocation(db, t32, s.id, demo.graders[0].id);
+    // S46: Alpha also holds these students on an earlier task (not graded yet): the rotation check is answered here
+    confirmRotation(db, { id: demo.graders[0].id, role: "grader" }, t32, s.id);
+  }
 });
 
 test.afterEach(closeContexts);

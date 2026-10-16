@@ -19,6 +19,8 @@ interface PriorGradingBase {
   imported?: "excel" | "moodle" | "responses_sheet";
   /** Steps back in course task order, removed tasks skipped: 1 = the previous task (S27). Always 1–3. */
   distance: number;
+  /** S46: allocated to this grader on that task, not graded yet (no grade, Done mark or imported grading). */
+  assigned?: true;
 }
 
 /**
@@ -30,12 +32,12 @@ export type PriorGrading = PriorGradingBase & ({ by: "user"; graderId: number } 
 /** A prior grading before its distance is known (the union kept: Omit would merge its branches). */
 type NewPrior = PriorGrading extends infer T ? (T extends PriorGrading ? Omit<T, "distance"> : never) : never;
 
-/** True when `p` was graded by the user `userId` (never for a pending grader's history). */
+/** True when `p` was graded by the user `userId`, or (S46) allocated to them (never for a pending grader's history). */
 export function gradedBy(p: PriorGrading, userId: number): boolean {
   return p.by === "user" && p.graderId === userId;
 }
 
-export { needsRotationConfirm, ROTATION_REACH, type RotationLevel, rotationLevel, rotationPhrase } from "./rotation-level";
+export { needsRotationConfirm, onlyAssigned, ROTATION_REACH, type RotationLevel, rotationChip, rotationLevel, rotationPhrase, rotationSentence } from "./rotation-level";
 import { ROTATION_REACH } from "./rotation-level";
 
 /** The closest of `list` (smallest distance), or null for an empty list. */
@@ -68,7 +70,8 @@ function firstLine(text: string | null): string | null {
 
 /**
  * Who graded each student on the earlier tasks of `taskId`'s course: current grades, plus allocations whose
- * Excel "Done" mark is set without a grade in the app. Per student, in task order.
+ * Excel "Done" mark is set without a grade in the app, imported history, and (S46) allocations not graded yet — a
+ * student still waiting for their grader on the previous task must not go to that grader again. Per student, in task order.
  */
 export function priorGradings(db: Reader, taskId: number, studentIds?: number[]): Map<number, PriorGrading[]> {
   const out = new Map<number, PriorGrading[]>();
@@ -127,6 +130,8 @@ export function priorGradings(db: Reader, taskId: number, studentIds?: number[])
   }
   addWorkbookHistory(db, ids, title, names, out, add);
   addSheetHistory(db, ids, title, names, out, add);
+  // last: the workbook skips a task once any entry exists for it, and allocations would hide its clash rows
+  addAllocationHistory(db, ids, title, names, out, add);
   for (const list of out.values()) list.sort((a, b) => (order.get(a.taskId) ?? 0) - (order.get(b.taskId) ?? 0));
   return out;
 }
@@ -192,6 +197,40 @@ function addSheetHistory(
     const base = { taskId: s.taskId, taskTitle: title.get(s.taskId) ?? "", gradedAt: s.gradedAt, points: s.grade, commentFirstLine: firstLine(s.commentStudent), imported: "responses_sheet" as const };
     if (userId !== null) add(s.studentId, { ...base, by: "user", graderId: userId, graderName: names.get(userId) ?? s.graderLabel });
     else add(s.studentId, { ...base, by: "pending", pendingGraderId: pendingId!, graderName: pendingName ?? s.graderLabel });
+  }
+}
+
+/**
+ * S46: students allocated on an earlier task and not graded there yet count for their grader too (`assigned`), once
+ * per task. A student already graded on that task (by anyone: a grade, a Done mark, an imported row) is the grader's
+ * history, not the current holder's: someone who took over a graded student did not grade them.
+ */
+function addAllocationHistory(
+  db: Reader,
+  taskIds: number[],
+  title: Map<number, string>,
+  names: Map<number, string>,
+  out: Map<number, PriorGrading[]>,
+  add: (studentId: number, p: NewPrior) => void,
+): void {
+  const rows = db
+    .select({ taskId: allocations.taskId, studentId: allocations.studentId, graderId: allocations.graderId })
+    .from(allocations)
+    .where(inArray(allocations.taskId, taskIds))
+    .all();
+  for (const a of rows) {
+    if ((out.get(a.studentId) ?? []).some((e) => e.taskId === a.taskId)) continue;
+    add(a.studentId, {
+      by: "user",
+      taskId: a.taskId,
+      taskTitle: title.get(a.taskId) ?? "",
+      graderId: a.graderId,
+      graderName: names.get(a.graderId) ?? "Unknown",
+      gradedAt: null,
+      points: null,
+      commentFirstLine: null,
+      assigned: true,
+    });
   }
 }
 

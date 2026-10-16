@@ -6,7 +6,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Table, Td, Th } from "@/components/data/DataTable";
 import { CopyGroupChip } from "@/components/similarity/CopyChip";
+import { MeetingChip } from "@/components/status/MeetingChip";
 import { StatusChip } from "@/components/status/StatusChip";
+import type { MeetingMark } from "@/lib/meetings/mark-view";
 import { cn } from "@/lib/utils";
 
 export interface ReviewRowView {
@@ -25,6 +27,10 @@ export interface ReviewRowView {
   testGrade: boolean;
   submittedAt: string;
   taskTitle: string;
+  /** S46: the student's TA meeting for this task (null: none logged). */
+  meeting: MeetingMark | null;
+  /** With "Only students who attended" on, Publish would hold this student (no meeting, or rated below the minimum). */
+  meetingFlagged: boolean;
   /** Tab-specific detail: the return note, who edited, what changed. */
   detail: string | null;
 }
@@ -66,6 +72,7 @@ export function ReviewTable({ rows, showTask }: { rows: ReviewRowView[]; showTas
           <Th>Grader</Th>
           <Th className="text-right">Score</Th>
           <Th title="Rows the grader kept from the checker · edited · answered manually">Auto / edited / manual</Th>
+          <Th title="The student's TA meeting logged for this task">TA meeting</Th>
           <Th>Flags</Th>
           <Th>Submitted</Th>
           <Th>Note</Th>
@@ -109,6 +116,9 @@ export function ReviewTable({ rows, showTask }: { rows: ReviewRowView[]; showTas
                 {row.score}
               </Td>
               <Td className="font-mono text-xs whitespace-nowrap text-ink-2">{row.counts ? `${row.counts.autoKept} / ${row.counts.edited} / ${row.counts.manual}` : "—"}</Td>
+              <Td>
+                <MeetingChip mark={row.meeting} variant={row.meetingFlagged ? "alarm" : "chip"} />
+              </Td>
               <Td>
                 <span className="flex flex-wrap gap-1">
                   {row.copyGroup && <CopyGroupChip size={row.copyGroup.size} members={row.copyGroup.members} strong={row.copyGroup.strong} />}

@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { cn } from "@/lib/utils";
+import { publishHref } from "../../review/publish-href";
 
 const TABS = [
   { key: "submissions", label: "Submissions", href: (id: number) => `/admin/tasks/${id}/submissions` },
   { key: "allocation", label: "Allocation", href: (id: number) => `/admin/tasks/${id}/allocation` },
   { key: "grades", label: "Grades & points", href: (id: number) => `/admin/tasks/${id}/grades` },
-  { key: "publish", label: "Publish", href: (id: number) => `/admin/tasks/${id}/publish` },
+  { key: "publish", label: "Publish", href: (id: number) => publishHref(id) },
   { key: "settings", label: "Settings", href: (id: number) => `/admin/tasks/${id}/settings` },
   { key: "similarity", label: "Similarity", href: (id: number) => `/admin/similarity/${id}` },
 ] as const;

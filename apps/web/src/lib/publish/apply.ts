@@ -7,6 +7,7 @@ import type { Db } from "@/lib/db/db";
 import { grades, publishLog } from "@/lib/db/schema";
 import { loadTask } from "@/lib/allocation/access";
 import { assertReviewer } from "@/lib/review/reviewer";
+import { MoodleAccessError, MoodleAuthError } from "@/lib/moodle/errors";
 import { assertOutboundAllowed, SafeModeBlocked } from "@/lib/safety/guard";
 import { buildPublishPreview, type PublishMode, type PublishRow, SENDABLE } from "./preview";
 import type { AssignmentInfo, PublishPort, WorkflowState } from "./types";
@@ -21,6 +22,10 @@ export interface ApplyInput {
   workflowState?: WorkflowState;
   /** Limit the run to these students (default: everything sendable). */
   studentIds?: number[];
+  /** S46: whose Moodle connection the port uses (recorded in the audit; Moodle records the grade under it). */
+  moodleAccount?: { userId: number; via: "own" | "fallback" };
+  /** S46: the final score each selected student had on the reviewer's page; a student whose score changed since is skipped. */
+  expectedScores?: ReadonlyMap<number, number>;
 }
 
 export interface StudentResult {
@@ -41,6 +46,13 @@ export interface ApplyResult {
   skipped: number;
   /** Set when the run stopped early because the actor stopped being the reviewing admin; the rest was not sent. */
   stopped?: string;
+  /**
+   * S46: Moodle refused the account itself (expired token, or no right to grade) in the middle of the run: the run
+   * stopped there with nothing logged as failed for that student, so the caller can try another admin's account.
+   */
+  accountRefused?: { kind: "auth" | "access"; message: string };
+  /** S46: selected students whose final score changed since the page was shown (not sent; reload and check). */
+  stale: number;
   results: StudentResult[];
 }
 
@@ -69,9 +81,11 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
   const workflow = input.assignment.markingWorkflow ? (input.workflowState ?? "") : "";
   if (!WORKFLOW_STATES.includes(workflow)) throw new DomainError("invalid_workflow", "Unknown marking workflow state");
   const wanted = input.studentIds ? new Set(input.studentIds) : null;
-  const todo: PublishRow[] = preview.rows.filter((r) => SENDABLE.includes(r.status) && (!wanted || wanted.has(r.studentId)));
+  const fresh = (r: PublishRow) => !input.expectedScores?.has(r.studentId) || input.expectedScores.get(r.studentId) === r.score;
+  const chosen = preview.rows.filter((r) => SENDABLE.includes(r.status) && (!wanted || wanted.has(r.studentId)));
+  const todo: PublishRow[] = chosen.filter(fresh);
   const runId = randomUUID();
-  const result: ApplyResult = { runId, mode: preview.mode, sent: 0, failed: 0, dryRun: 0, skipped: preview.rows.length - todo.length, results: [] };
+  const result: ApplyResult = { runId, mode: preview.mode, sent: 0, failed: 0, dryRun: 0, skipped: preview.rows.length - todo.length, results: [], stale: chosen.length - todo.length };
 
   const insertLog = (row: PublishRow, status: StudentResult["status"], error?: string) =>
     db
@@ -167,6 +181,13 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
         workflowState: workflow,
       });
     } catch (error) {
+      if (error instanceof MoodleAuthError || error instanceof MoodleAccessError) {
+        // the account, not the student: release the claim and stop, so another account can send the rest
+        db.delete(publishLog).where(eq(publishLog.id, claimed)).run();
+        result.accountRefused = { kind: error instanceof MoodleAuthError ? "auth" : "access", message: errorText(error) };
+        result.skipped += 1;
+        break;
+      }
       const message = error instanceof SafeModeBlocked ? error.message : errorText(error);
       db.update(publishLog).set({ status: "failed", error: message }).where(eq(publishLog.id, claimed)).run();
       report(row, "failed", message);
@@ -185,7 +206,7 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
       actorId: actor.id,
       action: preview.mode === "dry_run" ? "publish.dry_run" : "publish.apply",
       target: `task:${input.taskId}`,
-      meta: { runId, sent: result.sent, failed: result.failed, dryRun: result.dryRun, skipped: result.skipped, ...(result.stopped ? { stopped: result.stopped } : {}), includeAdjustments: preview.includeAdjustments, workflowState: workflow },
+      meta: { runId, sent: result.sent, failed: result.failed, dryRun: result.dryRun, skipped: result.skipped, ...(result.stopped ? { stopped: result.stopped } : {}), ...(result.accountRefused ? { accountRefused: result.accountRefused.kind } : {}), ...(result.stale ? { stale: result.stale } : {}), includeAdjustments: preview.includeAdjustments, workflowState: workflow, requireMeeting: preview.requireMeeting, ...(input.studentIds ? { selected: input.studentIds.length } : {}), ...(input.moodleAccount ? { moodleAccountUserId: input.moodleAccount.userId, via: input.moodleAccount.via } : {}) },
     },
     now,
   );

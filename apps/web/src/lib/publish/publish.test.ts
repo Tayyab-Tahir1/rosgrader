@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, type Actor } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { appSettings, auditLog, courses, grades, publishLog, rubricVersions, students, tasks } from "@/lib/db/schema";
+import { appSettings, auditLog, courses, grades, meetings, publishLog, rubricVersions, students, tasks } from "@/lib/db/schema";
 import { addAdjustment, removeAdjustment, setOverride } from "@/lib/grades/adjustments";
 import { MoodleClient } from "@/lib/moodle/client";
 import { createFakeMoodle, FAKE_BASE_URL, GOOD_TOKEN, loadCourseFixture } from "@/lib/moodle/testing/fake-moodle";
@@ -19,6 +19,7 @@ import { applyPublish } from "./apply";
 import { assignmentInfo, moodlePort } from "./moodle-port";
 import { buildPublishPreview, summarize } from "./preview";
 import { buildFeedback } from "./feedback";
+import { setPublishMinMeetingScore, setPublishRequiresMeeting } from "./settings";
 import type { AssignmentInfo } from "./types";
 
 const POINTS: AssignmentInfo = { assignId: 502, maxGrade: 10, kind: "points", markingWorkflow: false };
@@ -42,11 +43,15 @@ function moodleStack(opts: { safe?: boolean; sandbox?: number[]; grade?: number;
   }
   const fake = createFakeMoodle([course]);
   const failUsers = new Set<number>();
+  const refuseUsers = new Set<number>();
   const saves: URLSearchParams[] = [];
   const fetch: typeof fake.fetch = async (url, init) => {
     const params = new URLSearchParams(String(init?.body ?? ""));
     if (params.get("wsfunction") === "mod_assign_save_grade") {
       saves.push(params);
+      if (refuseUsers.has(Number(params.get("userid")))) {
+        return new Response(JSON.stringify({ exception: "moodle_exception", errorcode: "invalidtoken", message: "Invalid token - token expired" }), { status: 200, headers: { "content-type": "application/json" } });
+      }
       if (failUsers.has(Number(params.get("userid")))) {
         fake.calls.push({ fn: "mod_assign_save_grade", params });
         return new Response(JSON.stringify({ exception: "moodle_exception", errorcode: "invalidparameter", message: "Invalid parameter value detected" }), { status: 200, headers: { "content-type": "application/json" } });
@@ -55,7 +60,7 @@ function moodleStack(opts: { safe?: boolean; sandbox?: number[]; grade?: number;
     return fake.fetch(url, init);
   };
   const client = new MoodleClient({ baseUrl: FAKE_BASE_URL, fetch, safety: fixedSafety(opts.safe ?? false, { courses: opts.sandbox ?? [] }) });
-  return { fake, client, port: moodlePort(client, GOOD_TOKEN), failUsers, saves, writes: () => fake.calls.filter((c) => c.fn === "mod_assign_save_grade").length };
+  return { fake, client, port: moodlePort(client, GOOD_TOKEN), failUsers, refuseUsers, saves, writes: () => fake.calls.filter((c) => c.fn === "mod_assign_save_grade").length };
 }
 
 function world(opts: { safe?: boolean; sandbox?: number[]; grade?: number; workflow?: boolean } = {}): World {
@@ -546,3 +551,118 @@ describe("fix round 1, item 1: text that reaches Moodle cannot change after appr
   });
 });
 
+
+describe("S46: publish a selection, and only students who attended a TA meeting when the switch is on", () => {
+  const meet = (w: World, studentId: number, attended: boolean, taskId: number | null = w.taskId, score: number | null = attended ? 7 : null) => {
+    const courseId = w.db.select().from(tasks).where(eq(tasks.id, w.taskId)).get()!.courseId!;
+    w.db.insert(meetings).values({ courseId, studentId, graderId: w.graderId, taskId, meetingDate: "2026-10-12", attended, score, createdAt: T0, updatedAt: T0, updatedBy: w.graderId }).run();
+    return courseId;
+  };
+
+  it("sends only the selected students", async () => {
+    const w = world();
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, studentIds: [w.studentIds[1], w.studentIds[3]], moodleAccount: { userId: w.admin.id, via: "own" } }, T0);
+    expect(r).toMatchObject({ sent: 2, skipped: 2 });
+    expect(w.moodle.saves.map((p) => p.get("userid")).sort()).toEqual(["1002", "1004"]);
+    const run = w.db.select().from(auditLog).where(eq(auditLog.action, "publish.apply")).get()!;
+    expect(run.meta).toMatchObject({ sent: 2, selected: 2, requireMeeting: false, moodleAccountUserId: w.admin.id, via: "own" });
+  });
+
+  it("with the switch off every approved student is ready, and the meeting rides along for the red flag", () => {
+    const w = world();
+    meet(w, w.studentIds[0], true);
+    const rows = buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows;
+    expect(rows.every((r) => r.status === "ready")).toBe(true);
+    expect(rows.find((r) => r.studentId === w.studentIds[0])?.meeting).toMatchObject({ attended: true, score: 7, taName: "Grader Alpha" });
+    expect(rows.find((r) => r.studentId === w.studentIds[1])?.meeting).toBeNull();
+  });
+
+  it("with the switch on, a student without an attended meeting for the task is held, even when selected", async () => {
+    const w = world();
+    const courseId = meet(w, w.studentIds[0], true);
+    meet(w, w.studentIds[1], false);
+    meet(w, w.studentIds[2], true, null);
+    setPublishRequiresMeeting(w.db, w.admin, courseId, true, T0);
+    const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(p.requireMeeting).toBe(true);
+    expect(p.rows.map((r) => r.status)).toEqual(["ready", "no_meeting", "no_meeting", "no_meeting"]);
+    expect(p.rows[1].detail).toBe("Absent from the TA meeting on Mon 12 Oct (Grader Alpha)");
+    expect(p.rows[2].detail).toBe("No TA meeting logged for this task");
+    expect(summarize(p.rows)).toMatchObject({ ready: 1, no_meeting: 3 });
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, studentIds: w.studentIds }, T0);
+    expect(r).toMatchObject({ sent: 1, skipped: 3 });
+    expect(w.moodle.saves.map((s) => s.get("userid"))).toEqual(["1001"]);
+  });
+
+  it("an already-published student stays published when the switch goes on; a later change is held", async () => {
+    const w = world();
+    const courseId = meet(w, w.studentIds[0], false);
+    await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    setPublishRequiresMeeting(w.db, w.admin, courseId, true, T0);
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows[0].status).toBe("published");
+    addAdjustment(w.db, w.admin, w.taskId, w.studentIds[0], -1, "late report", T0);
+    reapprove(w);
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows[0].status).toBe("no_meeting");
+  });
+
+  it("only the reviewing admin switches it; the switch is audited once per change", () => {
+    const w = world();
+    const courseId = meet(w, w.studentIds[0], true);
+    const other = makeUser(w.db, "admin", "Admin Second", "a2@example.test");
+    expect(() => setPublishRequiresMeeting(w.db, { id: other.id, role: "admin" }, courseId, true, T0)).toThrow(AccessDeniedError);
+    setPublishRequiresMeeting(w.db, w.admin, courseId, true, T0);
+    setPublishRequiresMeeting(w.db, w.admin, courseId, true, T0);
+    expect(w.db.select().from(courses).where(eq(courses.id, courseId)).get()?.publishRequiresMeeting).toBe(true);
+    expect(w.db.select().from(auditLog).where(eq(auditLog.action, "course.publish_requires_meeting")).all()).toHaveLength(1);
+  });
+
+  it("with a minimum TA rating, an attended student rated below it (or not rated) is held too; only with the switch on", async () => {
+    const w = world();
+    const courseId = meet(w, w.studentIds[0], true, w.taskId, 8);
+    meet(w, w.studentIds[1], true, w.taskId, 4);
+    meet(w, w.studentIds[2], true, w.taskId, null);
+    meet(w, w.studentIds[3], true, w.taskId, 6);
+    setPublishMinMeetingScore(w.db, w.admin, courseId, 6, T0);
+    // the minimum only applies while "Only students who attended" is on
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows.every((r) => r.status === "ready")).toBe(true);
+    setPublishRequiresMeeting(w.db, w.admin, courseId, true, T0);
+    const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
+    expect(p.minMeetingScore).toBe(6);
+    expect(p.rows.map((r) => r.status)).toEqual(["ready", "low_meeting_score", "low_meeting_score", "ready"]);
+    expect(p.rows[1].detail).toBe("TA rating 4/10 is below the minimum of 6/10");
+    expect(p.rows[2].detail).toBe("TA meeting not rated; the minimum is 6/10");
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, studentIds: w.studentIds }, T0);
+    expect(r).toMatchObject({ sent: 2, skipped: 2 });
+    setPublishMinMeetingScore(w.db, w.admin, courseId, null, T0);
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows.filter((x) => x.status === "ready")).toHaveLength(2);
+    expect(w.db.select().from(auditLog).where(eq(auditLog.action, "course.publish_min_meeting_score")).all()).toHaveLength(2);
+  });
+
+  it("the minimum is a whole number from 0 to 10, set by the reviewing admin only", () => {
+    const w = world();
+    const courseId = meet(w, w.studentIds[0], true);
+    expect(() => setPublishMinMeetingScore(w.db, w.admin, courseId, 11, T0)).toThrow(/0 to 10/);
+    expect(() => setPublishMinMeetingScore(w.db, w.admin, courseId, 5.5, T0)).toThrow(/whole number/);
+    const other = makeUser(w.db, "admin", "Admin Second", "a2@example.test");
+    expect(() => setPublishMinMeetingScore(w.db, { id: other.id, role: "admin" }, courseId, 5, T0)).toThrow(AccessDeniedError);
+  });
+
+  it("stops when Moodle refuses the account itself, leaving the rest unclaimed for another account", async () => {
+    const w = world();
+    w.moodle.refuseUsers.add(1003);
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(r).toMatchObject({ sent: 2, failed: 0, accountRefused: { kind: "auth", message: expect.stringContaining("token") } });
+    // nothing logged as failed or left "sending" for the refused student: the next account's run sends them
+    expect(w.db.select().from(publishLog).all().map((l) => l.status)).toEqual(["sent", "sent"]);
+    w.moodle.refuseUsers.clear();
+    const next = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port }, T0);
+    expect(next).toMatchObject({ sent: 2, skipped: 2 });
+  });
+
+  it("does not send a selected student whose score changed since the reviewer's page showed it", async () => {
+    const w = world();
+    const r = await applyPublish(w.db, w.admin, { taskId: w.taskId, assignment: POINTS, port: w.moodle.port, studentIds: [w.studentIds[0], w.studentIds[1]], expectedScores: new Map([[w.studentIds[0], 8], [w.studentIds[1], 9]]) }, T0);
+    expect(r).toMatchObject({ sent: 1, stale: 1 });
+    expect(w.moodle.saves.map((p) => p.get("userid"))).toEqual(["1001"]);
+  });
+});

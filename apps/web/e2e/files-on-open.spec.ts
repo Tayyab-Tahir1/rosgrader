@@ -3,6 +3,7 @@ import path from "node:path";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
 import type { DemoCourse } from "@/lib/allocation/testing/demo-course";
+import { confirmRotation } from "@/lib/allocation/drops";
 import { makeAllocation } from "@/lib/allocation/testing/synthetic";
 import { submissions } from "@/lib/db/schema";
 import { submissionDir } from "@/lib/files/paths";
@@ -36,6 +37,8 @@ test.beforeAll(() => {
   demo = seedCourse();
   t32 = demo.tasks.t32.id;
   makeAllocation(e2eDb(), t32, demo.students[0].id, demo.graders[0].id);
+  // S46: Alpha also holds Student 01 on Task 2 (not graded yet): the rotation check is answered here
+  confirmRotation(e2eDb(), { id: demo.graders[0].id, role: "grader" }, t32, demo.students[0].id);
   cacheFile(0, path.join(ROOT, "fixtures/submissions/task-2/good.zip"), `${demo.students[0].code}__good.zip`);
   cacheFile(1, path.join(ROOT, "apps/web/src/lib/files/fixtures/ok.rar"), "solution.rar");
   // student 2 stays uncached: there is no Moodle access in this suite

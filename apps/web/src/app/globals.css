@@ -61,6 +61,11 @@
   --p-cyan-100: #e0f2f7;
   --p-cyan-300: #6ccbe4;
   --p-cyan-900: #0e2a33;
+  /* S46: TA meetings — the one hue no status uses */
+  --p-magenta-700: #a3176e;
+  --p-magenta-100: #fbe6f2;
+  --p-magenta-300: #f29ccc;
+  --p-magenta-900: #3a1229;
   --p-slate-700: #3d4f6b;
   --p-slate-100: #e7ecf3;
   --p-slate-300: #a9b8cf;
@@ -112,6 +117,8 @@
   --status-late-bg: var(--p-orange-100);
   --status-extension: var(--p-cyan-700);
   --status-extension-bg: var(--p-cyan-100);
+  --status-meeting: var(--p-magenta-700);
+  --status-meeting-bg: var(--p-magenta-100);
   --status-submitted: var(--p-slate-700);
   --status-submitted-bg: var(--p-slate-100);
   --status-missing: var(--p-graphite-500);
@@ -166,6 +173,8 @@
   --status-late-bg: var(--p-orange-900);
   --status-extension: var(--p-cyan-300);
   --status-extension-bg: var(--p-cyan-900);
+  --status-meeting: var(--p-magenta-300);
+  --status-meeting-bg: var(--p-magenta-900);
   --status-submitted: var(--p-slate-300);
   --status-submitted-bg: var(--p-slate-900);
   --status-missing: var(--p-graphite-400);
@@ -237,6 +246,8 @@
   --color-late-bg: var(--status-late-bg);
   --color-extension: var(--status-extension);
   --color-extension-bg: var(--status-extension-bg);
+  --color-meeting: var(--status-meeting);
+  --color-meeting-bg: var(--status-meeting-bg);
   --color-submitted: var(--status-submitted);
   --color-submitted-bg: var(--status-submitted-bg);
   --color-missing: var(--status-missing);

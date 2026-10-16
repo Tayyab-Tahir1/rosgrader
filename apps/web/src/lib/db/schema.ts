@@ -122,6 +122,10 @@ export const courses = sqliteTable(
     reviewerChosenAt: timestamp("reviewer_chosen_at"),
     /** S37: hand out new submissions to graders without an admin (Admin → Settings); off = fully manual, with reminders. */
     autoDistribute: integer("auto_distribute", { mode: "boolean" }).notNull().default(false),
+    /** S46: Publish holds students with no attended TA meeting for the task (set on Review → Publish). */
+    publishRequiresMeeting: integer("publish_requires_meeting", { mode: "boolean" }).notNull().default(false),
+    /** S46: with the switch on, an attended meeting rated below this (0–10) is held too; null: any rating. */
+    publishMinMeetingScore: integer("publish_min_meeting_score"),
     createdAt: timestamp("created_at").notNull(),
     lastSyncedAt: timestamp("last_synced_at"),
     archivedAt: timestamp("archived_at"), // S13: when it was archived (retention counts from here)

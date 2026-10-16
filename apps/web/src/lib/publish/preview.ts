@@ -6,6 +6,8 @@ import type { Db } from "@/lib/db/db";
 import { courses, grades, publishLog, students, submissions } from "@/lib/db/schema";
 import { loadTask } from "@/lib/allocation/access";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
+import { type MeetingMark, meetingMarks } from "@/lib/meetings/marks";
+import { dayLabel } from "@/lib/meetings/dates";
 import { olderSheetNotice } from "@/lib/grades/save";
 import { isAllowlisted } from "@/lib/safety/guard";
 import { getSafetyMode } from "@/lib/safety/mode";
@@ -26,7 +28,11 @@ export type PublishRowStatus =
   | "test_grade"
   | "no_moodle_id"
   | "out_of_range"
-  | "not_gradable";
+  | "not_gradable"
+  /** S46: the course publishes only students who attended a TA meeting for the task, and this one did not. */
+  | "no_meeting"
+  /** S46: the switch is on with a minimum TA rating, and this student's attended meeting is rated below it (or not rated). */
+  | "low_meeting_score";
 
 /** Statuses an Apply sends. */
 export const SENDABLE: readonly PublishRowStatus[] = ["ready", "changed"];
@@ -48,6 +54,8 @@ export interface PublishRow {
   /** The last attempt failed (it is retried by the next Apply). */
   lastError: string | null;
   gradeId: number | null;
+  /** S46: the student's TA meeting for this task (null: none logged). */
+  meeting: MeetingMark | null;
 }
 
 /** "apply" sends to Moodle; "dry_run" (safe mode, no sandbox course) only records what would be sent. */
@@ -67,7 +75,16 @@ export interface PublishPreview {
   reviewer: { id: number; name: string } | null;
   /** The viewer is the reviewer and the course is writable. */
   canApply: boolean;
+  /** S46: the course's "Only students who attended a TA meeting" switch. */
+  requireMeeting: boolean;
+  /** S46: with the switch on, the lowest TA rating (0–10) that may be published; null: any rating. */
+  minMeetingScore: number | null;
   rows: PublishRow[];
+}
+
+/** S46: an attended meeting whose rating is below the course's minimum (an unrated one counts as below); false with no minimum. */
+export function belowMinimum(meeting: MeetingMark | null, min: number | null): boolean {
+  return min !== null && !!meeting?.attended && (meeting.score === null || meeting.score < min);
 }
 
 /** Safe mode turns Apply into a dry run unless the course is a sandbox course (live mode always applies). */
@@ -90,6 +107,9 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
   const live = getSafetyMode(db).mode === "live";
   const reviewer = effectiveReviewer(db, course.id);
   const readOnly = course.status === "archived" || task.removedAt !== null;
+  const requireMeeting = course.publishRequiresMeeting;
+  const minMeetingScore = course.publishMinMeetingScore;
+  const meetings = meetingMarks(db, course.id, [taskId]);
 
   const scores = loadScores(db, [taskId]);
   const current = new Map(
@@ -133,6 +153,7 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
       lastPublished: sent ? { score: sent.score, at: sent.createdAt } : null,
       lastError: attempt && attempt.status === "failed" ? attempt.error : null,
       gradeId: grade?.id ?? null,
+      meeting: meetings.get(scoreKey(taskId, studentId)) ?? null,
     };
     const row = (status: PublishRowStatus, detail: string | null = null): PublishRow => ({ ...base, status, detail });
 
@@ -153,10 +174,15 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
     if (bucket === "changed") return row("approval_changed", "Changed after approval — the reviewer approves it again");
     // a test grade never goes out for real: live mode excludes it (safe mode only reaches sandbox courses)
     if (live && grade?.isTest) return row("test_grade", "Saved in safe mode — never published");
-    if (sent) {
-      if (sent.score === final && sent.feedbackHash === sha256(feedback)) return row("published", null);
-      return row("changed", `Changed since published (${sent.score} → ${final})`);
+    // already in Moodle and unchanged stays "published" whatever the switch says; only something to send is held
+    if (sent && sent.score === final && sent.feedbackHash === sha256(feedback)) return row("published", null);
+    if (requireMeeting && !base.meeting?.attended) {
+      return row("no_meeting", base.meeting ? `Absent from the TA meeting on ${dayLabel(base.meeting.date)} (${base.meeting.taName})` : "No TA meeting logged for this task");
     }
+    if (requireMeeting && belowMinimum(base.meeting, minMeetingScore)) {
+      return row("low_meeting_score", base.meeting?.score === null ? `TA meeting not rated; the minimum is ${minMeetingScore}/10` : `TA rating ${base.meeting?.score}/10 is below the minimum of ${minMeetingScore}/10`);
+    }
+    if (sent) return row("changed", `Changed since published (${sent.score} → ${final})`);
     return row("ready");
   });
   rows.sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
@@ -173,12 +199,14 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
     includeAdjustments,
     reviewer: reviewer ? { id: reviewer.id, name: reviewer.fullName } : null,
     canApply: reviewer?.id === actor.id && !readOnly,
+    requireMeeting,
+    minMeetingScore,
     rows,
   };
 }
 
 export function summarize(rows: readonly PublishRow[]): Record<PublishRowStatus, number> {
-  const out = { ready: 0, awaiting_review: 0, returned: 0, approval_changed: 0, changed: 0, published: 0, no_grade: 0, needs_rescore: 0, test_grade: 0, no_moodle_id: 0, out_of_range: 0, not_gradable: 0 } as Record<PublishRowStatus, number>;
+  const out = { ready: 0, awaiting_review: 0, returned: 0, approval_changed: 0, changed: 0, published: 0, no_grade: 0, needs_rescore: 0, test_grade: 0, no_moodle_id: 0, out_of_range: 0, not_gradable: 0, no_meeting: 0, low_meeting_score: 0 } as Record<PublishRowStatus, number>;
   for (const r of rows) out[r.status] += 1;
   return out;
 }

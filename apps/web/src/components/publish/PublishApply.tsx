@@ -17,6 +17,10 @@ export interface PublishState {
     /** The run stopped early: the reviewing admin changed in the middle of it. */
     stopped?: string;
     failures: { name: string; error: string }[];
+    /** S46: sent with this admin's Moodle account (the reviewer's own wasn't connected). */
+    via?: string;
+    /** S46: selected students whose score changed after the page loaded (not sent). */
+    stale?: number;
   };
 }
 
@@ -57,6 +61,8 @@ function Result({ state }: { state: PublishState }) {
               </>
             )}
             {r.skipped > 0 && <span className="text-ink-3"> · {r.skipped} skipped</span>}
+            {r.via && <span className="text-ink-3"> · with {r.via}&apos;s Moodle account</span>}
+            {r.stale ? <span className="text-warn"> · {r.stale} not sent: the score changed since this page loaded, check them and publish again</span> : null}
           </>
         )}
       </p>
@@ -87,6 +93,10 @@ export function PublishApply({
   workflow,
   disabled,
   action,
+  selected,
+  expected,
+  account,
+  withoutMeeting = 0,
 }: {
   taskId: number;
   mode: "apply" | "dry_run";
@@ -96,14 +106,25 @@ export function PublishApply({
   workflow: boolean;
   disabled: boolean;
   action: Action;
+  /** S46 (Review → Publish): only these students are sent; the count is theirs. */
+  selected?: readonly number[];
+  /** The final score each selected student shows (the server skips a student whose score changed since). */
+  expected?: ReadonlyMap<number, number>;
+  /** Whose Moodle account the grades go out with, when it isn't the admin's own. */
+  account?: string;
+  /** Selected students flagged for their TA meeting (none attended, or rated below the minimum; the dialog says so). */
+  withoutMeeting?: number;
 }) {
   const [state, run, pending] = useActionState(action, {});
+  const count = selected ? selected.length : sendable;
   const [open, setOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const fields = (
     <>
       <input type="hidden" name="taskId" value={taskId} />
       <input type="hidden" name="adjust" value={adjust ? "1" : "0"} />
+      {selected?.map((id) => <input key={id} type="hidden" name="studentIds" value={id} />)}
+      {selected?.flatMap((id) => (expected?.has(id) ? [<input key={`e${id}`} type="hidden" name="expect" value={`${id}:${expected.get(id)}`} />] : []))}
     </>
   );
   const workflowSelect = workflow && (
@@ -124,22 +145,27 @@ export function PublishApply({
         {fields}
         {workflowSelect}
         {mode === "dry_run" ? (
-          <Button type="submit" variant="outline" disabled={disabled || pending || sendable === 0} data-testid="publish-dry-run">
-            <FlaskConical aria-hidden /> Dry run ({sendable})
+          <Button type="submit" variant="outline" disabled={disabled || pending || count === 0} data-testid="publish-dry-run">
+            <FlaskConical aria-hidden /> Dry run ({count})
           </Button>
         ) : (
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
-              <Button type="button" disabled={disabled || pending || sendable === 0} data-testid="publish-apply">
-                <Send aria-hidden /> Publish to Moodle ({sendable})
+              <Button type="button" disabled={disabled || pending || count === 0} data-testid="publish-apply">
+                <Send aria-hidden /> Publish to Moodle ({count})
               </Button>
             </DialogTrigger>
             <DialogContent>
               <DialogHeader>
-                <DialogTitle>Publish {sendable} grade{sendable === 1 ? "" : "s"} to Moodle?</DialogTitle>
+                <DialogTitle>Publish {count} grade{count === 1 ? "" : "s"} to Moodle?</DialogTitle>
                 <DialogDescription>
-                  Each student&apos;s final score and comment are saved in the Moodle assignment with your Moodle account. Students already published and unchanged are skipped.
+                  Each student&apos;s final score and comment are saved in the Moodle assignment with {account ? <strong>{account}&apos;s</strong> : "your"} Moodle account. Students already published and unchanged are skipped.
                 </DialogDescription>
+                {withoutMeeting > 0 && (
+                  <p role="note" data-testid="publish-confirm-no-meeting" className="text-[0.8125rem] text-fail">
+                    {withoutMeeting} of them are flagged for their TA meeting (not attended, or rated below the minimum).
+                  </p>
+                )}
               </DialogHeader>
               <DialogFooter>
                 <DialogClose asChild>

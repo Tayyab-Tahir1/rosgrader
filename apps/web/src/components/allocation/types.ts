@@ -35,6 +35,8 @@ export interface StudentRotation {
   byGrader: Record<number, RotationEntryView[]>;
   /** "Task 1, 2" per grader id. */
   labels: Record<number, string>;
+  /** S46: graderId → their closest pair is an allocation not graded yet ("assigned", not "graded"). */
+  assigned: Record<number, boolean>;
 }
 
 export interface BoardRowView {

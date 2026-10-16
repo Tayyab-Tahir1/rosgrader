@@ -4,11 +4,14 @@ import { History } from "lucide-react";
 import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { rotationSentence } from "@/lib/allocation/rotation-level";
 
 export interface RotationConfirmRow {
   studentId: number;
   name: string;
-  mine: { taskTitle: string; points: string; gradedAt: string | null }[];
+  mine: { taskTitle: string; points: string; gradedAt: string | null; assigned?: boolean }[];
+  /** S46: the closest pair is an earlier allocation not graded yet. */
+  rotationAssigned?: boolean;
 }
 
 function ConfirmButton() {
@@ -21,8 +24,8 @@ function ConfirmButton() {
 }
 
 /**
- * Asked before the review workspace loads (and before any analysis runs) when the grader graded this student on
- * an earlier task. Confirming records `overrideConfirmed` on the allocation, then opens the student.
+ * Asked before the review workspace loads (and before any analysis runs) when the grader graded (or, S46, holds)
+ * this student on an earlier task. Confirming records `overrideConfirmed` on the allocation, then opens the student.
  */
 export function RotationConfirmDialog({
   taskId,
@@ -44,7 +47,7 @@ export function RotationConfirmDialog({
             <input type="hidden" name="studentId" value={row.studentId} />
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
-                <History className="size-4 text-rotation" aria-hidden /> You graded {row.name} before
+                <History className="size-4 text-rotation" aria-hidden /> {rotationSentence(row.name, null, "before", row.rotationAssigned ?? false)}
               </DialogTitle>
               <DialogDescription>
                 Graders rotate so every student gets fresh eyes. You can still grade this student — or drop them from your list so an
@@ -55,9 +58,7 @@ export function RotationConfirmDialog({
               {row.mine.map((m) => (
                 <li key={m.taskTitle} className="flex justify-between rounded-[var(--p-radius-1)] bg-rotation-bg/60 px-2.5 py-1.5">
                   <span className="font-medium">{m.taskTitle}</span>
-                  <span className="font-mono text-xs text-ink-2">
-                    {m.points} pts · {m.gradedAt ?? "—"}
-                  </span>
+                  <span className="font-mono text-xs text-ink-2">{m.assigned ? "assigned · not graded yet" : `${m.points} pts · ${m.gradedAt ?? "—"}`}</span>
                 </li>
               ))}
             </ul>

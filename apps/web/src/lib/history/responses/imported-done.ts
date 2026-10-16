@@ -53,25 +53,47 @@ function submissionTimes(db: Reader, taskIds: readonly number[]): Map<string, Da
   );
 }
 
+/** S46: a Done mark of the grading workbook, attributed to whoever holds the student on the task (by id and name). */
+export interface WorkbookDoneMark {
+  taskId: number;
+  studentId: number;
+  /** Moodle's points for the task (external_grades), null until Moodle has them. */
+  grade: number | null;
+  gradedAt: Date;
+  /** The holder's user id; null when nobody holds the student on the task. */
+  graderId: number | null;
+  /** The holder's name, or `WORKBOOK_GRADER`. */
+  graderName: string;
+}
+
 /** S39: Done marks from the grading workbook that no responses-sheet grading (`sheet`) covers. Named by the holder. */
 function workbookImports(db: Reader, taskIds: readonly number[], sheet: ReadonlyMap<string, ImportedGrading>): Map<string, ImportedGrading> {
-  const out = new Map<string, ImportedGrading>();
-  if (taskIds.length === 0) return out;
+  return new Map(
+    workbookDoneMarks(db, taskIds, sheet).map((m): [string, ImportedGrading] => [
+      importedKey(m.taskId, m.studentId),
+      { taskId: m.taskId, studentId: m.studentId, source: "excel", grade: m.grade, gradedAt: m.gradedAt, graderName: m.graderName, resubmitted: false },
+    ]),
+  );
+}
+
+/** S39/S46: Done marks from the grading workbook for the (task, student) pairs `covered` does not have. */
+export function workbookDoneMarks(db: Reader, taskIds: readonly number[], covered: { has(key: string): boolean }): WorkbookDoneMark[] {
+  if (taskIds.length === 0) return [];
   const marks = db
     .select()
     .from(gradingMarks)
     .where(and(inArray(gradingMarks.taskId, [...taskIds]), eq(gradingMarks.done, true)))
     .all()
-    .filter((m) => !sheet.has(importedKey(m.taskId, m.studentId)));
-  if (marks.length === 0) return out;
+    .filter((m) => !covered.has(importedKey(m.taskId, m.studentId)));
+  if (marks.length === 0) return [];
   const holders = new Map(
     db
-      .select({ taskId: allocations.taskId, studentId: allocations.studentId, name: users.fullName })
+      .select({ taskId: allocations.taskId, studentId: allocations.studentId, id: users.id, name: users.fullName })
       .from(allocations)
       .innerJoin(users, eq(users.id, allocations.graderId))
       .where(inArray(allocations.taskId, [...taskIds]))
       .all()
-      .map((a) => [importedKey(a.taskId, a.studentId), a.name]),
+      .map((a) => [importedKey(a.taskId, a.studentId), a]),
   );
   const points = new Map(
     db
@@ -81,21 +103,19 @@ function workbookImports(db: Reader, taskIds: readonly number[], sheet: Readonly
       .all()
       .map((g) => [importedKey(g.taskId, g.studentId), g.grade]),
   );
-  for (const m of marks) {
+  return marks.map((m) => {
     const key = importedKey(m.taskId, m.studentId);
-    out.set(key, {
+    const holder = holders.get(key);
+    return {
       taskId: m.taskId,
       studentId: m.studentId,
-      source: "excel",
       grade: points.get(key) ?? null,
       gradedAt: m.updatedAt,
-      graderName: holders.get(key) ?? WORKBOOK_GRADER,
-      resubmitted: false,
-    });
-  }
-  return out;
+      graderId: holder?.id ?? null,
+      graderName: holder?.name ?? WORKBOOK_GRADER,
+    };
+  });
 }
-
 
 function sheetImports(db: Reader, taskIds: readonly number[]): Map<string, ImportedGrading> {
   const out = new Map<string, ImportedGrading>();

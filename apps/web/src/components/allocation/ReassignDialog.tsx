@@ -7,7 +7,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { suggestGraders } from "@/lib/allocation/distribute";
 import { cn } from "@/lib/utils";
 import type { BoardGraderView, ReassignState, StudentRotation } from "./types";
-import { rotationPhrase } from "@/lib/allocation/rotation-level";
+import { rotationPhrase, rotationSentence } from "@/lib/allocation/rotation-level";
 
 export interface ReassignTarget {
   studentId: number;
@@ -94,7 +94,7 @@ export function ReassignDialog({
                     </span>
                     {label && (
                       <span className="inline-flex items-center gap-1 text-xs text-rotation">
-                        <History className="size-3.5" aria-hidden /> graded in {label}
+                        <History className="size-3.5" aria-hidden /> {target.rotation.assigned[s.graderId] ? "assigned" : "graded"} in {label}
                         {s.distance !== null && ` · ${rotationPhrase(s.distance)}`}
                       </span>
                     )}
@@ -104,14 +104,16 @@ export function ReassignDialog({
             </div>
             {pick && pick.level === "light" && (
               <p className="rounded-[var(--p-radius-2)] bg-sunken p-2.5 text-[0.8125rem] text-ink-2" data-testid="rotation-light-note">
-                {byId.get(pick.graderId)?.name} graded {target.name} 3 tasks ago — fine to assign, no confirmation needed.
+                {rotationSentence(target.name, byId.get(pick.graderId)?.name ?? "This grader", "3 tasks ago", target.rotation.assigned[pick.graderId] ?? false)} — fine to assign, no
+                confirmation needed.
               </p>
             )}
             {pick && pick.confirm && (
               <label className="flex items-start gap-2 rounded-[var(--p-radius-2)] bg-rotation-row p-2.5 text-[0.8125rem]">
                 <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} className="mt-0.5 accent-[var(--accent)]" />
                 <span>
-                  {byId.get(pick.graderId)?.name} graded {target.name} {rotationPhrase(pick.distance!)} ({target.rotation.labels[pick.graderId]}). Assign anyway.
+                  {rotationSentence(target.name, byId.get(pick.graderId)?.name ?? "This grader", rotationPhrase(pick.distance!), target.rotation.assigned[pick.graderId] ?? false)}
+                  {target.rotation.assigned[pick.graderId] ? ` — ${target.rotation.labels[pick.graderId]}` : ` (${target.rotation.labels[pick.graderId]})`}. Assign anyway.
                 </span>
               </label>
             )}

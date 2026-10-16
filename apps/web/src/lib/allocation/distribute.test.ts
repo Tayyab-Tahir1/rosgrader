@@ -71,11 +71,44 @@ describe("repeat pairs", () => {
   });
 
   it("minimises the repeat penalty when repeats are unavoidable", () => {
-    // everyone graded by grader 1 on the previous task; student 100 by grader 2 two tasks back
+    // student 100 met grader 1 two tasks back and grader 2 three back; 101 met grader 2 two back: one slot each
+    const s = students(2, { 100: { 1: 2, 2: 3 }, 101: { 2: 2 } });
+    const plan = planDistribution(s, graders(2));
+    expect(plan.repeats).toBe(1);
+    expect(plan.assignments.map((a) => [a.studentId, a.graderId, a.level])).toEqual([
+      [100, 2, "light"],
+      [101, 1, null],
+    ]);
+  });
+
+  it("S46: a previous-task repeat is worse than any uneven split — everyone goes to the other grader", () => {
+    // everyone was with grader 1 on the previous task (graded or only assigned); student 100 with grader 2 two tasks back
     const s = students(4, { 100: { 1: 1, 2: 2 }, 101: { 1: 1 }, 102: { 1: 1 }, 103: { 1: 1 } });
     const plan = planDistribution(s, graders(2));
-    expect(plan.repeats).toBe(2);
-    expect(plan.assignments.find((a) => a.studentId === 100)?.graderId).toBe(1);
+    expect(plan.repeatsByLevel).toEqual({ strong: 0, medium: 1, light: 0 });
+    expect(plan.loads).toEqual(new Map([[1, 0], [2, 4]]));
+  });
+
+  it("S46: a lone arrival goes past the previous-task grader even to someone well above their share", () => {
+    const plan = planDistribution(students(1, { 100: { 1: 1 } }), graders(2, [{ load: 0 }, { load: 5 }]));
+    expect(plan.assignments).toEqual([{ studentId: 100, graderId: 2, repeat: false, level: null }]);
+  });
+
+  it("S46: the previous-task grader only as a last resort — when every other grader is forbidden", () => {
+    const s: PlanStudent[] = [{ id: 100, prior: new Map([[1, 1]]), forbidden: [2, 3] }];
+    expect(planDistribution(s, graders(3)).assignments).toEqual([{ studentId: 100, graderId: 1, repeat: true, level: "strong" }]);
+    expect(planDistribution(s, graders(3), { strongRepeats: "last_resort" }).repeatsByLevel).toEqual({ strong: 1, medium: 0, light: 0 });
+  });
+
+  it("S46: or when every other grader is at their cap; before the deadline (\"wait\") the student waits instead", () => {
+    const s = students(1, { 100: { 1: 1 } });
+    const capped = graders(2, [{ cap: 2 }, { cap: 1, load: 1 }]);
+    expect(planDistribution(s, capped).assignments).toEqual([{ studentId: 100, graderId: 1, repeat: true, level: "strong" }]);
+    const waiting = planDistribution(s, capped, { strongRepeats: "wait" });
+    expect(waiting.assignments).toEqual([]);
+    expect(waiting.unassigned).toEqual([100]);
+    // with room elsewhere "wait" places the student as usual
+    expect(planDistribution(s, graders(2, [{ cap: 2 }, { cap: 2 }]), { strongRepeats: "wait" }).assignments[0].graderId).toBe(2);
   });
 
   it("never gives a student to a forbidden grader; reports who could not be placed", () => {
@@ -172,7 +205,8 @@ describe("uneven starting loads (S38)", () => {
       const prior: Record<number, Record<number, number>> = {};
       for (let i = 0; i < n; i++) {
         prior[100 + i] = {};
-        for (let j = 1; j <= g; j++) if (rand() < 0.5) prior[100 + i][j] = 1 + Math.floor(rand() * 3);
+        // S46: two or three back only — a previous-task pair outweighs the even split (see below)
+        for (let j = 1; j <= g; j++) if (rand() < 0.5) prior[100 + i][j] = 2 + Math.floor(rand() * 2);
       }
       const start = Array.from({ length: g }, () => ({ load: Math.floor(rand() * 8) }));
       const plan = planDistribution(students(n, prior), graders(g, start));
@@ -184,22 +218,53 @@ describe("uneven starting loads (S38)", () => {
 });
 
 describe("fairness under heavy repeat pressure (randomised)", () => {
-  it("stays within ±1 from even loads whatever the repeat pairs", () => {
-    let seed = 37;
-    const rand = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
+  let seed = 37;
+  const rand = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
+  const randomPrior = (n: number, g: number, distances: number[], chance = 0.6) => {
+    const prior: Record<number, Record<number, number>> = {};
+    for (let i = 0; i < n; i++) {
+      prior[100 + i] = {};
+      for (let j = 1; j <= g; j++) if (rand() < chance) prior[100 + i][j] = distances[Math.floor(rand() * distances.length)];
+    }
+    return prior;
+  };
+
+  it("stays within ±1 from even loads whatever the older (two or three back) repeat pairs", () => {
     for (let run = 0; run < 400; run++) {
       const g = 2 + Math.floor(rand() * 8);
       const n = 1 + Math.floor(rand() * 40);
       const base = Math.floor(rand() * 3);
-      const prior: Record<number, Record<number, number>> = {};
-      for (let i = 0; i < n; i++) {
-        prior[100 + i] = {};
-        for (let j = 1; j <= g; j++) if (rand() < 0.6) prior[100 + i][j] = 1 + Math.floor(rand() * 3);
-      }
-      const plan = planDistribution(students(n, prior), graders(g, Array.from({ length: g }, () => ({ load: base }))));
+      const plan = planDistribution(students(n, randomPrior(n, g, [2, 3])), graders(g, Array.from({ length: g }, () => ({ load: base }))));
       const loads = [...plan.loads.values()];
       expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(1);
       expect(plan.assignments).toHaveLength(n);
+    }
+  });
+
+  it("S46: never a previous-task repeat while another grader may take the student (forbidden pairs and caps too)", () => {
+    for (let run = 0; run < 300; run++) {
+      const g = 2 + Math.floor(rand() * 6);
+      const n = 1 + Math.floor(rand() * 30);
+      const prior = randomPrior(n, g, [1, 1, 1, 2, 3], 0.8);
+      const s = students(n, prior).map((st) => (rand() < 0.2 ? { ...st, forbidden: [1 + Math.floor(rand() * g)] } : st));
+      const caps = rand() < 0.5;
+      const gs = graders(g, Array.from({ length: g }, () => ({ load: Math.floor(rand() * 4), ...(caps ? { cap: 3 + Math.floor(rand() * 6) } : {}) })));
+      for (const mode of ["last_resort", "wait"] as const) {
+        const plan = planDistribution(s, gs, { strongRepeats: mode });
+        const loads = new Map(plan.loads);
+        for (const a of plan.assignments) {
+          if (a.level !== "strong") continue;
+          expect(mode).toBe("last_resort");
+          // every grader the student could have gone to without a previous-task repeat was forbidden or full
+          const st = s.find((x) => x.id === a.studentId)!;
+          for (const other of gs) {
+            if (other.id === a.graderId || st.forbidden?.includes(other.id) || st.prior.get(other.id) === 1) continue;
+            expect(other.cap !== undefined && loads.get(other.id)! >= other.cap).toBe(true);
+          }
+        }
+        if (mode === "wait") expect(plan.repeatsByLevel.strong).toBe(0);
+        else if (!caps && s.every((st) => !st.forbidden)) expect(plan.assignments).toHaveLength(n);
+      }
     }
   });
 });

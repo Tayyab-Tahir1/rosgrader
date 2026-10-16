@@ -10,6 +10,8 @@ import { SheetSyncState } from "@/components/grades/SheetSyncState";
 import { PastGradings } from "@/components/history/PastGradings";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusChip } from "@/components/status/StatusChip";
+import { MeetingChip } from "@/components/status/MeetingChip";
+import { meetingMarks } from "@/lib/meetings/marks";
 import { Button } from "@/components/ui/button";
 import { AnalysisRunner } from "@/components/workspace/AnalysisRunner";
 import { FilesFetcher } from "@/components/workspace/FilesFetcher";
@@ -20,7 +22,7 @@ import type { WsEntry, WsEvidence } from "@/components/workspace/types";
 import { assertStudentAccess, loadTask } from "@/lib/allocation/access";
 import { markOpened, rotationUnconfirmed } from "@/lib/allocation/drops";
 import { arrangeQueue, loadQueue } from "@/lib/allocation/queue";
-import { closestDistance, gradedBy, priorGradings, rotationLevel, rotationPhrase } from "@/lib/allocation/rotation";
+import { closestDistance, gradedBy, onlyAssigned, priorGradings, rotationChip, rotationLevel, rotationPhrase, rotationSentence } from "@/lib/allocation/rotation";
 import { actorOf, requireUser } from "@/lib/auth/server";
 import { AccessDeniedError } from "@/lib/auth/types";
 import { autoAnswersFor } from "@/lib/checker-client/auto-answers";
@@ -115,6 +117,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   const mine = prior.filter((g) => gradedBy(g, user.id));
   const closest = closestDistance(mine);
   const closestLevel = closest !== null ? rotationLevel(closest) : null;
+  // S46: held on an earlier task but not graded there yet — "assigned", not "graded"
+  const assignedOnly = onlyAssigned(mine);
   const archived = task.courseStatus === "archived";
   const ownAllocation = alloc?.graderId === user.id;
 
@@ -125,8 +129,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     return (
       <div className="mx-auto max-w-xl px-5 py-10" data-testid="rotation-interstitial" data-level={closestLevel ?? undefined}>
         <h1 className="flex items-center gap-2 text-xl font-semibold">
-          <History className={cn("size-5", closestLevel === "strong" ? "text-fail" : "text-rotation")} aria-hidden /> You graded {student.fullName}{" "}
-          {closest !== null ? rotationPhrase(closest) : "before"}
+          <History className={cn("size-5", closestLevel === "strong" ? "text-fail" : "text-rotation")} aria-hidden />{" "}
+          {rotationSentence(student.fullName, null, closest !== null ? rotationPhrase(closest) : "before", assignedOnly)}
         </h1>
         <p className="mt-2 text-[0.8125rem] text-ink-2">
           Nothing has been loaded or analysed yet. Graders rotate so every student gets fresh eyes — you can still grade {student.fullName}, or go
@@ -145,7 +149,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
                 {m.taskTitle} <span className="text-xs font-normal text-ink-3">· {rotationPhrase(m.distance)}</span>
               </span>
               <span className="font-mono text-xs text-ink-2">
-                {formatPoints(m.points)} pts · {m.gradedAt ? shortDate(m.gradedAt) : "—"}
+                {m.assigned ? "assigned · not graded yet" : `${formatPoints(m.points)} pts · ${m.gradedAt ? shortDate(m.gradedAt) : "—"}`}
               </span>
             </li>
           ))}
@@ -354,6 +358,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {sub?.timemodified && <StatusChip key="s" status="submitted" label={`Submitted ${shortDateTime(sub.timemodified)}`} />}
             {lateBy && lateBy > 0 && <StatusChip key="l" status="late" label={`Late ${duration(lateBy)}`} />}
             {sub?.extensionUntil && <StatusChip key="e" status="extension" label={`Ext. until ${shortDate(sub.extensionUntil)}`} />}
+            {user.role === "admin" && task.courseId !== null && <MeetingChip key="m" mark={meetingMarks(db, task.courseId, [taskId]).get(`${taskId}:${studentId}`) ?? null} />}
             {current && bucket ? <ReviewStatusChip key="g" bucket={bucket} published={Boolean(current.publishedAt)} /> : <StatusChip key="g" status="in-progress" />}
             {canGrade && needsStudentCode && !student.code && (
               <span key="no-code" role="status" data-testid="no-code-notice" className="inline-flex items-center gap-1.5 text-xs text-warn">
@@ -395,9 +400,9 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {mine.length > 0 && (
               <RotationCard
                 key="r"
-                label={`You graded them ${rotationPhrase(closest!)}`}
+                label={rotationChip(rotationPhrase(closest!), assignedOnly)}
                 level={closestLevel ?? "medium"}
-                heading={`You graded ${student.fullName} before`}
+                heading={rotationSentence(student.fullName, null, "before", assignedOnly)}
                 mine={rotationEntries(mine, studentId, () => true)}
                 others={rotationEntries(prior.filter((g) => !gradedBy(g, user.id)), studentId, () => false, { private: user.role !== "admin" })}
               />
