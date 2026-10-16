@@ -173,8 +173,11 @@ function perTaskStats(db: Reader, courseTasks: readonly { id: number; title: str
     if (all.length === 0) return [];
     const latest = all.filter((r) => r.latest);
     const highest = Math.max(0, ...all.flatMap((r) => (r.grade === null ? [] : [r.grade])));
-    const imported = all.some((r) => r.source !== "app") ? IMPORTED_SCALE : 0;
-    const scaleMax = Math.ceil(Math.max(rubricMax.get(t.id) ?? 0, highest, imported)) || IMPORTED_SCALE;
+    // the rubric's maximum when every grade fits it; only grades above it (imported ones on the 0–100 sheet scale)
+    // widen the axis, to 100 for imported rows — an older sheet row must not squash a task graded out of 10
+    const max = rubricMax.get(t.id) ?? 0;
+    const imported = latest.some((r) => r.source !== "app") ? IMPORTED_SCALE : 0;
+    const scaleMax = Math.ceil(max > 0 && highest <= max ? max : Math.max(highest, imported)) || IMPORTED_SCALE;
     const values = latest.flatMap((r) => (r.grade === null ? [] : [r.grade])).sort((a, b) => a - b);
     return [{ taskId: t.id, taskTitle: t.title, ...gradeStats(latest.map((r) => r.grade), scaleMax), byStatus: statusCounts(latest), grades: values }];
   });
@@ -217,7 +220,7 @@ function page(rows: readonly PastGradingRow[], query: PastGradingQuery): PastGra
       (query.taskId === undefined || r.taskId === query.taskId) &&
       (query.status === undefined || r.status === query.status) &&
       (query.source === undefined || r.source === query.source) &&
-      (needle === "" || r.studentName.toLowerCase().includes(needle) || (r.studentCode ?? "").includes(needle)),
+      (needle === "" || r.studentName.toLowerCase().includes(needle) || (r.studentCode ?? "").toLowerCase().includes(needle)),
   );
   const sort: PastSort = query.sort && SORTS.includes(query.sort) ? query.sort : "date";
   const dir = query.dir === "asc" || query.dir === "desc" ? query.dir : sort === "date" ? "desc" : "asc";

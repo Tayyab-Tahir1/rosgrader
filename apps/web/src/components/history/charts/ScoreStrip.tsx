@@ -22,7 +22,8 @@ export function ScoreStrip({ tasks, mixedScales }: Props) {
   const scale = (t: TaskPastSummary, v: number) => (mixedScales ? (v / t.scaleMax) * 100 : v);
   const unit = mixedScales ? "%" : "";
   const fmt = (t: TaskPastSummary, v: number | null) => (v === null ? "n/a" : `${tickLabel(mixedScales ? Math.round(scale(t, v)) : v)}${unit}`);
-  const medians = shown.map((t) => Math.round(scale(t, t.median ?? 0)));
+  // percent of each task's maximum is rounded for the takeaway; points keep their halves (7.5 is not 8)
+  const medians = shown.map((t) => (mixedScales ? Math.round(scale(t, t.median ?? 0)) : (t.median ?? 0)));
   const [low, high] = [Math.min(...medians), Math.max(...medians)];
   const of = mixedScales ? " of each task's maximum" : " points";
   const takeaway =

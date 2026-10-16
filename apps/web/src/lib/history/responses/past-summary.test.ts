@@ -298,6 +298,18 @@ describe("pastGradingSummary (S46): app grades, workbook Done marks and imported
     expect(mine().tasks.find((t) => t.taskTitle === "Task 4.1")!.scaleMax).toBe(Math.ceil(best));
   });
 
+  it("an earlier imported row under an app grade does not stretch the task's axis to 100", () => {
+    const versionId = assignFixtureRubric(db, w.admin, w.t41.id, "task-2");
+    const content = db.select({ content: rubricVersions.content }).from(rubricVersions).where(eq(rubricVersions.id, versionId)).get()!.content;
+    const best = scoreRubric(rubricSchema.parse(content), {}).max;
+    expect(best).toBeLessThan(100);
+    const graded = mine({ source: "app", taskId: w.t41.id }).rows.items[0];
+    db.insert(sheetGradings)
+      .values({ taskId: w.t41.id, studentId: graded.studentId, graderUserId: w.alpha.id, graderLabel: "x", gradedAt: at(1), grade: 9, answers: {}, source: "upload", sourceRef: "r", rowKey: "early-41", importedAt: TEST_EPOCH, updatedAt: TEST_EPOCH })
+      .run();
+    expect(mine().tasks.find((t) => t.taskTitle === "Task 4.1")!.scaleMax).toBe(Math.ceil(best));
+  });
+
   it("weekly activity counts every listed grading, earlier ones included", () => {
     const s = mine();
     expect(s.weeks.weeks.reduce((n, wk) => n + wk.count, 0)).toBe(s.totals.gradings);
