@@ -13,18 +13,18 @@ import { shortDateTime } from "../../../_lib/view";
 
 export const metadata: Metadata = { title: "Past grading" };
 
-/** Admins: every grader's imported past grading in the course, per task and per grader (S27b). */
+/** Admins: every grader's past grading in the course (app grades, imported sheets, workbook marks), per task and per grader (S27b, S46). */
 export default async function AdminPastGradingPage() {
   const admin = await requireAdmin();
   const course = await currentCourse();
-  const header = <PageHeader title="Import/Export" description="The imported past grading of every grader, per task and per grader." />;
+  const header = <PageHeader title="Import/Export" description="The past grading of every grader, per task and per grader: grades saved in the app, imported responses sheets and grading-workbook Done marks." />;
   if (!course) {
     return (
       <>
         {header}
         <ImportExportTabs active="history" />
         <EmptyState icon={History} title="No course added yet">
-          Add the course from Moodle first, then import its responses sheets.
+          Add the course from Moodle first; its gradings are summarised here as they are saved or imported.
         </EmptyState>
       </>
     );
@@ -35,8 +35,8 @@ export default async function AdminPastGradingPage() {
       {header}
       <ImportExportTabs active="history" />
       {s.totals.gradings === 0 ? (
-        <EmptyState icon={History} title="No past grading imported yet">
-          Import a task&apos;s responses sheet under Import &amp; export; its gradings are summarised here.
+        <EmptyState icon={History} title="No past grading yet">
+          Gradings appear here once graders save them in the app, or once a responses sheet or the grading workbook is imported under Import &amp; export.
         </EmptyState>
       ) : (
         <section aria-labelledby="past-title" className="bg-surface" data-testid="admin-history">
@@ -45,7 +45,7 @@ export default async function AdminPastGradingPage() {
               <h2 id="past-title" className="text-[0.9375rem] font-semibold">
                 Past grading · {courseLabel(course)}
               </h2>
-              <p className="text-xs text-ink-3">All graders, from the imported responses sheets. Numbers use each student&apos;s latest grading per task.</p>
+              <p className="text-xs text-ink-3">All graders: the app, the imported responses sheets and the grading workbook. Numbers use each student&apos;s latest grading per task.</p>
             </div>
             <Link href="/queue/history?scope=all" className="group inline-flex items-center gap-1 text-[0.8125rem] font-medium text-accent hover:underline">
               View all past grading

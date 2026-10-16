@@ -86,8 +86,9 @@ test("My queue → History, and /queue/history, for a grader", async ({ browser 
       await shot(page, "queue-history", width, scheme);
       await page.goto("/queue/history");
       await expect(page.getByTestId("history-row").first()).toBeVisible();
-      // one of the grader's own rows open: the comment to the student and the answers, in place
-      await page.getByRole("button", { name: /^Answers and comment: / }).first().click();
+      // S46: KPIs and the four charts above the table; one of the grader's own rows open, in place
+      await expect(page.getByTestId("chart-task-bars")).toBeVisible();
+      await page.getByRole("button", { name: /^(Answers and comment|Comment and adjustments): / }).first().click();
       await expect(page.getByText(/^To the student:/).first()).toBeVisible();
       await shot(page, "past-grading", width, scheme);
       await page.context().close();
