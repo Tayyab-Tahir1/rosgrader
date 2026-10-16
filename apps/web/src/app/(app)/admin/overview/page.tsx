@@ -18,10 +18,15 @@ import { cn } from "@/lib/utils";
 import { courseLabel, currentCourse } from "../../_lib/context";
 import { relative, shortDate, shortDateTime } from "../../_lib/view";
 import { importedView } from "@/components/status/ImportedChip";
+import { MeetingChip } from "@/components/status/MeetingChip";
+import { type MeetingMark, meetingMarks, meetingSummary } from "@/lib/meetings/marks";
 
 export const metadata: Metadata = { title: "Overview" };
 
 const STATUS_LABEL: Record<CellStatus, string> = { graded: "Graded", "in-progress": "In progress", submitted: "Submitted", missing: "Missing" };
+/** S46: the TA-meeting filter: a student with at least one task in that state. */
+const MEETING_LABEL = { attended: "TA met", absent: "TA absent", none: "No TA meeting" } as const;
+type MeetingFilter = keyof typeof MEETING_LABEL;
 
 function initials(name: string): string {
   const p = name.split(/\s+/).filter(Boolean);
@@ -31,7 +36,7 @@ function initials(name: string): string {
 /** A grade given in Moodle before the app (history only, never published). */
 type Imported = { grade: number | null; grader: string | null };
 
-function Cell({ cell, grader, href, imported }: { cell: MatrixCell; grader: string | null; href: string; imported?: Imported }) {
+function Cell({ cell, grader, href, imported, meeting }: { cell: MatrixCell; grader: string | null; href: string; imported?: Imported; meeting: MeetingMark | null }) {
   const title = [
     STATUS_LABEL[cell.status],
     cell.detail === "draft" ? "draft in Moodle" : null,
@@ -44,6 +49,7 @@ function Cell({ cell, grader, href, imported }: { cell: MatrixCell; grader: stri
       ? `${cell.imported.resubmitted ? "Resubmitted after the imported grade — " : ""}${importedView(cell.imported, shortDateTime).title}: ${importedView(cell.imported, shortDateTime).label}`
       : null,
     imported ? `Imported (Moodle): ${imported.grade === null ? "no grade" : formatPoints(imported.grade)}${imported.grader ? ` by ${imported.grader}` : ""}` : null,
+    meeting ? meetingSummary(meeting) : null,
     cell.dropped ? `dropped by ${cell.dropped.by} ${relative(cell.dropped.at)}${cell.dropped.reason ? ` · ${cell.dropped.reason}` : ""} — needs reassignment` : null,
   ]
     .filter(Boolean)
@@ -89,6 +95,7 @@ function Cell({ cell, grader, href, imported }: { cell: MatrixCell; grader: stri
         )}
         {grader && <span className="font-mono text-[0.6875rem] text-ink-3">{initials(grader)}</span>}
         <span className="ml-auto flex items-center gap-1">
+          <MeetingChip mark={meeting} variant="cell" />
           {cell.dropped && <UserMinus className="size-3 text-warn" aria-label="dropped — needs reassignment" />}
           {cell.late && <Clock className="size-3 text-late" aria-label="late" />}
         </span>
@@ -124,6 +131,7 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
   const statusFilter = typeof sp.status === "string" && sp.status in STATUS_LABEL ? (sp.status as CellStatus) : null;
   const lateOnly = sp.late === "1";
   const droppedOnly = sp.dropped === "1";
+  const meetingFilter = typeof sp.meeting === "string" && sp.meeting in MEETING_LABEL ? (sp.meeting as MeetingFilter) : null;
   const o = courseOverview(getDb(), actorOf(admin), course.id);
   const graderNames = new Map(o.graders.map((g) => [g.id, g.name]));
   const taskIds = o.tasks.map((t) => t.task.id);
@@ -132,13 +140,17 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
       .filter((x) => x.source === "moodle")
       .map((x) => [`${x.taskId}:${x.studentId}`, { grade: x.grade, grader: x.graderLabel }]),
   );
+  const meetings = meetingMarks(getDb(), course.id, taskIds);
+  const meetingOf = (taskId: number, studentId: number) => meetings.get(`${taskId}:${studentId}`) ?? null;
+  const meetingState = (m: MeetingMark | null): MeetingFilter => (m ? (m.attended ? "attended" : "absent") : "none");
   const rows = o.rows.filter(
     (r) =>
       (!q || r.student.name.toLowerCase().includes(q) || (r.student.code ?? "").toLowerCase().includes(q)) &&
       (!graderFilter || r.cells.some((c) => c.graderId === graderFilter)) &&
       (!statusFilter || r.cells.some((c) => c.status === statusFilter)) &&
       (!lateOnly || r.cells.some((c) => c.late)) &&
-      (!droppedOnly || r.cells.some((c) => c.dropped)),
+      (!droppedOnly || r.cells.some((c) => c.dropped)) &&
+      (!meetingFilter || o.tasks.some((t) => meetingState(meetingOf(t.task.id, r.student.id)) === meetingFilter)),
   );
   const droppedCount = o.rows.reduce((n, r) => n + r.cells.filter((c) => c.dropped).length, 0);
 
@@ -146,7 +158,7 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
     <>
       <PageHeader
         title="Course overview"
-        description={`${courseLabel(course)} · ${o.rows.length} students × ${o.tasks.length} tasks. Cells show status, final points and grader; * = adjusted, dotted = override.`}
+        description={`${courseLabel(course)} · ${o.rows.length} students × ${o.tasks.length} tasks. Cells show status, final points and grader; * = adjusted, dotted = override. The magenta calendar is the student's TA meeting for that task.`}
       />
       {o.tasks.length > 0 && (
         <div className="flex flex-wrap border-b border-rule bg-surface" aria-label="Progress per task">
@@ -195,6 +207,14 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
             </option>
           ))}
         </NativeSelect>
+        <NativeSelect name="meeting" aria-label="TA meeting" className="w-40" defaultValue={meetingFilter ?? ""}>
+          <option value="">Any TA meeting</option>
+          {Object.entries(MEETING_LABEL).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v} (any task)
+            </option>
+          ))}
+        </NativeSelect>
         <label className="ml-1 flex items-center gap-1.5 text-[0.8125rem] text-ink-2">
           <input type="checkbox" name="late" value="1" defaultChecked={lateOnly} className="accent-[var(--accent)]" /> Late only
         </label>
@@ -208,6 +228,8 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
           {(["graded", "in-progress", "submitted", "missing"] as const).map((s) => (
             <StatusChip key={s} status={s} />
           ))}
+          <MeetingChip mark={{ attended: true, score: 8, taName: "", date: "", count: 1 }} legend="TA met · rating" />
+          <MeetingChip mark={{ attended: false, score: null, taName: "", date: "", count: 1 }} legend="TA absent" />
         </div>
       </form>
       <div className="border-t border-rule bg-surface">
@@ -239,6 +261,7 @@ export default async function OverviewPage({ searchParams }: PageProps<"/admin/o
                     grader={cell.graderId ? (graderNames.get(cell.graderId) ?? null) : null}
                     href={cell.status === "missing" ? `/admin/students/${r.student.id}` : `/review/${o.tasks[i].task.id}/${r.student.id}?view=1`}
                     imported={imported.get(`${o.tasks[i].task.id}:${r.student.id}`)}
+                    meeting={meetingOf(o.tasks[i].task.id, r.student.id)}
                   />
                 ))}
               </tr>

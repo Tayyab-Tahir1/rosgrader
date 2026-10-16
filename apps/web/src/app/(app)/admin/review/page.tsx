@@ -13,6 +13,7 @@ import { actorOf, requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { formatPoints } from "@/lib/grades/score";
 import { type CopyBadge, copyBadges } from "@/lib/grades/similarity";
+import { meetingMarks } from "@/lib/meetings/marks";
 import { listReview, previewApproveAll, type ReviewRow } from "@/lib/review/review";
 import { BUCKET_LABEL, type ReviewBucket } from "@/lib/review/state";
 import { cn } from "@/lib/utils";
@@ -65,6 +66,7 @@ export default async function ReviewListPage({ searchParams }: PageProps<"/admin
     return `/admin/review${s ? `?${s}` : ""}`;
   };
   const open = new URLSearchParams({ review: "1", tab, ...(taskId ? { task: String(taskId) } : {}), ...(graderId ? { grader: String(graderId) } : {}) }).toString();
+  const meetings = meetingMarks(db, course.id, [...new Set(rows.map((r) => r.taskId))]);
   const badges = new Map([...new Set(rows.map((r) => r.taskId))].map((id) => [id, copyBadges(db, actor, id)] as const));
   const views: ReviewRowView[] = rows.map((r) => ({
     gradeId: r.gradeId,
@@ -82,6 +84,7 @@ export default async function ReviewListPage({ searchParams }: PageProps<"/admin
     submittedAt: shortDateTime(r.submittedAt),
     taskTitle: r.taskTitle,
     detail: detailOf(r),
+    meeting: meetings.get(`${r.taskId}:${r.studentId}`) ?? null,
   }));
   const approveAll = iAmReviewer && taskId && tab === "to_review" ? previewApproveAll(db, actor, taskId) : null;
   const task = list.tasks.find((t) => t.id === taskId);

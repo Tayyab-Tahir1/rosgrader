@@ -10,6 +10,8 @@ import { SheetSyncState } from "@/components/grades/SheetSyncState";
 import { PastGradings } from "@/components/history/PastGradings";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { StatusChip } from "@/components/status/StatusChip";
+import { MeetingChip } from "@/components/status/MeetingChip";
+import { meetingMarks } from "@/lib/meetings/marks";
 import { Button } from "@/components/ui/button";
 import { AnalysisRunner } from "@/components/workspace/AnalysisRunner";
 import { FilesFetcher } from "@/components/workspace/FilesFetcher";
@@ -354,6 +356,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
             {sub?.timemodified && <StatusChip key="s" status="submitted" label={`Submitted ${shortDateTime(sub.timemodified)}`} />}
             {lateBy && lateBy > 0 && <StatusChip key="l" status="late" label={`Late ${duration(lateBy)}`} />}
             {sub?.extensionUntil && <StatusChip key="e" status="extension" label={`Ext. until ${shortDate(sub.extensionUntil)}`} />}
+            {user.role === "admin" && task.courseId !== null && <MeetingChip key="m" mark={meetingMarks(db, task.courseId, [taskId]).get(`${taskId}:${studentId}`) ?? null} />}
             {current && bucket ? <ReviewStatusChip key="g" bucket={bucket} published={Boolean(current.publishedAt)} /> : <StatusChip key="g" status="in-progress" />}
             {canGrade && needsStudentCode && !student.code && (
               <span key="no-code" role="status" data-testid="no-code-notice" className="inline-flex items-center gap-1.5 text-xs text-warn">
