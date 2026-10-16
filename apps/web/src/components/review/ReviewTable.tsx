@@ -29,6 +29,8 @@ export interface ReviewRowView {
   taskTitle: string;
   /** S46: the student's TA meeting for this task (null: none logged). */
   meeting: MeetingMark | null;
+  /** With "Only students who attended" on, Publish would hold this student (no meeting, or rated below the minimum). */
+  meetingFlagged: boolean;
   /** Tab-specific detail: the return note, who edited, what changed. */
   detail: string | null;
 }
@@ -115,7 +117,7 @@ export function ReviewTable({ rows, showTask }: { rows: ReviewRowView[]; showTas
               </Td>
               <Td className="font-mono text-xs whitespace-nowrap text-ink-2">{row.counts ? `${row.counts.autoKept} / ${row.counts.edited} / ${row.counts.manual}` : "—"}</Td>
               <Td>
-                <MeetingChip mark={row.meeting} />
+                <MeetingChip mark={row.meeting} variant={row.meetingFlagged ? "alarm" : "chip"} />
               </Td>
               <Td>
                 <span className="flex flex-wrap gap-1">

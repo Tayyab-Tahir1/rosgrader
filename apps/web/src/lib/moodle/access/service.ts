@@ -45,18 +45,45 @@ export function serviceAccessState(db: Reader, courseId: number, viewer: Pick<Us
 /** Where admins connect or reconnect their Moodle access. */
 export const MOODLE_CONNECTION_PATH = "/admin/moodle";
 
+/** S46: the Moodle account a publish uses, and whose it is (the page and the audit name it). */
+export interface PublishAccess extends MoodleAccess {
+  via: "own" | "fallback";
+  name: string;
+}
+
+/** The Moodle web-service function a publish calls; a connection known to lack it is tried last. */
+const SAVE_GRADE = "mod_assign_save_grade";
+
 /**
- * Publishing (and any other Moodle write) uses the acting admin's **own** Moodle access, never the service access:
- * Moodle records who graded. Throws `no_moodle_access` with copy pointing at the connection page.
+ * S46 ("if Moodle is connected then it's fine"): the accounts a publish may use, in order — the acting admin's own
+ * working connection, then every other connected active admin's (those whose check found `mod_assign_save_grade`
+ * first, then the most recently confirmed). Moodle records the grade under the account used.
  */
-export function publishAccess(db: Reader, actor: Actor): MoodleAccess {
-  const access = ownAccess(db, actor.id);
-  if (access) return access;
+export function publishAccessCandidates(db: Reader, actor: Actor): PublishAccess[] {
+  const rows = db
+    .select({ userId: moodleConnections.userId, encToken: moodleConnections.encToken, capabilities: moodleConnections.capabilities, lastOkAt: moodleConnections.lastOkAt, name: users.fullName })
+    .from(moodleConnections)
+    .innerJoin(users, eq(users.id, moodleConnections.userId))
+    .where(and(eq(moodleConnections.status, "ok"), eq(users.role, "admin"), eq(users.active, true)))
+    .orderBy(desc(moodleConnections.lastOkAt), asc(moodleConnections.userId))
+    .all();
+  const lacks = (r: (typeof rows)[number]) => Number(r.capabilities?.missing.includes(SAVE_GRADE) ?? false);
+  const ordered = [...rows].sort((a, b) => Number(b.userId === actor.id) - Number(a.userId === actor.id) || lacks(a) - lacks(b));
+  return ordered.flatMap((r) => {
+    const access = accessOf(r);
+    return access ? [{ ...access, via: r.userId === actor.id ? ("own" as const) : ("fallback" as const), name: r.name }] : [];
+  });
+}
+
+/** The first account `publishAccessCandidates` offers; throws `no_moodle_access` only when no admin's connection works. */
+export function publishAccess(db: Reader, actor: Actor): PublishAccess {
+  const [first] = publishAccessCandidates(db, actor);
+  if (first) return first;
   const expired = db.select({ status: moodleConnections.status }).from(moodleConnections).where(eq(moodleConnections.userId, actor.id)).get()?.status === "expired";
   throw new DomainError(
     "no_moodle_access",
     expired
-      ? "Your Moodle access expired. Reconnect it in Admin → Moodle connection, then publish again."
-      : "Publishing uses your own Moodle access. Connect it in Admin → Moodle connection, then publish again.",
+      ? "Your Moodle access expired and no other admin's works. Reconnect it in Admin → Moodle connection, then publish again."
+      : "Publishing needs a connected Moodle account, and no admin has one. Connect it in Admin → Moodle connection, then publish again.",
   );
 }

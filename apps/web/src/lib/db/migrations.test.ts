@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin", "0027_s37_auto_distribute", "0028_s38_even_out", "0029_s40_ai_runs", "0030_s41_reference", "0031_s42_reference_token", "0032_s45_meetings"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin", "0027_s37_auto_distribute", "0028_s38_even_out", "0029_s40_ai_runs", "0030_s41_reference", "0031_s42_reference_token", "0032_s45_meetings", "0033_s46_publish_meeting"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -446,6 +446,14 @@ describe("migrations", () => {
     for (const table of ["moodle_groups", "moodle_group_members", "meetings", "meeting_notes", "meeting_files"]) {
       expect(sqlite.prepare(`select count(*) n from ${table}`).get()).toEqual({ n: 0 });
     }
+  });
+
+  it("0033 on an existing 0032 database: courses keep publishing without a TA-meeting requirement", () => {
+    const sqlite = new Database(":memory:");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(32) });
+    sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at, auto_distribute) values (1, 'IAS0220', 'active', 1, 1)").run();
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    expect(sqlite.prepare("select auto_distribute, publish_requires_meeting, publish_min_meeting_score from courses").get()).toEqual({ auto_distribute: 1, publish_requires_meeting: 0, publish_min_meeting_score: null });
   });
 
   describe("0021 (S13 retention) on an existing 0020 database", () => {

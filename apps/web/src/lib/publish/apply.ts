@@ -21,6 +21,8 @@ export interface ApplyInput {
   workflowState?: WorkflowState;
   /** Limit the run to these students (default: everything sendable). */
   studentIds?: number[];
+  /** S46: whose Moodle connection the port uses (recorded in the audit; Moodle records the grade under it). */
+  moodleAccount?: { userId: number; via: "own" | "fallback" };
 }
 
 export interface StudentResult {
@@ -185,7 +187,7 @@ export async function applyPublish(db: Db, actor: Actor, input: ApplyInput, now:
       actorId: actor.id,
       action: preview.mode === "dry_run" ? "publish.dry_run" : "publish.apply",
       target: `task:${input.taskId}`,
-      meta: { runId, sent: result.sent, failed: result.failed, dryRun: result.dryRun, skipped: result.skipped, ...(result.stopped ? { stopped: result.stopped } : {}), includeAdjustments: preview.includeAdjustments, workflowState: workflow },
+      meta: { runId, sent: result.sent, failed: result.failed, dryRun: result.dryRun, skipped: result.skipped, ...(result.stopped ? { stopped: result.stopped } : {}), includeAdjustments: preview.includeAdjustments, workflowState: workflow, requireMeeting: preview.requireMeeting, ...(input.studentIds ? { selected: input.studentIds.length } : {}), ...(input.moodleAccount ? { moodleAccountUserId: input.moodleAccount.userId, via: input.moodleAccount.via } : {}) },
     },
     now,
   );

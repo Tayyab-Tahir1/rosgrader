@@ -11,7 +11,8 @@ const CHIP = "inline-flex h-[var(--chip-h)] shrink-0 items-center gap-1 rounded-
  */
 export function MeetingChip({ mark, variant = "chip", legend, className }: { mark: MeetingMark | null; variant?: "cell" | "chip" | "alarm"; legend?: string; className?: string }) {
   const text = legend ?? meetingSummary(mark);
-  const flagged = variant === "alarm" && !mark?.attended;
+  // Publish passes "alarm" only for a flagged row: absent, no meeting, or rated below the course's minimum
+  const flagged = variant === "alarm";
   if (!mark && variant === "cell") return null;
   const tone = flagged
     ? "border-fail/40 bg-fail-bg text-fail"

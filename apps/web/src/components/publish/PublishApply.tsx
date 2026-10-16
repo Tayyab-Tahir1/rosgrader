@@ -87,6 +87,9 @@ export function PublishApply({
   workflow,
   disabled,
   action,
+  selected,
+  account,
+  withoutMeeting = 0,
 }: {
   taskId: number;
   mode: "apply" | "dry_run";
@@ -96,14 +99,22 @@ export function PublishApply({
   workflow: boolean;
   disabled: boolean;
   action: Action;
+  /** S46 (Review → Publish): only these students are sent; the count is theirs. */
+  selected?: readonly number[];
+  /** Whose Moodle account the grades go out with, when it isn't the admin's own. */
+  account?: string;
+  /** Selected students flagged for their TA meeting (none attended, or rated below the minimum; the dialog says so). */
+  withoutMeeting?: number;
 }) {
   const [state, run, pending] = useActionState(action, {});
+  const count = selected ? selected.length : sendable;
   const [open, setOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const fields = (
     <>
       <input type="hidden" name="taskId" value={taskId} />
       <input type="hidden" name="adjust" value={adjust ? "1" : "0"} />
+      {selected?.map((id) => <input key={id} type="hidden" name="studentIds" value={id} />)}
     </>
   );
   const workflowSelect = workflow && (
@@ -124,22 +135,27 @@ export function PublishApply({
         {fields}
         {workflowSelect}
         {mode === "dry_run" ? (
-          <Button type="submit" variant="outline" disabled={disabled || pending || sendable === 0} data-testid="publish-dry-run">
-            <FlaskConical aria-hidden /> Dry run ({sendable})
+          <Button type="submit" variant="outline" disabled={disabled || pending || count === 0} data-testid="publish-dry-run">
+            <FlaskConical aria-hidden /> Dry run ({count})
           </Button>
         ) : (
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
-              <Button type="button" disabled={disabled || pending || sendable === 0} data-testid="publish-apply">
-                <Send aria-hidden /> Publish to Moodle ({sendable})
+              <Button type="button" disabled={disabled || pending || count === 0} data-testid="publish-apply">
+                <Send aria-hidden /> Publish to Moodle ({count})
               </Button>
             </DialogTrigger>
             <DialogContent>
               <DialogHeader>
-                <DialogTitle>Publish {sendable} grade{sendable === 1 ? "" : "s"} to Moodle?</DialogTitle>
+                <DialogTitle>Publish {count} grade{count === 1 ? "" : "s"} to Moodle?</DialogTitle>
                 <DialogDescription>
-                  Each student&apos;s final score and comment are saved in the Moodle assignment with your Moodle account. Students already published and unchanged are skipped.
+                  Each student&apos;s final score and comment are saved in the Moodle assignment with {account ? <strong>{account}&apos;s</strong> : "your"} Moodle account. Students already published and unchanged are skipped.
                 </DialogDescription>
+                {withoutMeeting > 0 && (
+                  <p role="note" data-testid="publish-confirm-no-meeting" className="text-[0.8125rem] text-fail">
+                    {withoutMeeting} of them are flagged for their TA meeting (not attended, or rated below the minimum).
+                  </p>
+                )}
               </DialogHeader>
               <DialogFooter>
                 <DialogClose asChild>

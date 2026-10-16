@@ -1,0 +1,109 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import type { PublishState } from "@/components/publish/PublishApply";
+import { actorOf, requireAdmin } from "@/lib/auth/server";
+import { AccessDeniedError, DomainError } from "@/lib/auth/types";
+import { getDb } from "@/lib/db/db";
+import { kickMailWorker } from "@/lib/mail/worker";
+import { markAccessExpired } from "@/lib/moodle/access/connections";
+import { publishAccess, publishAccessCandidates } from "@/lib/moodle/access/service";
+import { MoodleAuthError } from "@/lib/moodle/errors";
+import { applyPublish } from "@/lib/publish/apply";
+import { setPublishMinMeetingScore, setPublishRequiresMeeting } from "@/lib/publish/settings";
+import { WORKFLOW_STATES, type WorkflowState } from "@/lib/publish/types";
+import { publishPort, taskAssignment } from "../../_lib/publish-moodle";
+import { moodleErrorMessage } from "../../_lib/sync";
+
+function id(value: FormDataEntryValue | null): number {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n <= 0) throw new DomainError("invalid_id", "Invalid id");
+  return n;
+}
+
+/**
+ * Review → Publish (S46): send the selected students (or the one a Retry names). `applyPublish` re-checks that the actor
+ * is the reviewing admin and sends only rows that are still sendable, so a stale page can't publish a held student.
+ * The grades go out with the first working Moodle connection: the admin's own, else another connected admin's — an
+ * account Moodle refuses as expired is marked so and the next one is tried.
+ */
+export async function publishAction(_prev: PublishState, formData: FormData): Promise<PublishState> {
+  const admin = await requireAdmin();
+  const db = getDb();
+  const actor = actorOf(admin);
+  try {
+    const taskId = id(formData.get("taskId"));
+    const single = formData.get("studentId");
+    const studentIds = single ? [id(single)] : formData.getAll("studentIds").map(id);
+    if (studentIds.length === 0) return { error: "Select at least one student to publish." };
+    publishAccess(db, actor); // throws the "connect Moodle" message when nobody's connection works
+    for (const access of publishAccessCandidates(db, actor)) {
+      const port = publishPort(access.token);
+      let assignment;
+      try {
+        // the assignment is read fresh (grade maximum, marking workflow); the dry run itself then makes no request
+        assignment = await taskAssignment(db, taskId, port);
+      } catch (error) {
+        if (error instanceof MoodleAuthError) {
+          if (markAccessExpired(db, access.userId)) kickMailWorker();
+          continue;
+        }
+        throw error;
+      }
+      const workflow = String(formData.get("workflowState") ?? "");
+      const result = await applyPublish(db, actor, {
+        taskId,
+        assignment,
+        port,
+        includeAdjustments: formData.get("adjust") === "1",
+        workflowState: (WORKFLOW_STATES as readonly string[]).includes(workflow) ? (workflow as WorkflowState) : "",
+        studentIds,
+        moodleAccount: { userId: access.userId, via: access.via },
+      });
+      revalidatePath("/admin/review");
+      return {
+        result: {
+          mode: result.mode,
+          sent: result.sent,
+          failed: result.failed,
+          dryRun: result.dryRun,
+          skipped: result.skipped,
+          stopped: result.stopped,
+          failures: result.results.filter((r) => r.status === "failed").map((r) => ({ name: r.name, error: r.error ?? "" })),
+        },
+      };
+    }
+    return { error: "Every connected Moodle account was refused as expired. Reconnect one in Admin → Moodle connection, then publish again." };
+  } catch (error) {
+    if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
+    return { error: moodleErrorMessage(error) };
+  }
+}
+
+export type MeetingSwitchResult = { ok?: true; error?: string };
+
+/** The minimum TA rating that goes with the switch (null: any rating; reviewing admin only; audited). */
+export async function setMinMeetingScoreAction(courseId: number, min: number | null): Promise<MeetingSwitchResult> {
+  const admin = await requireAdmin();
+  try {
+    setPublishMinMeetingScore(getDb(), actorOf(admin), Number(courseId), min === null ? null : Number(min));
+  } catch (error) {
+    if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/admin/review");
+  return { ok: true };
+}
+
+/** The "Only students who attended a TA meeting" switch (reviewing admin only; audited). */
+export async function setMeetingRequirementAction(courseId: number, on: boolean): Promise<MeetingSwitchResult> {
+  const admin = await requireAdmin();
+  try {
+    setPublishRequiresMeeting(getDb(), actorOf(admin), Number(courseId), Boolean(on));
+  } catch (error) {
+    if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/admin/review");
+  return { ok: true };
+}
