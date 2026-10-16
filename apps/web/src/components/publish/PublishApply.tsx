@@ -17,6 +17,8 @@ export interface PublishState {
     /** The run stopped early: the reviewing admin changed in the middle of it. */
     stopped?: string;
     failures: { name: string; error: string }[];
+    /** S46: sent with this admin's Moodle account (the reviewer's own wasn't connected). */
+    via?: string;
   };
 }
 
@@ -57,6 +59,7 @@ function Result({ state }: { state: PublishState }) {
               </>
             )}
             {r.skipped > 0 && <span className="text-ink-3"> · {r.skipped} skipped</span>}
+            {r.via && <span className="text-ink-3"> · with {r.via}&apos;s Moodle account</span>}
           </>
         )}
       </p>

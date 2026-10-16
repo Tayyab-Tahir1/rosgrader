@@ -9,13 +9,15 @@ import { kickMailWorker } from "@/lib/mail/worker";
 import { markAccessExpired } from "@/lib/moodle/access/connections";
 import { publishAccess, publishAccessCandidates } from "@/lib/moodle/access/service";
 import { MoodleAuthError } from "@/lib/moodle/errors";
+import { loadTask } from "@/lib/allocation/access";
 import { applyPublish } from "@/lib/publish/apply";
+import { assertReviewer } from "@/lib/review/reviewer";
 import { setPublishMinMeetingScore, setPublishRequiresMeeting } from "@/lib/publish/settings";
 import { WORKFLOW_STATES, type WorkflowState } from "@/lib/publish/types";
 import { publishPort, taskAssignment } from "../../_lib/publish-moodle";
 import { moodleErrorMessage } from "../../_lib/sync";
 
-function id(value: FormDataEntryValue | null): number {
+function id(value: unknown): number {
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n <= 0) throw new DomainError("invalid_id", "Invalid id");
   return n;
@@ -36,6 +38,10 @@ export async function publishAction(_prev: PublishState, formData: FormData): Pr
     const single = formData.get("studentId");
     const studentIds = single ? [id(single)] : formData.getAll("studentIds").map(id);
     if (studentIds.length === 0) return { error: "Select at least one student to publish." };
+    // only the course's reviewing admin gets this far: nobody else may make Moodle calls with an admin's token
+    const courseId = loadTask(db, taskId).courseId;
+    if (courseId === null) throw new DomainError("task_without_course", "Task is not attached to a course");
+    assertReviewer(db, actor, courseId);
     publishAccess(db, actor); // throws the "connect Moodle" message when nobody's connection works
     for (const access of publishAccessCandidates(db, actor)) {
       const port = publishPort(access.token);
@@ -70,6 +76,7 @@ export async function publishAction(_prev: PublishState, formData: FormData): Pr
           skipped: result.skipped,
           stopped: result.stopped,
           failures: result.results.filter((r) => r.status === "failed").map((r) => ({ name: r.name, error: r.error ?? "" })),
+          via: access.via === "fallback" ? access.name : undefined,
         },
       };
     }
@@ -86,7 +93,7 @@ export type MeetingSwitchResult = { ok?: true; error?: string };
 export async function setMinMeetingScoreAction(courseId: number, min: number | null): Promise<MeetingSwitchResult> {
   const admin = await requireAdmin();
   try {
-    setPublishMinMeetingScore(getDb(), actorOf(admin), Number(courseId), min === null ? null : Number(min));
+    setPublishMinMeetingScore(getDb(), actorOf(admin), id(courseId), min === null ? null : Number(min));
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
     throw error;
@@ -99,7 +106,7 @@ export async function setMinMeetingScoreAction(courseId: number, min: number | n
 export async function setMeetingRequirementAction(courseId: number, on: boolean): Promise<MeetingSwitchResult> {
   const admin = await requireAdmin();
   try {
-    setPublishRequiresMeeting(getDb(), actorOf(admin), Number(courseId), Boolean(on));
+    setPublishRequiresMeeting(getDb(), actorOf(admin), id(courseId), Boolean(on));
   } catch (error) {
     if (error instanceof DomainError || error instanceof AccessDeniedError) return { error: error.message };
     throw error;
