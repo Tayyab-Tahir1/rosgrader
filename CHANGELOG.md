@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.8.0 — 2026-10-16
+
+### Features
+
+- **history:** list app grades and workbook marks; redesign past grading
+- **review:** publish approved grades from a Review tab, with TA rules
+- **meetings:** show each student's TA meeting on Overview and Review
+
+### Fixes
+
+- **history:** keep a task's own scale when an older imported row exists
+- **review:** try the next Moodle account when one is refused mid-publish
+- **review:** check the reviewer before Publish touches a Moodle token
+- **allocation:** say "assigned", not "graded", for ungraded earlier work
+- **allocation:** count ungraded earlier allocations in the rotation
+
 ## v1.7.0 — 2026-10-13
 
 ### Features
