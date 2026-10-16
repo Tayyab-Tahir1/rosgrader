@@ -8,7 +8,7 @@ import { parseHistoryParams } from "./params";
 afterEach(cleanup);
 
 const row = (i: number, over: Partial<HistoryItem> = {}): HistoryItem => ({
-  id: i,
+  key: `sheet:${i}`,
   taskId: 3,
   taskTitle: "Task 1",
   studentId: 10 + i,
@@ -19,9 +19,11 @@ const row = (i: number, over: Partial<HistoryItem> = {}): HistoryItem => ({
   graderName: "Grader Alpha",
   latest: true,
   source: "upload",
+  status: null,
+  isTest: false,
   whenText: `${i} Sep 11:00`,
   href: `/review/3/${10 + i}?view=1`,
-  detail: { commentStudent: `Comment ${i}.`, answers: { "Criterion 1": "Yes", "<b>Criterion 2</b>": "<i>No</i>" } },
+  detail: { kind: "sheet", commentStudent: `Comment ${i}.`, answers: { "Criterion 1": "Yes", "<b>Criterion 2</b>": "<i>No</i>" } },
   ...over,
 });
 
@@ -41,10 +43,11 @@ describe("HistoryTable", () => {
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByRole("link", { name: "Student 01" })).toHaveAttribute("href", "/review/3/11?view=1");
     expect(rows[0]).toHaveTextContent("71");
-    expect(rows[0]).toHaveTextContent("Imported file");
+    expect(rows[0]).toHaveTextContent("Upload");
+    expect(rows[0]).toHaveTextContent("No review in the app");
     expect(rows[1]).toHaveTextContent("—");
     expect(rows[1]).toHaveTextContent("earlier");
-    expect(rows[1]).toHaveTextContent("Google Sheet");
+    expect(rows[1]).toHaveTextContent("Sheet");
     expect(container.querySelector("b")).toBeNull();
     expect(within(table).queryByRole("columnheader", { name: /Grader/ })).toBeNull();
   });
@@ -114,5 +117,43 @@ describe("HistoryTable", () => {
     const order = screen.getByRole("combobox", { name: "Sort by" });
     expect(order).toHaveValue("grade:desc");
     expect([...order.querySelectorAll("option")].map((o) => o.value)).toEqual(["date:desc", "date:asc", "grade:desc", "grade:asc", "student:asc", "task:asc"]);
+  });
+
+  it("filters by review state and source, kept from the URL", () => {
+    render(<HistoryTable {...base} params={parseHistoryParams({ status: "returned", source: "app" }, { isAdmin: false })} isAdmin={false} />);
+    const status = screen.getByRole("combobox", { name: "Review state" });
+    expect(status).toHaveValue("returned");
+    expect([...status.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["All review states", "Awaiting review", "Returned", "Changed after approval", "Approved", "Published"]);
+    const source = screen.getByRole("combobox", { name: "Source" });
+    expect(source).toHaveValue("app");
+    expect([...source.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["All sources", "App", "Sheet", "Upload", "Workbook"]);
+  });
+
+  it("an app grade: its review state with icon and label, a Test mark, and what the student was told with a link to the grade", () => {
+    const app = row(3, {
+      key: "app:41",
+      taskTitle: "Task 3.2",
+      source: "app",
+      status: "approved",
+      isTest: true,
+      grade: 8.5,
+      href: "/review/3/13?view=1",
+      detail: { kind: "app", commentStudent: "Clean package.", adjustments: [{ points: -1, reason: "2 days late", kind: "late_penalty" }, { points: 1.5, reason: "bonus", kind: "manual" }], override: null },
+    });
+    const workbook = row(4, { key: "excel:3:14", source: "workbook", status: null, grade: null, detail: null, href: null });
+    const { container } = render(<HistoryTable {...base} items={[app, workbook]} params={parseHistoryParams({}, { isAdmin: false })} isAdmin={false} />);
+    const [first, second] = screen.getAllByTestId("history-row");
+    expect(within(first).getByTestId("history-status")).toHaveTextContent("Approved");
+    expect(within(first).getByTestId("history-status").querySelector("svg")).not.toBeNull();
+    expect(within(first).getByTestId("history-test")).toHaveTextContent("Test");
+    expect(within(first).getByTestId("history-source")).toHaveTextContent("App");
+    expect(within(second).getByTestId("history-source")).toHaveTextContent("Workbook");
+    // a workbook mark has nothing more to show
+    expect(within(second).queryByRole("button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Comment and adjustments: Student 03, Task 3.2" }));
+    const detail = container.querySelector("#past-grading-app-41")!;
+    expect(detail).toHaveTextContent("To the student: Clean package.");
+    expect(within(detail as HTMLElement).getByRole("list", { name: "Adjustments" })).toHaveTextContent("−1Late penalty: 2 days late+1.5bonus");
+    expect(within(detail as HTMLElement).getByRole("link", { name: "Open the grade" })).toHaveAttribute("href", "/review/3/13?view=1");
   });
 });

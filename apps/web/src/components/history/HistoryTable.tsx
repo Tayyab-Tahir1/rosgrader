@@ -5,10 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import type { PastSort } from "@/lib/history/responses/past-summary";
+import { HISTORY_SOURCES, SOURCE_LABEL } from "@/lib/history/status";
 import { type HistoryItem, HistoryRows } from "./HistoryRows";
 import { type HistoryParams, HISTORY_PATH, historyHref, sortHref } from "./params";
+import { STATUS_OPTIONS } from "./status-style";
 
-/** /queue/history (S27b): every past grading the viewer may see, dense, sortable, filtered and paged by the URL. */
+/** /queue/history (S27b, S46): every past grading the viewer may see, dense, sortable, filtered and paged by the URL. */
 
 interface Props {
   items: HistoryItem[];
@@ -63,6 +65,22 @@ function Filters({ params, isAdmin, tasks }: Pick<Props, "params" | "isAdmin" | 
         {tasks.map((t) => (
           <option key={t.taskId} value={t.taskId}>
             {t.taskTitle}
+          </option>
+        ))}
+      </NativeSelect>
+      <NativeSelect name="status" aria-label="Review state" className="w-44" defaultValue={params.status ?? ""}>
+        <option value="">All review states</option>
+        {STATUS_OPTIONS.map(([value, label]) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
+      </NativeSelect>
+      <NativeSelect name="source" aria-label="Source" className="w-36" defaultValue={params.source ?? ""}>
+        <option value="">All sources</option>
+        {HISTORY_SOURCES.map((s) => (
+          <option key={s} value={s}>
+            {SOURCE_LABEL[s]}
           </option>
         ))}
       </NativeSelect>
@@ -129,6 +147,7 @@ export function HistoryTable({ items, total, page, pageSize, params, isAdmin, ta
             <SortTh params={params} sort="grade" className="text-right">
               Grade
             </SortTh>
+            <Th className="hidden sm:table-cell">Status</Th>
             <SortTh params={params} sort="date" className="hidden sm:table-cell">
               Date
             </SortTh>

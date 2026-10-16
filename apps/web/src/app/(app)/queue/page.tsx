@@ -59,7 +59,7 @@ export default async function QueuePage() {
       return { task: t, total: list.length, graded, started, todo: list.length - graded - started };
     })
     .filter((c) => c.total > 0);
-  // my imported past grading as a summary (S27b); the full list is /queue/history
+  // my past grading as a summary (S27b; S46: app grades, imported sheets and workbook marks); the full list is /queue/history
   const history = course ? pastGradingSummary(db, actorOf(user), { scope: "mine", courseId: course.id, pageSize: 1 }) : null;
 
   return (
@@ -103,7 +103,10 @@ export default async function QueuePage() {
               <h2 id="history-title" className="text-[0.9375rem] font-semibold">
                 History · My past grading
               </h2>
-              <p className="text-xs text-ink-3">From the imported responses sheets, counting the latest grading per student and task. Your answers and comments are under View all past grading.</p>
+              <p className="text-xs text-ink-3">
+                Your grades in the app, imported responses sheets and grading-workbook Done marks, counting the latest grading per student and task. Charts, comments and every grading are
+                under View all past grading.
+              </p>
             </div>
             <Link href="/queue/history" className="group inline-flex items-center gap-1 text-[0.8125rem] font-medium text-accent hover:underline">
               View all past grading
