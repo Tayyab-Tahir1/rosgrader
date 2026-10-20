@@ -278,3 +278,13 @@ repeated unless nobody else can take the student (before the deadline the studen
 | Session | Scope | Worker | Migration |
 |---|---|---|---|
 | S46 | `lib/meetings/marks`; Review → Publish tab, `no_meeting` / `low_meeting_score`, publish account fallback; rotation counts allocations, strict previous-task rule; history from app grades, workbook marks and sheets, redesigned with charts | supervisor + two worktree workers | 0033 |
+
+### S47: Videos in the review's Media tab (2026-10-20)
+
+Asked by the user: students also submit videos (MKV, MP4 or any other format); graders should watch them where the
+screenshots are, and the Screenshots tab should be called Media. Decision with the user: play what the browser can,
+and convert the rest with ffmpeg on the server when it is installed (otherwise a Download).
+
+| Session | Scope | Worker | Migration |
+|---|---|---|---|
+| S47 | `video` entry kind; `/review/[task]/[student]/video` (byte ranges; POST starts a playable copy); `lib/files/video-convert` (sandboxed ffprobe/ffmpeg, per-version budget, queue); Media tab and `VideoPlayer` | supervisor (local) | none |
