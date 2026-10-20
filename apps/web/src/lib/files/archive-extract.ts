@@ -107,9 +107,23 @@ export function sandboxArgv(tools: ArchiveTools, run: { source: string; out?: st
   const src = wrapped ? "/in/archive" : run.source;
   const out = wrapped ? "/out" : (run.out ?? "");
   const bsdtar = [tools.bsdtar, ...run.args.map((a) => (a === "@SRC" ? src : a === "@OUT" ? out : a))];
-  if (!tools.bwrap) return tools.prlimit ? [tools.prlimit, `--fsize=${run.fsize}`, `--as=${ADDRESS_SPACE}`, "--", ...bsdtar] : bsdtar;
+  return sandboxWrap(tools, { source: [run.source, "/in/archive"], out: run.out, env: { LIBARCHIVE_PASSPHRASE: NO_PASSPHRASE }, fsize: run.fsize, as: ADDRESS_SPACE }, bsdtar);
+}
+
+/**
+ * Wrap one untrusted-input tool run (bsdtar here, ffmpeg in lib/files/video-convert): prlimit caps each written file
+ * and the address space; bwrap gives it no network, an empty environment, the read-only system, `source` read-only at
+ * its target and only `out` (at /out) writable. The argv itself is the caller's, already naming the sandbox paths.
+ */
+export function sandboxWrap(
+  tools: { bwrap: string | null; prlimit: string | null },
+  run: { source: [host: string, target: string]; out?: string; env?: Record<string, string>; fsize: number; as: number },
+  argv: string[],
+): string[] {
+  const limits = tools.prlimit ? [tools.prlimit, `--fsize=${run.fsize}`, `--as=${run.as}`, "--"] : [];
+  if (!tools.bwrap) return [...limits, ...argv];
   return [
-    ...(tools.prlimit ? [tools.prlimit, `--fsize=${run.fsize}`, `--as=${ADDRESS_SPACE}`, "--"] : []),
+    ...limits,
     tools.bwrap,
     "--unshare-all",
     "--unshare-user",
@@ -127,8 +141,8 @@ export function sandboxArgv(tools: ArchiveTools, run: { source: string; out?: st
     "--tmpfs",
     "/tmp",
     "--ro-bind",
-    run.source,
-    "/in/archive",
+    run.source[0],
+    run.source[1],
     ...(run.out ? ["--bind", run.out, "/out"] : []),
     "--setenv",
     "LC_ALL",
@@ -136,13 +150,11 @@ export function sandboxArgv(tools: ArchiveTools, run: { source: string; out?: st
     "--setenv",
     "PATH",
     "/usr/bin:/bin",
-    "--setenv",
-    "LIBARCHIVE_PASSPHRASE",
-    NO_PASSPHRASE,
+    ...Object.entries(run.env ?? {}).flatMap(([k, v]) => ["--setenv", k, v]),
     "--chdir",
     "/",
     "--",
-    ...bsdtar,
+    ...argv,
   ];
 }
 
@@ -442,7 +454,7 @@ function failed(r: Extract<RunResult, { ok: false }>, archive: string, stage: st
 const STALE_TMP_MS = 60 * 60_000;
 
 /**
- * Temp dirs (extractions, checker inputs) left by a crash or a killed server; normal runs clean up after themselves.
+ * Temp dirs (extractions, checker inputs, video conversions) left by a crash or a killed server; normal runs clean up after themselves.
  * Also run by the daily cleanup (lib/retention), which passes `measure` to count the bytes freed.
  */
 export async function sweepStaleTmp(
@@ -453,7 +465,7 @@ export async function sweepStaleTmp(
   let removed = 0;
   let bytes = 0;
   for (const name of await readdir(tmpRoot).catch(() => [] as string[])) {
-    if (!/^(archive|checker)-/.test(name)) continue;
+    if (!/^(archive|checker|media)-/.test(name)) continue;
     const p = path.join(tmpRoot, name);
     const st = await lstat(p).catch(() => null);
     if (st?.isDirectory() && now - st.mtimeMs > STALE_TMP_MS) {

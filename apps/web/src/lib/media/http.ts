@@ -85,9 +85,17 @@ export function serveMedia(request: Request, id: string, ctx: MediaContext): Res
     "content-security-policy": "default-src 'none'; sandbox",
     "cross-origin-resource-policy": "same-origin",
     "cache-control": "private, max-age=31536000, immutable",
-    "accept-ranges": "bytes",
-    etag,
   });
+  return fileResponse(request, file, size, headers, etag);
+}
+
+/**
+ * A file on disk as the answer to `request` (rubric media; S47: submission videos): 304 on a matching ETag, 206 for
+ * one byte range (If-Range honoured), 416 past the end, streamed from disk. `headers` carries the type and caching.
+ */
+export function fileResponse(request: Request, file: string, size: number, headers: Headers, etag: string): Response {
+  headers.set("accept-ranges", "bytes");
+  headers.set("etag", etag);
   const inm = request.headers.get("if-none-match");
   if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
     return new Response(null, { status: 304, headers });
