@@ -10,6 +10,7 @@ import { CopyCodeViewer } from "./CopyCodeViewer";
 import { fileUrl } from "./file-url";
 import { ShotImage } from "./ShotImage";
 import type { WsEntry } from "./types";
+import { VideoPlayer } from "./VideoPlayer";
 
 /** Copy review of the open file: who matches it, where, and how to compare. */
 export interface FileCopyInfo {
@@ -19,7 +20,7 @@ export interface FileCopyInfo {
 }
 
 /**
- * Code (line anchors from evidence) or image of one submission file, fetched from the review's file route. A file
+ * Code (line anchors from evidence), image or video of one submission file, fetched from the review's file route. A file
  * that matches other students gets a notice bar and its copied sections highlighted.
  */
 export function SourcePane({
@@ -62,6 +63,7 @@ export function SourcePane({
       </figure>
     );
   }
+  if (entry.kind === "video") return <div className="p-4"><VideoPlayer key={`${entry.path}\0${version}`} base={base} path={entry.path} version={version} size={entry.size} /></div>;
   if (entry.kind === "binary") {
     return (
       <p className="flex items-center gap-2 p-6 text-[0.8125rem] text-ink-2">

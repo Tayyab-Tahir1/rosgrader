@@ -65,7 +65,7 @@ test("the panes resize by dragging or with the keyboard, keep their width after 
 
 test("a screenshot opens full screen: zoom, next / previous, Escape; the gallery shows a fading-in preview", async ({ browser }) => {
   const page = await openStudent(browser);
-  await page.getByRole("tab", { name: /Screenshots/ }).click();
+  await page.getByRole("tab", { name: /Media/ }).click();
   const thumbs = page.getByTestId("screenshot-open");
   await expect(thumbs).toHaveCount(2);
   await expect(thumbs.first().locator("img")).toHaveAttribute("data-loaded", "true");
@@ -89,7 +89,7 @@ test("a screenshot opens full screen: zoom, next / previous, Escape; the gallery
 
 test("file responses carry an ETag: a versioned URL may be kept, and a repeat answers 304 without the bytes", async ({ browser }) => {
   const page = await openStudent(browser);
-  await page.getByRole("tab", { name: /Screenshots/ }).click();
+  await page.getByRole("tab", { name: /Media/ }).click();
   const src = (await page.getByTestId("screenshot-open").first().locator("img").getAttribute("src"))!;
   const full = new URL(src, page.url());
   full.searchParams.delete("w");

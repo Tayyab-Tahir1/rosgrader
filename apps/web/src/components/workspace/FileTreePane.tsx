@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Copy, FileCode2, FileImage, FileQuestion, FileText, Folder } from "lucide-react";
+import { ChevronDown, Copy, FileCode2, FileImage, FileQuestion, FileText, FileVideo, Folder } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { WsEntry } from "./types";
@@ -30,6 +30,7 @@ function build(entries: WsEntry[]): Dir {
 function Icon({ e }: { e: WsEntry }) {
   const cls = "size-3.5 shrink-0 text-ink-3";
   if (e.kind === "image") return <FileImage className={cls} aria-hidden />;
+  if (e.kind === "video") return <FileVideo className={cls} aria-hidden />;
   if (e.kind === "binary") return <FileQuestion className={cls} aria-hidden />;
   if (/\.(py|xml|xacro|urdf|launch|cfg|ya?ml)$/i.test(e.path)) return <FileCode2 className={cls} aria-hidden />;
   return <FileText className={cls} aria-hidden />;
