@@ -67,6 +67,9 @@ preflight() {
   # This only warns; it never installs anything (docs/runbooks/deploy-newpc.md has the apt line).
   command -v "${RG_BSDTAR:-bsdtar}" >/dev/null 2>&1 \
     || echo "install.sh: WARNING: bsdtar is not installed, so .rar/.7z submissions cannot be opened (sudo apt install libarchive-tools)" >&2
+  # Videos no browser plays (AVI, WMV, HEVC…) get an MP4 copy with ffmpeg (S47). Optional: without it they download.
+  command -v "${RG_FFMPEG:-ffmpeg}" >/dev/null 2>&1 \
+    || echo "install.sh: WARNING: ffmpeg is not installed, so videos browsers can't play are not converted (sudo apt install ffmpeg)" >&2
   # The units run `/usr/bin/env node` with PATH=/usr/local/bin:/usr/bin:/bin.
   env -i PATH=/usr/local/bin:/usr/bin:/bin node -v >/dev/null 2>&1 \
     || { echo "install.sh: node is not on the services' PATH (/usr/local/bin:/usr/bin:/bin); install it system-wide" >&2; exit 1; }

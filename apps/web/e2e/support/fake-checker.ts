@@ -5,7 +5,7 @@
  * archive; similarity is high only against byte-identical peers. Loopback only; synthetic data only.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import JSZip from "jszip";
@@ -48,7 +48,10 @@ async function copiedRanges(archive: string, entry: string | undefined): Promise
   }
 }
 
-async function report(taskId: string, submission: string, peers: string[]) {
+async function report(taskId: string, given: string, peers: string[]) {
+  // a multi-file submission arrives as a dir of its files (lib/grades/analysis checkerInput): its zip is the package
+  const zipIn = statSync(given).isDirectory() ? readdirSync(given).find((n) => n.endsWith(".zip")) : null;
+  const submission = zipIn ? path.join(given, zipIn) : given;
   const variant = path.basename(submission).replace(/\.zip$/, "").split("__").pop()!;
   const goldenFile = [path.join(GOLDEN, `${taskId}-${variant}.json`), path.join(GOLDEN, `${taskId}-good.json`)].find(existsSync);
   const golden = goldenFile ? (JSON.parse(readFileSync(goldenFile, "utf8")) as Record<string, { answer: string | null; basis: string; confidence: number }>) : {};
@@ -121,7 +124,8 @@ createServer((req, res) => {
         res.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ detail: "path not found" }));
         return;
       }
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await report(r.task_id, r.submission_path, r.peer_paths)));
+      const answer = JSON.stringify(await report(r.task_id, r.submission_path, r.peer_paths));
+      res.writeHead(200, { "content-type": "application/json" }).end(answer);
     } catch (error) {
       res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ detail: String(error) }));
     }

@@ -146,7 +146,7 @@ A move then also changes the address: update the short link after the import.
 - **Google Chrome** stable (`google-chrome --version`), for the Uni-ID relay.
 - **bubblewrap** and the AppArmor profile, for the checker's sandbox:
   ```bash
-  sudo apt install bubblewrap libarchive-tools
+  sudo apt install bubblewrap libarchive-tools ffmpeg
   sudo cp deploy/apparmor/rosgrader-bwrap /etc/apparmor.d/rosgrader-bwrap
   sudo apparmor_parser -r /etc/apparmor.d/rosgrader-bwrap
   ```

@@ -177,6 +177,13 @@ test("only warns when bsdtar (libarchive-tools) is missing, and never runs apt",
   assert.doesNotMatch(ok.stderr, /bsdtar/, "no warning when bsdtar is there");
 });
 
+test("only warns when ffmpeg is missing, and never runs apt", () => {
+  const sb = sandbox();
+  const res = spawnSync(INSTALL, ["--no-update"], { env: { ...sb.env, RG_FFMPEG: path.join(sb.home, "no-such-ffmpeg") }, encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.match(res.stderr, /WARNING: ffmpeg is not installed.*sudo apt install ffmpeg/);
+});
+
 test("a custom root is written into the units as an absolute path and recorded for the CLIs", () => {
   const sb = sandbox();
   const res = install(sb);

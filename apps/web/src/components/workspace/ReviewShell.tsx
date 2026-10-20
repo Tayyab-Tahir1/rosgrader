@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileCode2, FolderTree, Image as ImageIcon, ScanSearch, Terminal } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileCode2, FolderTree, Images, ScanSearch, Terminal } from "lucide-react";
 import Link from "next/link";
-import { type CSSProperties, type ReactNode, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { CopyPopup } from "@/components/similarity/CopyPopup";
 import { type CompareRequest, MAX_COLUMNS_PEERS, strongestPeers } from "@/components/similarity/types";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ import { SimilarityPanel } from "./SimilarityPanel";
 import { ShotImage } from "./ShotImage";
 import { type FileCopyInfo, SourcePane } from "./SourcePane";
 import { entryFor, type WsAnalysis, type WsEntry, type WsEvidence } from "./types";
+import { VideoPlayer } from "./VideoPlayer";
 
 export interface ReviewShellProps {
   /** `/review/<task>/<student>` — file routes hang off it. */
@@ -51,7 +52,10 @@ export interface ReviewShellProps {
   initialPanes?: PaneSizes;
 }
 
-/** The review workspace: file tree · code / screenshots / build log / similarity · report + grading sheet. */
+/** The review workspace: file tree · code / media (screenshots and videos) / build log / similarity · report + grading sheet. */
+
+const isMedia = (e: WsEntry) => e.kind === "image" || e.kind === "video";
+
 export function ReviewShell(props: ReviewShellProps) {
   const { entries, analysis, onCompare } = props;
   const firstFile = useMemo(() => entries.find((e) => e.flag === "fail") ?? entries.find((e) => /\.py$/.test(e.path)) ?? entries.find((e) => e.kind === "text") ?? null, [entries]);
@@ -67,6 +71,9 @@ export function ReviewShell(props: ReviewShellProps) {
   const [tab, setTab] = useState("code");
   const [jump, setJump] = useState<{ path: string; line: number; seq: number } | null>(null);
   const images = useMemo(() => entries.filter((e) => e.kind === "image"), [entries]);
+  // S47: screen recordings play in the Media tab, next to the screenshots
+  const videos = useMemo(() => entries.filter((e) => e.kind === "video"), [entries]);
+  const mediaPane = useRef<HTMLDivElement>(null);
   const v = props.fileVersion ?? null;
   const shots = useMemo<LightboxImage[]>(
     () => images.map((img) => ({ path: img.path, preview: fileUrl(props.base, img.path, { v, w: 1600 }), full: fileUrl(props.base, img.path, { v }) })),
@@ -155,7 +162,7 @@ export function ReviewShell(props: ReviewShellProps) {
       setJump(null);
       setFile(hit);
       setLine(props.focus.line ?? undefined);
-      setTab(hit.kind === "image" ? "screens" : "code");
+      setTab(isMedia(hit) ? "media" : "code");
       if (hit.kind === "image" && !props.fullSheet) openShot(hit.path);
       // the full sheet hides the code pane: evidence opens in a drawer over it
       if (props.fullSheet) setDrawer(true);
@@ -169,7 +176,7 @@ export function ReviewShell(props: ReviewShellProps) {
     setPicked(true);
     setFile(hit);
     setLine(e.line ?? undefined);
-    setTab(hit.kind === "image" ? "screens" : "code");
+    setTab(isMedia(hit) ? "media" : "code");
     if (hit.kind === "image") openShot(hit.path);
   };
   const select = (e: WsEntry) => {
@@ -177,10 +184,17 @@ export function ReviewShell(props: ReviewShellProps) {
     setPicked(true);
     setFile(e);
     setLine(undefined);
-    setTab(e.kind === "image" ? "screens" : "code");
+    setTab(isMedia(e) ? "media" : "code");
     setFilesOpen(false);
     if (e.kind === "image") openShot(e.path);
   };
+
+  // a video picked in the tree (or from evidence) is scrolled to in the Media tab
+  const videoPath = tab === "media" && file?.kind === "video" ? file.path : null;
+  useEffect(() => {
+    if (!videoPath) return;
+    mediaPane.current?.querySelector(`[data-path="${CSS.escape(videoPath)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [videoPath]);
 
   const filesPane = (
     <>
@@ -255,7 +269,11 @@ export function ReviewShell(props: ReviewShellProps) {
                 <DialogDescription className="sr-only">Evidence for the selected grading-sheet row</DialogDescription>
               </DialogHeader>
               <div className="relative min-h-0 overflow-auto">
-                {file?.kind === "image" ? (
+                {file?.kind === "video" ? (
+                  <div className="p-4">
+                    <VideoPlayer key={`${file.path}\0${v}`} base={props.base} path={file.path} version={v} size={file.size} />
+                  </div>
+                ) : file?.kind === "image" ? (
                   <button type="button" className="block w-full cursor-zoom-in p-4" onClick={() => openShot(file.path)} aria-label={`Open screenshot ${file.path} full screen`}>
                     <ShotImage src={fileUrl(props.base, file.path, { v, w: 1600 })} alt={`Screenshot ${file.path}`} className="w-full object-contain" eager />
                   </button>
@@ -304,8 +322,8 @@ export function ReviewShell(props: ReviewShellProps) {
               <TabsTrigger value="code">
                 <FileCode2 aria-hidden /> Code
               </TabsTrigger>
-              <TabsTrigger value="screens" title="Screenshots">
-                <ImageIcon aria-hidden /> <span className="max-xl:sr-only">Screenshots</span> <span className="font-mono text-xs text-ink-3">{images.length}</span>
+              <TabsTrigger value="media" title="Media: screenshots and videos">
+                <Images aria-hidden /> <span className="max-xl:sr-only">Media</span> <span className="font-mono text-xs text-ink-3">{images.length + videos.length}</span>
               </TabsTrigger>
               <TabsTrigger value="build" title="Build log">
                 <Terminal aria-hidden /> <span className="max-xl:sr-only">Build log</span>
@@ -316,29 +334,46 @@ export function ReviewShell(props: ReviewShellProps) {
               <span className="ml-auto min-w-0 self-center truncate px-2 font-mono text-xs text-ink-3 max-lg:hidden">{tab === "code" ? file?.path : ""}</span>
             </TabsList>
             <TabsContent value="code" className="min-h-0 overflow-hidden">
-              <SourcePane base={props.base} version={v} entry={file && file.kind !== "image" ? file : null} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
+              <SourcePane base={props.base} version={v} entry={file && !isMedia(file) ? file : null} line={line} copy={fileCopy} scrollTo={jump && jump.path === file?.path ? jump : null} />
             </TabsContent>
-            <TabsContent value="screens" className="relative min-h-0 overflow-auto p-4">
-              {images.length === 0 ? (
-                <p className="text-[0.8125rem] text-ink-3">No screenshots in this submission.</p>
+            <TabsContent value="media" ref={mediaPane} className="relative min-h-0 overflow-auto p-4">
+              {images.length + videos.length === 0 ? (
+                <p className="text-[0.8125rem] text-ink-3">No screenshots or videos in this submission.</p>
               ) : (
-                <div className="grid gap-4 xl:grid-cols-2">
-                  {images.map((img, i) => (
-                    <figure key={img.path} className={`min-w-0 border ${file?.path === img.path ? "border-accent" : "border-rule"}`}>
-                      <button
-                        type="button"
-                        className="block w-full cursor-zoom-in transition-opacity hover:opacity-90"
-                        onClick={() => setShot(i)}
-                        aria-label={`Open screenshot ${img.path} full screen`}
-                        data-testid="screenshot-open"
-                      >
-                        <ShotImage src={fileUrl(props.base, img.path, { v, w: 1200 })} alt={`Screenshot ${img.path}`} className="w-full object-contain" eager={i < 2} />
-                      </button>
-                      <figcaption className="truncate border-t border-rule px-2 py-1 font-mono text-xs text-ink-2" title={img.path}>
-                        {img.path}
-                      </figcaption>
-                    </figure>
-                  ))}
+                <div className="grid gap-6">
+                  {videos.length > 0 && (
+                    <section aria-label="Videos" data-testid="media-videos" className="grid gap-3">
+                      {images.length > 0 && <MediaHeading label="Videos" count={videos.length} />}
+                      <div className="grid gap-4 2xl:grid-cols-2">
+                        {videos.map((vid) => (
+                          <VideoPlayer key={`${vid.path}\0${v}`} base={props.base} path={vid.path} version={v} size={vid.size} selected={file?.path === vid.path} />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  {images.length > 0 && (
+                    <section aria-label="Screenshots" className="grid gap-3">
+                      {videos.length > 0 && <MediaHeading label="Screenshots" count={images.length} />}
+                      <div className="grid gap-4 xl:grid-cols-2">
+                        {images.map((img, i) => (
+                          <figure key={img.path} className={`min-w-0 border ${file?.path === img.path ? "border-accent" : "border-rule"}`}>
+                            <button
+                              type="button"
+                              className="block w-full cursor-zoom-in transition-opacity hover:opacity-90"
+                              onClick={() => setShot(i)}
+                              aria-label={`Open screenshot ${img.path} full screen`}
+                              data-testid="screenshot-open"
+                            >
+                              <ShotImage src={fileUrl(props.base, img.path, { v, w: 1200 })} alt={`Screenshot ${img.path}`} className="w-full object-contain" eager={i < 2} />
+                            </button>
+                            <figcaption className="truncate border-t border-rule px-2 py-1 font-mono text-xs text-ink-2" title={img.path}>
+                              {img.path}
+                            </figcaption>
+                          </figure>
+                        ))}
+                      </div>
+                    </section>
+                  )}
                 </div>
               )}
             </TabsContent>
@@ -382,5 +417,13 @@ export function ReviewShell(props: ReviewShellProps) {
         />
       )}
     </div>
+  );
+}
+
+function MediaHeading({ label, count }: { label: string; count: number }) {
+  return (
+    <h3 className="flex items-baseline gap-2 border-b border-rule pb-1 text-xs font-semibold tracking-wide text-ink-2 uppercase">
+      {label} <span className="font-mono font-normal text-ink-3">{count}</span>
+    </h3>
   );
 }

@@ -1185,3 +1185,36 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   - Noted, not changed: with the strict rule a split can be uneven (by design); history loads the course's grades
     per request (class-sized); a regraded app grade lists only the current grader; a Done mark follows the current
     allocation holder.
+
+## 2026-10-20 — S47 Videos in the review's Media tab
+
+- **Asked (user):** "Students will also provide the videos like in mkv or mp4 or any other format. So it should be
+  able to play the videos as well in the screenshots section", and "change the name of the screenshots to something
+  like media". Chosen: play natively, and convert with ffmpeg when installed.
+- **Built:**
+  - Submission entries `.mp4 .m4v .mov .webm .mkv .ogv .avi .wmv .flv .mpg .mpeg .3gp` are `video` (`.ts` stays
+    TypeScript). The workspace tab **Media** (was Screenshots) lists videos, then screenshots; a video picked in the
+    tree or from evidence opens there, highlighted; the full-sheet drawer and the code pane play it too.
+  - `GET /review/<task>/<student>/video?path=…` streams the student's file with byte ranges (seeking), same access as
+    the file route; a video inside the zip is inflated once (one at a time) to `.rosgrader/media/` of the version, at
+    most 200 MB each and 1 GB per version, removed with the version by the daily cleanup. `fileResponse` is shared with
+    rubric media.
+  - The player tries the original when `canPlayType` allows, and otherwise (or on a decode error) POSTs for a playable
+    copy, polling while it is made. `lib/files/video-convert`: ffprobe reads the container and codecs; only real
+    containers are read (MP4/MOV, Matroska/WebM, AVI, ASF, FLV, Ogg, MPEG-PS/TS, each with its own demuxer,
+    `-protocol_whitelist file`); 8-bit 4:2:0 H.264 and AAC/MP3 are copied, the rest re-encoded to H.264/AAC ≤ 1920 px;
+    one conversion at a time (≤ 8 waiting), two threads, niced, 20 min at most; in the bsdtar sandbox (`sandboxWrap`,
+    factored out of `sandboxArgv`), never unwrapped in production. Failures that depend on the file are remembered;
+    a sandbox that doesn't start (checked once) or a busy server backs off 5 minutes. Without ffmpeg the player tries
+    the original and then offers the download.
+  - `deploy/install.sh` warns when ffmpeg is missing; runbooks (deploy-newpc "Videos in submissions", move-server) and
+    CI install it. The e2e fake checker accepts multi-file submissions.
+- **Review (code-reviewer, security-reviewer; no critical), fixed with tests:** unbounded disk from many inflated
+  entries (per-version budget, one inflate at a time); ffmpeg could follow a playlist renamed `.mp4` to local files
+  (container allowlist, forced demuxer, file-only protocol); two polls at once started two conversions, and the
+  backoff clock started at enqueue time; the status GET started work (now a same-origin POST); transient I/O errors
+  were remembered as permanent; 10-bit/4:4:4 H.264 was copied into an unplayable MP4; an audio copy refused with
+  non-H.264 video was not retried; partial writes and writes still pending at close in the inflate; the 304 came
+  before the copy was checked. Noted, not changed: a browser that plays the container but not its audio (AC3 in MKV)
+  plays silently; Playwright's Chromium has no H.264, so the e2e checks MP4s by their bytes and an opt-in run in the
+  installed Chrome (`SCREENSHOTS=1`) plays all three clips.

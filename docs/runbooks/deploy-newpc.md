@@ -68,6 +68,7 @@ Run these on newpc (`ssh newpc`) from a checkout of the repo (any branch or tag;
    ```bash
    sudo apt install python3.12-venv                                   # the checker venv
    sudo apt install libarchive-tools                                  # bsdtar: opens .rar / .7z submissions (S18)
+   sudo apt install ffmpeg                                            # converts videos browsers can't play (S47)
    sudo cp deploy/apparmor/rosgrader-bwrap /etc/apparmor.d/rosgrader-bwrap
    sudo apparmor_parser -r /etc/apparmor.d/rosgrader-bwrap            # lets bwrap use user namespaces
    loginctl enable-linger "$USER"                                     # user services survive logout and start at boot
@@ -147,6 +148,32 @@ files and `ls -a ~/Projects/rosgrader/shared/data/submissions/<task>/<moodle-id>
 - Tags are fetched without `--force`: if a release tag is moved on GitHub, `rosgrader --check/--update` refuses it
   ("cannot fetch tags"). Releases are not GPG-signed.
 - `rosgrader` runs with `umask 077`: releases, backups and the log are private to the user.
+
+
+## Videos in submissions (ffmpeg)
+
+The review's **Media** tab (S47; it was "Screenshots") lists screenshots and videos (`.mp4 .m4v .mov .webm .mkv .ogv
+.avi .wmv .flv .mpg .mpeg .3gp`). A video plays from the student's own file, streamed with byte ranges so seeking
+works; one inside the zip is inflated once (one at a time on the server) to `.rosgrader/media/<key>.<ext>` in the
+submission's version dir, at most 200 MB each and 1 GB per version in all, and removed with the rest of the version
+by the daily cleanup.
+
+What the browser can't play (AVI, WMV, FLV, HEVC, MKV / MOV in some browsers) gets a playable MP4 copy when **ffmpeg** is
+installed (`sudo apt install ffmpeg`): ffprobe reads the container and codecs, and only real video containers are
+read (MP4/MOV, Matroska/WebM, AVI, WMV, FLV, Ogg, MPEG), each with its own demuxer and local files only, so a playlist
+renamed `.mp4` is refused. 8-bit 4:2:0 H.264 is copied as is (seconds); anything else is re-encoded to H.264 / AAC at
+most 1920 px wide: one conversion at a time on the server (at most 8 waiting, then "busy, try again"), two threads,
+`nice -n 10`, at most 20 minutes. The copy is `.rosgrader/media/<key>.play.mp4`; a file that can't be converted is
+remembered as `<key>.failed`. ffmpeg and ffprobe run in the same bwrap + prlimit sandbox as bsdtar (the video bound
+read-only, only a fresh `DATA_DIR/tmp/media-*` dir writable, an empty environment); in production never without it.
+The sandbox is checked once (`ffprobe -version`); if it does not start, the web log gets `video conversion: the
+sandboxed ffprobe did not start` and the video is tried again after 5 minutes. `deploy/install.sh` only **warns**
+when ffmpeg is missing. Without it, a video the browser can't play shows "…the server has no video converter (an
+admin can install ffmpeg)" and its **Download** link. ffmpeg is looked up again every minute, so installing it needs
+no restart.
+
+Check after installing: `ffmpeg -version`, then open a student who submitted an `.avi` or `.mkv`: the Media tab shows
+"Preparing a playable copy…" for a moment, then the player.
 
 ## Backups and restore
 

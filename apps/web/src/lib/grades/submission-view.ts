@@ -12,7 +12,7 @@ export const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
 export const MAX_ENTRIES = 5000;
 export const MAX_VIEW_BYTES = 2 * 1024 * 1024;
 
-export type EntryKind = "text" | "image" | "binary";
+export type EntryKind = "text" | "image" | "video" | "binary";
 
 export interface TreeEntry {
   path: string;
@@ -23,10 +23,13 @@ export interface TreeEntry {
 const JUNK = /(^|\/)(__MACOSX|\.DS_Store|build|install|log|\.git)(\/|$)/;
 const TEXT_EXT = /\.(py|xml|urdf|xacro|launch|yaml|yml|cfg|txt|md|json|toml|ini|sh|cmake|csv|rst|mjcf|sdf|srdf|msg|srv|action|js|ts|c|cc|cpp|h|hpp)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
+/** S47: screen recordings. `.ts` / `.mts` stay text (TypeScript), so MPEG transport streams are not listed here. */
+export const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|ogv|avi|wmv|flv|mpe?g|3gp)$/i;
 const ARCHIVE_EXT = /\.zip$/i;
 
 export function kindOf(name: string): EntryKind {
   if (IMAGE_EXT.test(name)) return "image";
+  if (VIDEO_EXT.test(name)) return "video";
   if (TEXT_EXT.test(name) || !/\.[^/]+$/.test(name) || /(^|\/)(setup\.cfg|package\.xml|CMakeLists\.txt|resource\/[^/]+)$/.test(name)) return "text";
   return "binary";
 }
@@ -217,10 +220,18 @@ export function sniffImage(bytes: Uint8Array): string | null {
   return null;
 }
 
-/** One entry's bytes (≤ `maxBytes`), addressed by the path `listSubmission` returned. */
-export async function readSubmissionEntry(source: SubmissionSource, entryPath: string, maxBytes = MAX_VIEW_BYTES): Promise<{ bytes: Uint8Array; kind: EntryKind; mime: string }> {
+/** Where one entry lives: a loose cached file (`entry` null) or an entry of a cached zip. */
+export interface LocatedEntry {
+  container: { name: string; path: string };
+  /** The entry's path inside the container (the file's own name for a loose file). */
+  inner: string;
+  entry: JSZip.JSZipObject | null;
+}
+
+/** Find the entry `listSubmission` listed under `entryPath`; entry_not_found otherwise. */
+export async function locateSubmissionEntry(source: SubmissionSource, entryPath: string): Promise<LocatedEntry> {
   const wanted = cleanEntryPath(entryPath);
-  if (!wanted) throw new DomainError("entry_not_found", "File not found in the submission");
+  if (!wanted) throw notFound();
   const many = source.files.length > 1;
   for (const f of source.files) {
     let inner = wanted;
@@ -229,18 +240,35 @@ export async function readSubmissionEntry(source: SubmissionSource, entryPath: s
       inner = wanted === f.name ? "" : wanted.slice(f.name.length + 1);
     }
     if (!isZip(f)) {
-      if (wanted === f.name && (await stat(f.path)).size <= maxBytes) return finish(await readFile(f.path), f.name);
+      if (wanted === f.name) return { container: f, inner: f.name, entry: null };
       continue;
     }
     const zip = await loadZip(f);
     const entry = Object.values(zip.files).find((e) => !e.dir && cleanEntryPath(e.name) === inner);
-    if (!entry) continue;
-    if (entrySize(entry) > maxBytes) throw new DomainError("entry_too_large", "The file is too large to show — download the original instead");
-    const bytes = await inflateCapped(entry, maxBytes);
-    if (!bytes) throw new DomainError("entry_too_large", "The file is too large to show — download the original instead");
-    return finish(bytes, inner);
+    if (entry) return { container: f, inner, entry };
   }
-  throw new DomainError("entry_not_found", "File not found in the submission");
+  throw notFound();
+}
+
+/** An entry's uncompressed size: the zip's own claim (a first filter, never a limit) or the loose file's size. */
+export async function locatedSize(at: LocatedEntry): Promise<number> {
+  return at.entry ? entrySize(at.entry) : (await stat(at.container.path)).size;
+}
+
+const notFound = () => new DomainError("entry_not_found", "File not found in the submission");
+const tooLarge = () => new DomainError("entry_too_large", "The file is too large to show — download the original instead");
+
+/** One entry's bytes (≤ `maxBytes`), addressed by the path `listSubmission` returned. */
+export async function readSubmissionEntry(source: SubmissionSource, entryPath: string, maxBytes = MAX_VIEW_BYTES): Promise<{ bytes: Uint8Array; kind: EntryKind; mime: string }> {
+  const at = await locateSubmissionEntry(source, entryPath);
+  if (!at.entry) {
+    if ((await stat(at.container.path)).size > maxBytes) throw notFound();
+    return finish(await readFile(at.container.path), at.inner);
+  }
+  if (entrySize(at.entry) > maxBytes) throw tooLarge();
+  const bytes = await inflateCapped(at.entry, maxBytes);
+  if (!bytes) throw tooLarge();
+  return finish(bytes, at.inner);
 }
 
 function finish(bytes: Uint8Array, name: string): { bytes: Uint8Array; kind: EntryKind; mime: string } {
@@ -250,5 +278,6 @@ function finish(bytes: Uint8Array, name: string): { bytes: Uint8Array; kind: Ent
     return mime ? { bytes, kind, mime } : { bytes, kind: "binary", mime: "application/octet-stream" };
   }
   if (kind === "text") return { bytes, kind, mime: "text/plain; charset=utf-8" };
-  return { bytes, kind, mime: "application/octet-stream" };
+  // a video's bytes download here; it plays from the video route (S47)
+  return { bytes, kind: "binary", mime: "application/octet-stream" };
 }

@@ -4,7 +4,7 @@ import type { MatchedRegion } from "@/lib/checker-client/regions";
 export interface WsEntry {
   path: string;
   size: number;
-  kind: "text" | "image" | "binary";
+  kind: "text" | "image" | "video" | "binary";
   /** A failing (fail) or doubtful (warn) check points into this file. */
   flag?: "fail" | "warn";
 }

@@ -33,7 +33,7 @@ jobs:
       - name: Archive tools and their sandbox
         run: |
           sudo apt-get update
-          sudo apt-get install -y libarchive-tools bubblewrap
+          sudo apt-get install -y libarchive-tools bubblewrap ffmpeg
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Fail here, loudly, if the sandbox cannot start (instead of as a missing element in an e2e test).
       - name: Check the bwrap sandbox starts
