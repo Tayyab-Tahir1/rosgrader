@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.9.0 — 2026-10-20
+
+### Features
+
+- **review:** play submitted videos in a Media tab
+
+### Refactoring
+
+- share the bwrap wrapper and the ranged file response
+
 ## v1.8.0 — 2026-10-16
 
 ### Features
