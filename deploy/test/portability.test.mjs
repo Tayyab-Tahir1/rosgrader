@@ -13,9 +13,9 @@ import { makeSandbox } from "./sandbox.mjs";
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const sha = (rel) => createHash("sha256").update(readFileSync(path.join(REPO, rel))).digest("hex");
 
-describe("frozen files (supervisor rule: the existing units stay byte-identical to d35611f; install.sh to S30's custom root)", () => {
+describe("frozen files (supervisor rule: the existing units stay byte-identical to d35611f; install.sh to S47's ffmpeg warning)", () => {
   const FROZEN = {
-    "deploy/install.sh": "f93f0468e06b6bfdf830005aa07fc60183f36a8c25241454ecb5a736db157c7f",
+    "deploy/install.sh": "339cd8d3bce28049404b6ae68719d45918c21ab89228c2872d42e80a64eb4ab6",
     "deploy/systemd/rosgrader-backup-failed.service": "74eff093417a2d2d551a50a5c3089314120a78acd43ee12e27d1ae4c8fac9bad",
     "deploy/systemd/rosgrader-backup.service": "a9db53fe5dc18a1eec2253b42f868b198f5637643c9368942e37e5bc908452ff",
     "deploy/systemd/rosgrader-backup.timer": "dd61cbe90d1fedd8c67a1e0ec20e621ed175f46f434b8fbb661dd937b631386b",
