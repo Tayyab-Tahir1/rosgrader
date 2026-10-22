@@ -545,7 +545,9 @@ ts_serve() {
     return 0
   fi
   info "NOTICE: Funnel makes ROSGrader reachable from the public internet at https://rosgrader.<tailnet>.ts.net (rosgrader tailscale serve without --funnel keeps it inside the tailnet)"
-  ts funnel --bg 443 || die "tailscale funnel failed (is Funnel allowed for tag:rosgrader in the tailnet policy?)"
+  # Name the target: since Tailscale 1.52 a bare `funnel --bg 443` means "proxy to 127.0.0.1:443" and replaces the
+  # serve mapping above (seen live on 1.102: Funnel answered 502).
+  ts funnel --bg --https=443 "http://127.0.0.1:$WEB_PORT" || die "tailscale funnel failed (is Funnel allowed for tag:rosgrader in the tailnet policy?)"
   info "https://rosgrader.<tailnet>.ts.net now serves 127.0.0.1:$WEB_PORT (funnel on :443)"
 }
 

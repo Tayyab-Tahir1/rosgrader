@@ -213,7 +213,7 @@ case "$*" in *version*) printf '%s\\n  tailscale commit: x\\n' "${version}";; es
     const sock = path.join(sb.root, "shared/tailscale/tailscaled.sock");
     assert.ok(argv.includes(`--socket=${sock} up`) && argv.includes("--hostname=rosgrader"), argv);
     assert.match(argv, /serve --bg --https=443 http:\/\/127\.0\.0\.1:7810/);
-    assert.match(argv, /funnel --bg 443/);
+    assert.match(argv, /funnel --bg --https=443 http:\/\/127\.0\.0\.1:7810/);
     for (const line of argv.trim().split("\n").filter((l) => !/^version/.test(l))) assert.ok(line.startsWith(`--socket=${sock} `), line);
     assert.deepEqual(readdirSync(path.join(sb.root, "shared")).filter((f) => f.startsWith(".")), [], "temp key dir removed");
     assert.match(res.out, /Funnel makes ROSGrader reachable from the public internet at https:\/\/rosgrader\.<tailnet>\.ts\.net/);
@@ -257,7 +257,7 @@ case "$*" in *version*) printf '%s\\n  tailscale commit: x\\n' "${version}";; es
     const argv = sb.log("tailscale.log");
     assert.match(argv, /tailscaled\.sock status/);
     assert.match(argv, /tailscaled\.sock down/);
-    assert.match(argv, /funnel --bg 443/);
+    assert.match(argv, /funnel --bg --https=443 http:\/\/127\.0\.0\.1:7810/);
     writeFileSync(path.join(sb.base, "tailscale.log"), "");
     rmSync(path.join(sb.root, "shared/tailscale/tailscaled.sock"));
     const res = await runTty(sb, ["tailscale", "status"], { env: { RG_TAILSCALE: ts } });
