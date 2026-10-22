@@ -29,6 +29,7 @@ Runs on newpc as systemd user services behind Tailscale Funnel, in safe mode. In
 service account and the go-live checklist: [`docs/runbooks/deploy-newpc.md`](docs/runbooks/deploy-newpc.md),
 [`updates.md`](docs/runbooks/updates.md), [`google-service-account.md`](docs/runbooks/google-service-account.md),
 [`go-live.md`](docs/runbooks/go-live.md). Make a release: `npm run release -- minor` (then push the printed command).
-Deploy tests: `npm run test:deploy` · `npm run test:release`.
+Move to another machine: `rosgrader --server-transfer` there, `rosgrader --server-host` here
+([`move-server.md`](docs/runbooks/move-server.md)). Deploy tests: `npm run test:deploy` · `npm run test:release`.
 
 Designed & built by **Tayyab Tahir** · e.tayyab1024@gmail.com · [github.com/Tayyab-Tahir1](https://github.com/Tayyab-Tahir1)

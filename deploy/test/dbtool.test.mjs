@@ -105,3 +105,22 @@ test("migrate waits for another connection and still switches to WAL (busy_timeo
   assert.equal(check.pragma("journal_mode", { simple: true }), "wal");
   check.close();
 });
+
+test("inventory lists every table with its row count, read-only, sorted by name", () => {
+  const { rel, db } = fresh();
+  tool(rel, "migrate", db);
+  const Database = requireFromWeb("better-sqlite3");
+  const conn = new Database(db);
+  conn.exec(`create table "odd ""name""" (x); insert into "odd ""name""" values (1), (2)`);
+  conn.close();
+  const res = tool(rel, "inventory", db);
+  assert.equal(res.code, 0, res.err);
+  const lines = res.out.split("\n");
+  const names = lines.map((l) => l.split("\t")[0]);
+  assert.deepEqual(names, [...names].sort());
+  assert.ok(lines.includes('odd "name"\t2'), res.out);
+  assert.ok(lines.includes(`__drizzle_migrations\t${JOURNAL_LEVEL}`), res.out);
+  assert.ok(names.includes("users") && !names.some((n) => n.startsWith("sqlite_")));
+  assert.notEqual(tool(rel, "inventory", `${db}.missing`).code, 0);
+  assert.ok(!existsSync(`${db}.missing`), "inventory never creates a database");
+});

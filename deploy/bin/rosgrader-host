@@ -1,0 +1,495 @@
+#!/usr/bin/env bash
+# rosgrader-host — take ROSGrader over on this machine from a `rosgrader --server-transfer` on the old one.
+# Called by `rosgrader --server-host`. Runs from a fresh checkout (git clone --branch <tag> ...) or, on a machine the
+# app was transferred away from, from the installed command. See docs/runbooks/move-server.md "Quick move".
+#
+#   --server-host            check this machine, download the transfer, install, verify, then go live
+#   --server-host --verify   run the checks and the hand-over again after fixing what failed
+#   --server-host --abort    give up here: stop the app, tell the old machine (it can resume), optionally remove it
+#
+# Users only reach this machine once every local check passed: the node (the app's address) starts last.
+# rosgrader-feature: install-root-file (the install root is resolved in rosgrader-transfer-lib)
+set -euo pipefail
+_self=$0
+case $_self in */*) ;; *) _self=$(command -v -- "$_self" || printf '%s' "$_self") ;; esac
+while [ -L "$_self" ]; do
+  _l=$(readlink "$_self")
+  case $_l in /*) _self=$_l ;; *) _self=$(dirname "$_self")/$_l ;; esac
+done
+_dir=$(cd "$(dirname "$_self")" && pwd -P)
+# shellcheck source=rosgrader-transfer-lib
+source "$_dir/rosgrader-transfer-lib"
+HOST_SELF=$_dir/rosgrader-host
+REPO=${RG_REPO:-git@github-rosgrader:$GH_REPO.git}
+DEPLOY_KEY=${RG_DEPLOY_KEY:-$HOME/.ssh/rosgrader_deploy}
+HOST_WAIT=${RG_HOST_WAIT:-3600}
+
+CHECKOUT=""
+if [ -f "$_dir/../install.sh" ] && [ -f "$_dir/../prereqs.sh" ]; then CHECKOUT=$(cd "$_dir/../.." && pwd -P); fi
+
+# Transfer facts, from transfer.json
+TR="" T_ID="" T_TAG="" T_REL="" HOSTID=""
+
+has_data() { [ -L "$CURRENT" ] || [ -e "$DB" ] || [ -n "$(ls -A "$DATA" 2>/dev/null)" ]; }
+
+# A machine the app was transferred away from has the CLI but no checkout: fetch the newest release through the
+# deploy key it kept, and run that copy's rosgrader-host.
+bootstrap() {
+  local tag dir
+  [ -z "$CHECKOUT" ] || return 0
+  [ -z "${RG_HOST_BOOTSTRAPPED:-}" ] || die "the bootstrap copy has no checkout around it"
+  step "fetching the newest release (through this machine's deploy key)"
+  tag=$(git ls-remote --tags "$REPO" 2>/dev/null | sed -n 's#.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -V | tail -n 1)
+  [[ $tag =~ $TAG_RE ]] || fail "no release reachable through $REPO; clone it by hand: git clone https://github.com/$GH_REPO.git ~/rosgrader-src && ~/rosgrader-src/deploy/bin/rosgrader --server-host"
+  dir=$ROOT/.bootstrap/$tag
+  rm -rf -- "${ROOT:?}/.bootstrap"
+  mkdir -p "$ROOT/.bootstrap"
+  git -c advice.detachedHead=false clone --quiet --branch "$tag" "$REPO" "$dir" || fail "cannot clone $tag"
+  ok "$tag"
+  RG_HOST_BOOTSTRAPPED=1 exec "$dir/deploy/bin/rosgrader-host" --server-host "$@"
+}
+
+# The one transfer waiting on GitHub: sets T_REL and TR (transfer.json in $WORK)
+find_transfer() {
+  local list n end=$((SECONDS + 1800))
+  while :; do
+    list=$(list_transfers)
+    n=$(grep -c $'\t1$' <<<"$list" || true)
+    [ "$n" -le 1 ] || die "more than one transfer is waiting on GitHub; cancel the extra ones (rosgrader --server-resume on their machines)"
+    [ "$n" = 1 ] && break
+    [ -n "$list" ] || { spin_end; die "no server transfer is waiting: run rosgrader --server-transfer on the old machine first"; }
+    [ "$SECONDS" -lt "$end" ] || { spin_end; die "the upload has not finished in 30 minutes; check rosgrader --server-status on the old machine"; }
+    spin "the old machine is still uploading"
+    sleep "${RG_POLL_FAST:-5}"
+  done
+  spin_end
+  T_REL=$(grep $'\t1$' <<<"$list" | cut -f1)
+  local a
+  a=$(asset_id "$(assets "$T_REL")" transfer.json)
+  TR=$WORK/transfer.json
+  fetch_asset "$a" "$TR" || die "cannot download transfer.json"
+  [ "$(jget "$TR" 'd.protocol')" = "$PROTOCOL" ] || die "this transfer uses another protocol version; run --server-host from a checkout of $(jget "$TR" 'd.tag' || echo 'its release')"
+  T_ID=$(jget "$TR" 'd.id') && T_TAG=$(jget "$TR" 'd.tag') || die "transfer.json is malformed"
+  [[ $T_ID =~ $ID_RE ]] && [[ $T_TAG =~ $TAG_RE ]] || die "transfer.json is malformed"
+  [ "$(jget "$TR" 'd.node_stopped && d.frozen')" = true ] || die "the old machine did not record that it stopped; refusing"
+  [ "$(jget "$TR" 'Array.isArray(d.parts) && d.parts.length > 0 && d.parts.length < 1000 && d.parts.every((p, i) => p.name === "part-" + String(i).padStart(3, "0") + ".rgx" && Number.isSafeInteger(p.size) && p.size > 0 && /^[0-9a-f]{64}$/.test(p.sha256)) && Number.isSafeInteger(d.node_major)')" = true ] \
+    || die "transfer.json lists malformed parts; refusing"
+}
+
+ask_code() {
+  local typed tries=0 salt
+  salt=$(jget "$TR" 'd.salt') || die "transfer.json has no salt"
+  [[ $salt =~ ^[0-9a-f]{32}$ ]] || die "transfer.json has no valid salt"
+  while [ "$tries" -lt 3 ]; do
+    tries=$((tries + 1))
+    read_line typed "Transfer code (shown on the old machine): " secret
+    if CODE=$(rgx_crypto norm "$typed" 2>/dev/null); then
+      KEY=$(rgx_crypto kdf "$CODE" "$salt" "$ITER")
+      if rgx_crypto macok "$KEY" "check|$T_ID||" "$(jget "$TR" 'd.code_check')"; then typed=""; return 0; fi
+    fi
+    CODE="" KEY=""
+    warn "that is not the code of this transfer"
+  done
+  die "wrong code three times; nothing was changed on this machine"
+}
+
+summary() {
+  local size
+  size=$(jget "$TR" 'd.parts.reduce((s, p) => s + p.size, 0)')
+  row ok "transfer" "$REL_PREFIX$T_ID from $(jget "$TR" 'String(d.source_label)' | tr -d '\000-\037\177'), $(jget "$TR" 'String(d.created)' | tr -d '\000-\037\177')"
+  row ok "release" "$T_TAG, $((size / 1048576)) MB encrypted in $(jget "$TR" 'd.parts.length') part(s)"
+}
+
+# ---- prerequisites ------------------------------------------------------------------------------------------------
+
+prereqs() {
+  local name state found need item level bad=0 missing=() src_build src_relay out
+  src_build=$(jget "$TR" '(d.source_checks.checker || {}).buildAvailable === true' || echo false)
+  src_relay=$(jget "$TR" '(d.source_checks.relay || {}).ok === true' || echo false)
+  heading "Checking this machine"
+  out=$("$CHECKOUT/deploy/prereqs.sh" check) || die "deploy/prereqs.sh check failed"
+  grep -q $'^os\t' <<<"$out" && grep -q $'^node\t' <<<"$out" || die "deploy/prereqs.sh check gave no usable answer"
+  while IFS=$'\t' read -r name state found need item; do
+    level=block
+    case $name in
+      chrome) [ "$src_relay" = true ] || level=warn ;;
+      sandbox | ros) [ "$src_build" = true ] || level=warn ;;
+      tools) level=warn ;;
+    esac
+    if [ "$state" = ok ]; then row ok "$name" "$found"; continue; fi
+    if [ "$level" = block ]; then row bad "$name" "$found (needs $need)"; bad=1; else row warn "$name" "$found (wanted: $need)"; fi
+    [ "$item" != - ] && missing+=("$item")
+  done <<<"$out"
+  local free needk
+  needk=$(($(jget "$TR" 'd.parts.reduce((s, p) => s + p.size, 0)') * 3 / 1024 + 3145728))
+  local where=$ROOT
+  while [ ! -d "$where" ]; do where=$(dirname "$where"); done   # the root may not exist yet
+  free=$(df -Pk "$where" 2>/dev/null | awk 'NR == 2 { print $4 }' || echo 0)
+  if [ "${free:-0}" -ge "$needk" ]; then row ok "disk" "$((free / 1048576)) GB free"; else row bad "disk" "$((free / 1024)) MB free, $((needk / 1024)) MB needed"; bad=1; fi
+  if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | awk '{ print $4 }' | grep -E ':(7810|7790|7791)$' >/dev/null; then
+    row bad "ports" "7810, 7790 or 7791 is already in use"; bad=1
+  fi
+  [ "${#missing[@]}" -gt 0 ] || return "$bad"
+  local answer
+  read_line answer "Install the missing items now with sudo (${missing[*]})? [y/N] "
+  case $answer in
+    y | Y | yes)
+      sudo "$CHECKOUT/deploy/prereqs.sh" install "${missing[@]}" --node-major "$(jget "$TR" 'd.node_major')" || die "installing failed; see above"
+      prereqs ;;
+    *) return "$bad" ;;
+  esac
+}
+
+# ---- install ------------------------------------------------------------------------------------------------------
+
+choose_root() {
+  local r=""
+  if [ -f "$CONF_DIR/root" ]; then return 0; fi
+  if [ -z "${ROSGRADER_ROOT:-}" ]; then
+    read_line r "Install folder [$HOME/ROSGrader]: "
+    ROOT=${r:-$HOME/ROSGrader}
+  fi
+  ROOT=${ROOT%/}
+  [[ $ROOT =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die "the folder may contain only letters, digits and . _ / @ + - (no spaces): $ROOT"
+  export ROSGRADER_ROOT=$ROOT
+  set_paths
+}
+
+claim() {
+  local list others
+  list=$(assets "$T_REL") || die "cannot read the transfer's files"
+  others=$(awk -F'\t' -v me="claim-$HOSTID.json" '$2 ~ /^claim-/ && $2 != me { print $2 }' <<<"$list")
+  if [ -n "$others" ]; then
+    confirm TAKEOVER "Another machine has already started taking this transfer over. Only one may: if it is still installing, stop it first (rosgrader --server-host --abort there)." \
+      || die "not confirmed; nothing was changed"
+  fi
+  [ -n "$(asset_id "$list" "claim-$HOSTID.json")" ] && return 0
+  signal_upload "$T_REL" "claim-$HOSTID.json" "$(signal_json claim "$T_ID" "$HOSTID" "$(sys node -e 'process.stdout.write(JSON.stringify({ label: process.argv[1] }))' "$(hostname -s 2>/dev/null || hostname)")")" \
+    || die "cannot record the claim on GitHub"
+}
+
+install_here() {
+  step "installing the layout, settings, services and the rosgrader command (install.sh)"
+  work_dir
+  ROSGRADER_ROOT=$ROOT ROSGRADER_BASE_URL=$NODE_URL "$CHECKOUT/deploy/install.sh" --no-update >"$WORK/install.log" 2>&1 \
+    || { tail -n 20 "$WORK/install.log" >&2; fail "install.sh failed"; }
+  [ -d "$SHARED" ] && cat "$WORK/install.log" >>"$LOG"
+  ok
+  mkdir -p "$T_DIR" && chmod 700 "$T_DIR"
+  printf 'id=%s\ntag=%s\nrelease_id=%s\nhost=%s\nphase=installed\n' "$T_ID" "$T_TAG" "$T_REL" "$HOSTID" >"$H_STATE"
+}
+
+deploy_key() {
+  local body tries=0 answer
+  step "giving this machine read access to the code (a read-only deploy key)"
+  [ -f "$DEPLOY_KEY.pub" ] || fail "no deploy key at $DEPLOY_KEY.pub (install.sh makes it)"
+  body=$(sys node -e 'process.stdout.write(JSON.stringify({ title: process.argv[1], key: process.argv[2], read_only: true }))' \
+    "$(hostname -s 2>/dev/null || hostname)-readonly-$(date +%Y%m%d)" "$(cat "$DEPLOY_KEY.pub")")
+  api POST /keys -H 'Content-Type: application/json' -d "$body"
+  case $GH_CODE in
+    201) ok "added" ;;
+    422) ok "already registered" ;;
+    *)
+      spin_end
+      printf '\n  The token may not add deploy keys (HTTP %s). Add this key by hand, read-only (leave "Allow write access" off):\n' "$GH_CODE"
+      printf '    https://github.com/%s/settings/keys/new\n    %s\n' "$GH_REPO" "$(cat "$DEPLOY_KEY.pub")"
+      read_line answer "Press Enter once it is added: " ;;
+  esac
+  until git ls-remote --exit-code "$REPO" "refs/tags/$T_TAG" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 4 ] || die "this machine still cannot read $GH_REPO with its deploy key"
+    read_line answer "GitHub does not accept the deploy key yet; press Enter to try again: "
+  done
+}
+
+download() {
+  local list name size sum aid n i=0
+  step "downloading the encrypted copy"
+  spin_end
+  list=$(assets "$T_REL") || die "cannot list the transfer's files"
+  mkdir -p "$T_DIR/in"
+  n=$(jget "$TR" 'd.parts.length')
+  : >"$T_DIR/in.rgx.partial"
+  while IFS=$'\t' read -r name size sum || [ -n "$name" ]; do
+    i=$((i + 1))
+    [[ $name =~ ^part-[0-9]{3}\.rgx$ ]] && [[ $sum =~ ^[0-9a-f]{64}$ ]] && [[ $size =~ ^[0-9]+$ ]] || die "transfer.json lists a bad part"
+    aid=$(asset_id "$list" "$name")
+    [ -n "$aid" ] || die "$name is missing on GitHub"
+    local tries=0
+    while :; do
+      echo "  downloading part $i/$n ($((size / 1048576)) MB)"
+      if fetch_asset "$aid" "$T_DIR/in/$name" progress && [ "$("${SHA256[@]}" "$T_DIR/in/$name" | cut -d' ' -f1)" = "$sum" ]; then break; fi
+      tries=$((tries + 1))
+      [ "$tries" -lt 3 ] || die "$name does not match its checksum after 3 downloads; nothing was restored"
+      warn "$name did not arrive intact; downloading it again"
+    done
+    cat -- "$T_DIR/in/$name" >>"$T_DIR/in.rgx.partial"
+    rm -f -- "$T_DIR/in/$name"
+  done < <(jget "$TR" 'd.parts.map((p) => p.name + "\t" + p.size + "\t" + p.sha256).join("\n")')
+  mv -f -- "$T_DIR/in.rgx.partial" "$T_DIR/in.rgx"
+  rm -rf -- "${T_DIR:?}/in"
+  row ok "download" "$(du -h "$T_DIR/in.rgx" | cut -f1), every part matches its sha256"
+  st_set "$H_STATE" phase downloaded
+}
+
+import_here() {
+  heading "Restoring and starting $T_TAG (the build takes a few minutes)"
+  if ! RG_PASSPHRASE_FD=3 RG_CONFIRM_FD=4 "$CHECKOUT/deploy/bin/rosgrader-move" import "$T_DIR/in.rgx" --keep-manifest "$T_DIR" \
+    3< <(printf '%s\n' "$CODE") 4< <(printf 'MOVED\n'); then
+    if [ -e "$DB" ] && [ -f "$T_DIR/MANIFEST" ]; then
+      # The data is restored; only deploying the release failed. Never import a second time over it.
+      rm -f -- "$T_DIR/in.rgx"
+      st_set "$H_STATE" phase imported
+      die "the data is restored but starting $T_TAG failed. Fix the cause (rosgrader logs), run 'rosgrader --update $T_TAG', then 'rosgrader --server-host --verify'"
+    fi
+    die "the import did not finish and nothing was restored; run rosgrader --server-host again"
+  fi
+  rm -f -- "$T_DIR/in.rgx"
+  st_set "$H_STATE" phase imported
+}
+
+# ---- verification -------------------------------------------------------------------------------------------------
+
+verify_local() {
+  local bad=0 v backup diffs n
+  heading "Verifying before anyone can reach this machine"
+  if "$HERE/rosgrader" status >/dev/null 2>&1; then row ok "services" "web, relay and checker healthy"; else row bad "services" "see 'rosgrader status'"; bad=1; fi
+  v=$(web_version || true)
+  if [ "$v" = "$T_TAG" ]; then row ok "version" "$v"; else row bad "version" "${v:-no answer}, expected $T_TAG"; bad=1; fi
+  backup=$(ls -1t "$BACKUPS"/pre-update-none-to-"$T_TAG"-*.sqlite 2>/dev/null | head -n 1 || true)
+  if [ -f "$T_DIR/INVENTORY" ] && [ -n "$backup" ]; then
+    diffs=$(dbtool "$CURRENT" inventory "$backup" | awk -F'\t' 'NF == 2 { print "table." $1 "=" $2 }' | diff "$T_DIR/INVENTORY" - || true)
+    n=$(wc -l <"$T_DIR/INVENTORY" | tr -d ' ')
+    if [ -z "$diffs" ]; then row ok "database" "all $n tables have exactly the old machine's rows"
+    else row bad "database" "differs from the old machine: $(grep '^[<>]' <<<"$diffs" | head -n 4 | tr '\n' ' ')"; bad=1; fi
+  else
+    row bad "database" "cannot compare (no INVENTORY or no pre-update backup)"; bad=1
+  fi
+  if [ -f "$T_DIR/MANIFEST" ]; then
+    n=$(grep -c '  \./data/' "$T_DIR/MANIFEST" || true)
+    if [ "$n" = 0 ]; then row ok "files" "no files to compare"
+    else
+      # plain -c (GNU and Darwin sha256sum, shasum): one "<path>: OK" line per good file
+      v=$(cd "$SHARED" && grep '  \./data/' "$T_DIR/MANIFEST" | "${SHA256[@]}" -c - 2>&1 || true)
+      if [ "$(grep -c ': OK$' <<<"$v" || true)" = "$n" ]; then row ok "files" "all $n files match their sha256"
+      else row bad "files" "$((n - $(grep -c ': OK$' <<<"$v" || true))) of $n files differ or are missing"; bad=1; fi
+    fi
+  else
+    row bad "files" "no MANIFEST kept from the import"; bad=1
+  fi
+  work_dir
+  local rows
+  if ops_check "$WORK/ops.json" && rows=$(parity "$WORK/ops.json") && [ -n "$rows" ]; then
+    while IFS=$'\t' read -r st name detail; do
+      row "$st" "$name" "$detail"
+      [ "$st" = bad ] && bad=1
+    done <<<"$rows"
+  elif [ -s "$WORK/ops.json" ]; then
+    row bad "connections" "the answer of GET /healthz/ops could not be compared"; bad=1
+  else
+    row bad "connections" "GET /healthz/ops failed"; bad=1
+  fi
+  return "$bad"
+}
+
+# parity OPS_JSON — rows comparing this machine's connections with what worked on the old one
+parity() {
+  sys node -e '
+const fs = require("fs");
+const [opsF, trF, dataDir, nodeUrl] = process.argv.slice(1);
+const o = JSON.parse(fs.readFileSync(opsF, "utf8"));
+const s = JSON.parse(fs.readFileSync(trF, "utf8")).source_checks || {};
+const rows = [];
+const r = (st, name, detail) => rows.push([st, name, detail].join("\t"));
+const was = (path) => path.split(".").reduce((v, k) => (v == null ? v : v[k]), s);
+r(o.dataDir === dataDir ? "ok" : "bad", "data dir", o.dataDir === dataDir ? dataDir : `the app uses ${o.dataDir}, not ${dataDir}`);
+r(o.baseUrl === nodeUrl ? "ok" : "bad", "address", o.baseUrl === nodeUrl ? nodeUrl : `ROSGRADER_BASE_URL is ${o.baseUrl}`);
+const need = was("moodle.decryptable") || 0;
+r(o.moodle.decryptable >= need ? "ok" : "bad", "secret key", `${o.moodle.decryptable} of ${o.moodle.connections} Moodle tokens readable` + (o.moodle.decryptable >= need ? "" : ` (the old machine read ${need}): the secret key did not move`));
+const state = (now, before, okWord, name, what) => {
+  if (now === okWord) r("ok", name, what);
+  else if (before === okWord) r("bad", name, `${now} here, worked on the old machine`);
+  else r("warn", name, `${now} (also not working on the old machine)`);
+};
+state(o.moodle.live, was("moodle.live"), "ok", "Moodle", "the stored token works");
+state(o.mail.verify, was("mail.verify"), "ok", "mail", "SMTP login works (nothing sent)");
+if (o.google.configured || was("google.readable")) state(o.google.readable ? "ok" : "unreadable", was("google.readable") ? "ok" : "no", "ok", "Google key", "readable");
+r(o.relay.ok ? "ok" : "bad", "relay", o.relay.ok ? "healthy" : "not answering");
+r(o.checker.ok ? "ok" : "bad", "checker", o.checker.ok ? "healthy" : "not answering");
+state(o.checker.buildAvailable ? "ok" : "no build", was("checker.buildAvailable") ? "ok" : "no", "ok", "builds", "ROS 2 sandbox builds available");
+if (o.microsoft.configured) r("ok", "Microsoft sign-in", "redirect URI unchanged: " + o.microsoft.redirectUri);
+process.stdout.write(rows.join("\n") + "\n");' "$1" "$TR" "$DATA" "$NODE_URL"
+}
+
+go_live() {
+  local bad=0 v code end s
+  heading "Going live: starting the app's own address here"
+  # The old machine may have cancelled meanwhile (--server-resume deletes the release and starts its node again).
+  local list
+  list=$(assets "$T_REL") || die "the transfer is gone from GitHub: the old machine cancelled. Do not start the node here; run rosgrader --server-host --abort"
+  [ -z "$(asset_id "$list" "aborted-$HOSTID.json")" ] || die "this machine has aborted this transfer"
+  step "starting the rosgrader node"
+  sctl enable --now rosgrader-tailscaled >/dev/null || fail "could not start rosgrader-tailscaled"
+  end=$((SECONDS + 90))
+  while :; do
+    node_online && v=0 || v=$?
+    [ "$v" = 0 ] || [ "$v" = 2 ] || [ "$SECONDS" -ge "$end" ] && break
+    [ "$v" = 3 ] && { "$CHECKOUT/deploy/bin/rosgrader-move" tailscale serve --funnel >/dev/null 2>&1 || true; }
+    sleep 2
+  done
+  case $v in
+    0) ok "$NODE_HOST online, Funnel on" ;;
+    2) fail "the node came up under another name; is another machine still running it?" ;;
+    *) fail "the node is not online with Funnel; see 'rosgrader tailscale status'" ;;
+  esac
+  work_dir
+  code=$(public_get /healthz "$WORK/pub")
+  if [ "$code" = 200 ] && [ "v$(jget "$WORK/pub" 'd.version' 2>/dev/null | sed 's/^v//')" = "$T_TAG" ]; then row ok "public address" "$NODE_URL answers with $T_TAG"
+  else row bad "public address" "HTTP $code from $NODE_URL"; bad=1; fi
+  code=$(public_get /login /dev/null)
+  case $code in 200 | 302 | 307) row ok "sign-in page" "HTTP $code" ;; *) row bad "sign-in page" "HTTP $code"; bad=1 ;; esac
+  s=$(short_link)
+  case $s in
+    ok) row ok "short link" "$SHORT_URL -> $NODE_URL" ;;
+    none) row warn "short link" "$SHORT_URL did not answer from here; check it in a browser" ;;
+    *) row bad "short link" "$SHORT_URL points at ${s#elsewhere }; repoint it to $NODE_URL/"; bad=1 ;;
+  esac
+  return "$bad"
+}
+
+handover() {
+  local list a end
+  heading "Handing over"
+  step "taking a first backup here"
+  "$HERE/rosgrader" backup >/dev/null || fail "rosgrader backup failed"
+  ok
+  step "deleting the encrypted copy from GitHub"
+  list=$(assets "$T_REL") || fail "cannot list the transfer's files"
+  for a in $(awk -F'\t' '$2 ~ /^part-[0-9]{3}\.rgx$/ { print $1 }' <<<"$list"); do
+    api DELETE "/releases/assets/$a"
+    [ "$GH_CODE" = 204 ] || [ "$GH_CODE" = 404 ] || fail "HTTP $GH_CODE"
+  done
+  ok
+  a=$(asset_id "$list" verified.json)
+  if [ -n "$a" ]; then
+    # Only this machine's own verification counts: never go on from another claimant's.
+    fetch_asset "$a" "$WORK/verified.json" && [ "$(signal_ok "$WORK/verified.json" verified "$T_ID" || true)" = "$HOSTID" ] \
+      || die "another machine has already verified this transfer; stop the app here (rosgrader --server-host --abort is refused now: run 'systemctl --user disable --now rosgrader-tailscaled rosgrader.target')"
+  else
+    signal_upload "$T_REL" verified.json "$(signal_json verified "$T_ID" "$HOSTID" "{\"tag\":\"$T_TAG\"}")" || die "cannot record the verification on GitHub; run rosgrader --server-host --verify"
+  fi
+  st_set "$H_STATE" phase verified
+  row ok "verified" "the old machine now removes its copy"
+  end=$((SECONDS + HOST_WAIT))
+  while :; do
+    if list=$(assets "$T_REL"); then
+      [ -n "$(asset_id "$list" removed.json)" ] && break
+    elif [ $? = 2 ]; then
+      break
+    fi
+    if [ "$SECONDS" -ge "$end" ]; then
+      spin_end
+      row warn "old machine" "has not confirmed yet; it removes its copy and the GitHub release when it next checks"
+      rm -f -- "$H_STATE"
+      return 0
+    fi
+    spin "waiting for the old machine to remove its copy"
+    sleep "${RG_POLL_FAST:-5}"
+  done
+  spin_end
+  row ok "old machine" "its copy is removed"
+  delete_release "$T_REL" || warn "could not delete the temporary release $REL_PREFIX$T_ID; delete it on GitHub"
+  row ok "GitHub" "temporary release deleted"
+  rm -f -- "$H_STATE" "$T_DIR/MANIFEST" "$T_DIR/INVENTORY"
+}
+
+finish_text() {
+  cat <<TEXT
+
+ROSGrader $T_TAG now runs on this machine at $NODE_URL (and $SHORT_URL).
+  - Check it in a browser: sign in, open a recently graded student.
+  - Revoke the GitHub token you used (https://github.com/settings/personal-access-tokens).
+  - Remove the bootstrap checkout if you made one: rm -rf ~/rosgrader-src
+  - To move it again later: rosgrader --server-transfer here, rosgrader --server-host there.
+TEXT
+}
+
+abort_here() {
+  local a
+  # After verified.json the old machine removes its copy: aborting here as well would lose both.
+  [ "$(st_get "$H_STATE" phase)" != verified ] || die "this machine has verified the transfer and the old copy is being removed; the app lives here now"
+  a=$(asset_id "$(assets "$T_REL")" verified.json)
+  [ -z "$a" ] || die "the transfer is already verified; the old machine removes its copy, so the app must stay here"
+  heading "Aborting the takeover on this machine"
+  step "stopping ROSGrader and the node here"
+  sctl disable --now rosgrader-tailscaled >/dev/null 2>&1 || true
+  sctl stop rosgrader.target >/dev/null 2>&1 || true
+  ok
+  [ -n "$(asset_id "$(assets "$T_REL")" "aborted-$HOSTID.json")" ] \
+    || signal_upload "$T_REL" "aborted-$HOSTID.json" "$(signal_json aborted "$T_ID" "$HOSTID")" || die "cannot record the abort on GitHub"
+  row ok "old machine" "told: it can start again with rosgrader --server-resume"
+  if has_data && confirm REMOVE "Remove the data, settings and releases imported here? (The old machine still has everything.)"; then
+    do_wipe
+    row ok "removed" "this machine's copy"
+  fi
+  rm -f -- "$H_STATE"
+}
+
+cmd_host() {
+  local mode=${1:-} phase=""
+  case $mode in
+    "" | --verify | --abort) ;;
+    -h | --help) sed -n '6,8p' "$HOST_SELF" | sed 's/^# */  /'; return 0 ;;
+    *) die "usage: rosgrader --server-host [--verify|--abort]" ;;
+  esac
+  trap cleanup EXIT
+  bootstrap "$@"
+  work_dir
+  heading "ROSGrader server host: this machine takes the app over"
+  ask_token
+  if [ "$(st_get "$H_STATE" phase)" = verified ] && ! grep -q $'\t'"$REL_PREFIX$(st_get "$H_STATE" id)"$'\t' <<<"$(list_transfers)"; then
+    # Crashed after the hand-over, and the old machine has finished meanwhile.
+    T_TAG=$(st_get "$H_STATE" tag)
+    rm -f -- "$H_STATE" "$T_DIR/MANIFEST" "$T_DIR/INVENTORY"
+    finish_text
+    return 0
+  fi
+  find_transfer
+  summary
+  ask_code
+  HOSTID=$(host_id "$T_ID")
+  [ "$HOSTID" != "$(jget "$TR" 'd.source_hostid')" ] || die "this is the machine the transfer comes from"
+  [ -f "$H_STATE" ] && [ "$(st_get "$H_STATE" id)" = "$T_ID" ] && phase=$(st_get "$H_STATE" phase)
+  if [ "$mode" = --abort ]; then abort_here; return 0; fi
+  if [ "$mode" = --verify ]; then
+    case $phase in imported | downloaded | verified) ;; *) die "nothing to verify yet: run rosgrader --server-host" ;; esac
+  fi
+  case $phase in
+    "")
+      has_data && die "this machine already runs ROSGrader (or holds its data). Use a fresh machine, or remove it first."
+      choose_root
+      prereqs || die "fix the items marked above (or install them), then run rosgrader --server-host again"
+      confirm HOST "ROSGrader $T_TAG will be installed in $ROOT and take over from the old machine." || die "not confirmed; nothing was changed"
+      claim
+      install_here
+      deploy_key
+      download
+      import_here ;;
+    installed) claim; deploy_key; download; import_here ;;
+    downloaded)
+      claim
+      if [ -e "$DB" ] && [ -f "$T_DIR/MANIFEST" ]; then st_set "$H_STATE" phase imported   # restored by an earlier run
+      else [ -f "$T_DIR/in.rgx" ] || download; import_here; fi ;;
+  esac
+  t_lock
+  verify_local || die "fix the items marked above, then run: rosgrader --server-host --verify (the app is not reachable yet; the old machine keeps everything)"
+  go_live || die "fix the items marked above, then run: rosgrader --server-host --verify (the old machine keeps everything until this passes)"
+  handover
+  finish_text
+}
+
+case ${1:-} in
+  --server-host) shift; log "run: host $*"; cmd_host "$@" ;;
+  -h | --help | help) sed -n '6,8p' "$HOST_SELF" | sed 's/^# */  /' ;;
+  *) sed -n '6,8p' "$HOST_SELF" | sed 's/^# */  /' >&2; exit 2 ;;
+esac

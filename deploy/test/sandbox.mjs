@@ -50,6 +50,7 @@ level() { sed -n 's/^level=//p' "$1" 2>/dev/null || echo 0; }
 case "$op" in
   level) if [ -f "$1" ]; then level "$1"; else echo 0; fi ;;
   backup) if [ -e "${base}/FAIL_BACKUP" ]; then echo "disk full" >&2; exit 1; fi; cp "$1" "$2" ;;
+  inventory) [ -f "$1" ] || { echo "database not found" >&2; exit 1; }; printf 'grades\t%s\n' "$(grep -c . "$1")" ;;
   migrate) n=$(grep -c '"tag"' "$WEBDIR/drizzle/meta/_journal.json")
     # A test can make migrate land on the wrong level (a broken release).
     if [ -f "${base}/MIGRATE_TO" ]; then n=$(cat "${base}/MIGRATE_TO"); fi

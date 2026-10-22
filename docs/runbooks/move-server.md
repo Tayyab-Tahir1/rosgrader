@@ -1,14 +1,124 @@
 # Moving ROSGrader to another machine, and its stable address
 
-ROSGrader moves with one export and one import. The archive holds the database, the files in `shared/data`, the
-env file and the state of the app's own Tailscale node `rosgrader`. The node moves with it, so the address
-`https://rosgrader.tail7ead09.ts.net` stays the same.
+ROSGrader moves with two commands: `rosgrader --server-transfer` on the machine that runs it now, and
+`rosgrader --server-host` on the new one. In between, the app travels as one encrypted archive: the database, the files
+in `shared/data`, the env file, the Google key and the state of the app's own Tailscale node `rosgrader`. The node
+moves with it, so the address `https://rosgrader.tail7ead09.ts.net` (and the short link `https://rosgrader.s.gy/ee`
+that points at it) stays the same.
 
-**Every newpc and new-machine step below is for you (Tayyab) to run.** Nothing here was run on newpc by an agent.
-Steps marked *sudo* or *admin console* can only be done by you.
+**Every step below is for you (Tayyab) to run.** Agents never run these on lab or newpc. Steps marked *sudo* or
+*admin console* can only be done by you.
 
 Related: [deploy-newpc.md](deploy-newpc.md) (layout, first install), [updates.md](updates.md) (update, rollback,
 locks), [`link-page/README.md`](../../link-page/README.md) (short link).
+
+## Quick move (two commands)
+
+### One time first: give the app its own address (`rosgrader --server-adopt`)
+
+Until this is done, the app answers on the machine's own name (lab: `https://lab.tail7ead09.ts.net`), which cannot
+move. Run this once on the machine that runs ROSGrader now. The app keeps running.
+
+1. *Admin console*: do steps 1–3 of [Admin console](#1-admin-console-you-at-httpslogintailscalecomadmin) below (tag,
+   Funnel for the tag, a one-time auth key, no old `rosgrader` machine).
+2. On the machine: `rosgrader --server-adopt`. It asks you to type `READY`, starts `rosgrader-tailscaled`, asks for the
+   auth key (hidden), turns Funnel on, checks `https://rosgrader.tail7ead09.ts.net/healthz` **from the internet**, then
+   switches `ROSGRADER_BASE_URL` to it and restarts the app. **Everyone signs in again once** (cookies belong to an
+   address).
+3. *Short.io*: edit `rosgrader.s.gy/ee` and set its destination to `https://rosgrader.tail7ead09.ts.net/`. The command
+   waits up to 15 minutes until the link points there.
+4. If Sign in with Microsoft is set up, it prints the new redirect URI to add to the app registration.
+
+`rosgrader --server-adopt --undo` goes back to the previous address. If Funnel does not work on the node, see
+[Fallback](#fallback-if-funnel-does-not-work-on-the-userspace-node). Leave the machine's own old Funnel for the app in
+place for a few days; remove it later with `tailscale funnel --https=443 off` (never touch `:8443`).
+
+### What you need
+
+- **A GitHub token**: a fine-grained personal access token at
+  <https://github.com/settings/personal-access-tokens/new>, *Repository access: only* `Tayyab-Tahir1/rosgrader`,
+  *Contents: Read and write*, expiry 7 days. Optional: *Administration: Read and write*, so the new machine can add
+  its own read-only deploy key (without it, the command prints the key and you paste it on GitHub). The same token
+  works on both machines; it is typed at a hidden prompt and never stored, except as described below. Revoke it after
+  the move.
+- **The new machine**: Ubuntu 22.04 or 24.04, the user account that will run ROSGrader, and `sudo` for installing
+  what is missing (the command offers it).
+
+### 1. On the old machine: `rosgrader --server-transfer`
+
+1. It checks this machine: release, services, locks, disk, that the app serves from its own node with Funnel, that
+   `ROSGRADER_BASE_URL` is the node's address, and that the short link points there.
+2. It asks for the token, then for `TRANSFER`. **From here ROSGrader is down** until the new machine has taken over
+   (typically 10–20 minutes: upload, build, download, checks).
+3. It stops the node first, then the app, and disables both, so a reboot cannot start them again.
+4. It counts the rows of every table, packs and encrypts everything with a random **transfer code**, and uploads it
+   in parts (progress bars) to a **draft release** `rosgrader-transfer-<id>`. Drafts are visible only to people with
+   write access, create no git tag, and deleting a draft really deletes its files.
+5. It prints the transfer code **once** (6 groups of 5 characters) and the commands for the new machine. Write the
+   code down.
+6. It starts a background watcher (`rosgrader-transfer-watch`, up to 72 h) and shows its status. You may close the
+   terminal or press Ctrl-C: the watcher keeps waiting. `rosgrader --server-status` shows where it is, and
+   `rosgrader --server-transfer` shows it again. While it waits, the token sits in a 0600 file in
+   `shared/transfer/`, deleted when the watcher ends.
+
+`--detach` skips the status display. `--replace` deletes an older transfer that is still on GitHub.
+
+### 2. On the new machine: `rosgrader --server-host`
+
+A fresh machine (the repository is private, so git asks for your GitHub username and the token as the password):
+
+```bash
+git clone --branch vX.Y.Z https://github.com/Tayyab-Tahir1/rosgrader.git ~/rosgrader-src
+~/rosgrader-src/deploy/bin/rosgrader --server-host
+```
+
+A machine the app was transferred **away** from (it kept the command and its deploy key) only needs
+`rosgrader --server-host`.
+
+1. It asks for the token, finds the transfer and asks for the **transfer code**. A wrong code is refused before
+   anything changes (3 tries).
+2. It checks this machine and shows a table: Ubuntu, Node ≥ 20.9 (system-wide), Python ≥ 3.10 with venv, git/curl/
+   openssl, Tailscale ≥ 1.60, Chrome, bubblewrap + AppArmor profile, ROS 2 Jazzy, ffmpeg/bsdtar, linger, disk, ports.
+   Chrome, the sandbox and ROS are required only if they worked on the old machine. For what is missing it offers
+   `sudo deploy/prereqs.sh install …` (apt, NodeSource, Google, Tailscale and ROS repositories), then checks again.
+3. After the install folder (asked before the table; default `~/ROSGrader`) it asks for `HOST`, runs `install.sh --no-update`, adds the
+   read-only deploy key, downloads the parts (each one checked against its sha256) and imports them: the database,
+   files, settings and node state are restored, the release is built, migrated and started.
+4. **Checks before anyone can reach it** (the node is still off). Every table must have exactly the old machine's row
+   count, every file must match its sha256, and the services must be healthy on the right version. Also: data dir,
+   address, the secret key (stored Moodle tokens can be decrypted), Moodle, SMTP login, Google key, relay, checker and
+   builds. Something that worked on the old machine must work here; something that was already broken there is only
+   a warning.
+5. It starts the node and checks `https://rosgrader.tail7ead09.ts.net` from the internet (`/healthz` with the right
+   version, `/login`) and the short link.
+6. It takes a backup, deletes the encrypted parts from GitHub, posts `verified.json` and waits for the old machine.
+   The old machine's watcher removes its copy only after checking again that nothing runs there and that the public
+   address answers with the transferred release. Then it deletes the draft release, and both machines print a summary.
+
+If a check fails, nothing is handed over and the old machine keeps everything. Fix the cause, then run
+`rosgrader --server-host --verify`. To give up instead, run `rosgrader --server-host --abort` (it tells the old machine
+and offers to remove what was imported here; type `REMOVE`), then `rosgrader --server-resume` on the old machine.
+
+### What the old machine keeps, and moving back
+
+After the move, the old machine has **no data, settings, backups, releases or node state** left. It keeps the
+`rosgrader` commands, the (disabled) unit files, `repo.git`, the deploy key and its ssh alias, and the install root
+record. So the same two commands move the app back: `rosgrader --server-transfer` on the new machine, then
+`rosgrader --server-host` on the old one. `shared/transfer-last` records when it left and for which machine.
+
+### Cancel, status, and what each failure leaves behind
+
+| Situation | What to do |
+|---|---|
+| Changed your mind before the new machine started | `rosgrader --server-resume` on the old machine: deletes the release and starts the app again. |
+| The new machine started but failed | `rosgrader --server-host --abort` there, then `rosgrader --server-resume` on the old one. (`--server-resume` alone asks you to type `CANCEL`.) |
+| The upload was interrupted | Run `rosgrader --server-transfer` again: the app stays stopped and the upload starts over with a new code. |
+| The download or import was interrupted | Run `rosgrader --server-host` again on the new machine: it continues where it stopped. |
+| Nobody took over within 72 h | The app stays stopped on the old machine. `rosgrader --server-transfer` waits again; `rosgrader --server-resume` cancels. |
+| After the new machine verified | `--server-resume` is refused: the app lives on the new machine. Move it back with a new transfer. |
+| The new machine verified, then died for good | `rosgrader --server-resume --force` on the old machine (only while the address does not answer; type `RESUME`). Grades saved on the new machine after the move are not on the old one. |
+
+`rosgrader --update` is refused on the old machine while a transfer is in progress, and `rosgrader status` says so.
 
 ## What moves
 
@@ -18,6 +128,11 @@ locks), [`link-page/README.md`](../../link-page/README.md) (short link).
 | `data/`: submissions, media, everything in `shared/data` except the live DB files and `tmp/` | `shared/backups/`: take the ones you need by hand |
 | `env`: `~/.config/rosgrader/env` (secrets, settings) | the deploy key: the new machine gets its own |
 | `tailscale/`: the `rosgrader` node's state (its identity), without the socket | the machine's own Tailscale node and the old `:8443` Funnel |
+| `conf/google-sa.json`: the Google key, if `~/.config/rosgrader/google-sa.json` exists; import puts it in the new config dir and points `GOOGLE_SA_JSON` at it | |
+| `INVENTORY` (server transfer only): the row count of every table, compared on the new machine | |
+
+An archive made by v1.10.0 or newer may hold `conf/google-sa.json` (and `INVENTORY`); a `rosgrader-move` from before
+v1.10.0 refuses such members, so import with a checkout at the archive's release or newer.
 | `VERSION`: release tag + git sha; `MANIFEST`: sha256 of every file | |
 
 On import, the env's **instance keys** (`DATA_DIR`, `CHECKER_DATA_ROOT`, `CHECKER_PORT`, `CHECKER_URL`,
@@ -136,7 +251,10 @@ tag, or the Tailscale version is too old. Fix those first. If Funnel still fails
 
 A move then also changes the address: update the short link after the import.
 
-## Move: step by step
+## Manual move (fallback)
+
+The step-by-step flow the two commands automate. Use it when GitHub is not an option (the archive is then copied
+with `scp`).
 
 ### Prerequisites on the new machine (you, sudo)
 
