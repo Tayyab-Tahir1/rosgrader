@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.10.1 — 2026-10-22
+
+### Fixes
+
+- point Funnel at the web port, not at local port 443
+
 ## v1.10.0 — 2026-10-22
 
 ### Features
