@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.10.0 — 2026-10-22
+
+### Features
+
+- move the server with rosgrader --server-transfer / --server-host
+
 ## v1.9.0 — 2026-10-20
 
 ### Features
