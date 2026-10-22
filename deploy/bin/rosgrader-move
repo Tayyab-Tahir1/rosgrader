@@ -3,7 +3,9 @@
 # Called by `rosgrader export|import|tailscale`; see docs/runbooks/move-server.md.
 #
 #   export [--out FILE]                    stop web briefly, write one encrypted archive (DB, data, env, node state)
+#          [--frozen] [--inventory FILE]   (rosgrader --server-transfer: web already stopped and left stopped; INVENTORY)
 #   import FILE [--force] [--no-tailscale] restore such an archive after `install.sh --no-update`, then deploy it
+#          [--keep-manifest DIR]           (rosgrader --server-host: keep MANIFEST and INVENTORY for its checks)
 #   tailscale up|serve [--funnel] | status|down   the "rosgrader" node run by rosgrader-tailscaled.service
 #
 # Archive format (.rgx): `age -p` output when age is installed, otherwise one header line
@@ -12,7 +14,8 @@
 # openssl's own random salt). Encrypt-then-MAC: the HMAC-SHA256 covers the whole ciphertext, with a key derived
 # separately (PBKDF2-SHA256, 600000 rounds, the independent random macsalt), and is checked before any decryption.
 # Secrets (passphrase, auth key) are read from the terminal only, never from argv or the environment; tests pass a
-# file descriptor number in RG_PASSPHRASE_FD / RG_CONFIRM_FD instead (that forces the openssl format).
+# file descriptor number in RG_PASSPHRASE_FD / RG_CONFIRM_FD instead (that forces the openssl format). The server
+# transfer (rosgrader-transfer / rosgrader-host) uses the same fds, so its archives are always in the openssl format.
 set -euo pipefail
 set +x
 umask 077
@@ -41,6 +44,7 @@ CLEANUP_LOCK=$SHARED/cleanup.lock
 TS_DIR=$SHARED/tailscale
 SOCK=$TS_DIR/tailscaled.sock
 ENV_FILE=$CONF_DIR/env
+GOOGLE_KEY=$CONF_DIR/google-sa.json   # where docs/runbooks/google-service-account.md puts the key GOOGLE_SA_JSON names
 SYSTEMCTL=${RG_SYSTEMCTL:-systemctl}
 TAILSCALE=${RG_TAILSCALE:-tailscale}
 AGE=${RG_AGE:-age}
@@ -84,7 +88,7 @@ sctl() { "$SYSTEMCTL" --user "$@"; }
 
 usage() {
   echo "Usage: rosgrader export|import|tailscale ..."
-  sed -n '5,7p' "$SELF" | sed 's/^# */  /'
+  sed -n '5,9p' "$SELF" | sed 's/^# */  /'
 }
 
 cleanup() {
@@ -245,13 +249,16 @@ copy_entries() {
 }
 
 cmd_export() {
-  local out="" outdir cur n hdr salt mac size
+  local out="" outdir cur n hdr salt mac size frozen=0 inventory=""
   while [ $# -gt 0 ]; do
     case $1 in
       --out) out=${2:?--out needs a file}; shift 2 ;;
+      --frozen) frozen=1; shift ;;
+      --inventory) inventory=${2:?--inventory needs a file}; shift 2 ;;
       *) die "export: unknown argument '$1' (usage: rosgrader export [--out FILE])" ;;
     esac
   done
+  if [ -n "$inventory" ]; then [ -f "$inventory" ] && [ ! -L "$inventory" ] || die "--inventory: $inventory is not a regular file"; fi
   preflight
   cur=$(current_version)
   [ -n "$cur" ] || die "nothing is deployed here; nothing to export"
@@ -262,6 +269,10 @@ cmd_export() {
   [ ! -L "$out" ] && [ ! -e "$out" ] || die "$out already exists (or is a symlink); choose a new file"
   outdir=$(dirname "$out")
   [ -d "$outdir" ] && [ -w "$outdir" ] || die "cannot write to $outdir"
+  # --frozen: the server transfer stopped the whole app itself and keeps it stopped until the new machine took over.
+  if [ "$frozen" = 1 ] && [ "$(sctl is-active rosgrader-web 2>/dev/null || true)" = active ]; then
+    die "--frozen: rosgrader-web is still running; nothing was exported"
+  fi
   take_lock export
 
   if use_age; then
@@ -277,16 +288,24 @@ cmd_export() {
 
   STAGE=$(mktemp -d "$SHARED/.export.XXXXXX")
   mkdir -p "$STAGE/p/db" "$STAGE/p/data"
-  info "stopping rosgrader-web for a consistent copy"
-  sctl stop rosgrader-web || die "could not stop rosgrader-web; nothing was exported"
-  WEB_STOPPED=1
+  if [ "$frozen" = 0 ]; then
+    info "stopping rosgrader-web for a consistent copy"
+    sctl stop rosgrader-web || die "could not stop rosgrader-web; nothing was exported"
+    WEB_STOPPED=1
+  fi
   dbtool "$RELEASES/$cur" backup "$DB" "$STAGE/p/db/rosgrader.sqlite" || die "database backup failed; nothing was exported"
   copy_entries "$DATA" "$STAGE/p/data" || die "copying $DATA failed; nothing was exported"
   cp -- "$ENV_FILE" "$STAGE/p/env"
   if [ -d "$TS_DIR" ]; then copy_entries "$TS_DIR" "$STAGE/p/tailscale" || die "copying $TS_DIR failed"; fi
-  sctl start rosgrader-web || warn "could not start rosgrader-web again: run 'systemctl --user start rosgrader-web'"
-  WEB_STOPPED=0
-  info "rosgrader-web is running again; packing and encrypting"
+  if [ -f "$GOOGLE_KEY" ] && [ ! -L "$GOOGLE_KEY" ]; then mkdir -p "$STAGE/p/conf" && cp -- "$GOOGLE_KEY" "$STAGE/p/conf/google-sa.json"; fi
+  if [ -n "$inventory" ]; then cp -- "$inventory" "$STAGE/p/INVENTORY"; fi
+  if [ "$frozen" = 0 ]; then
+    sctl start rosgrader-web || warn "could not start rosgrader-web again: run 'systemctl --user start rosgrader-web'"
+    WEB_STOPPED=0
+    info "rosgrader-web is running again; packing and encrypting"
+  else
+    info "packing and encrypting (ROSGrader stays stopped)"
+  fi
 
   n=$(find "$STAGE/p" ! -type f ! -type d | wc -l | tr -d ' ')
   if [ "$n" != 0 ]; then
@@ -358,7 +377,7 @@ check_listing() {
     case $name in /*) die "the archive contains an absolute path; refusing it" ;; esac
     case "/$name/" in */../*) die "the archive contains a '..' path; refusing it" ;; esac
     name=${name#./}
-    case $name in "" | . | VERSION | MANIFEST | env | db | db/ | db/rosgrader.sqlite | data | data/* | tailscale | tailscale/*) ;;
+    case $name in "" | . | VERSION | MANIFEST | INVENTORY | env | db | db/ | db/rosgrader.sqlite | data | data/* | tailscale | tailscale/* | conf | conf/ | conf/google-sa.json) ;;
       *) die "the archive contains an unexpected member; refusing it" ;; esac
   done < <(tar -tf "$tarf")
 }
@@ -400,11 +419,12 @@ write_env() {
 }
 
 cmd_import() {
-  local file="" force=0 tailscale=1 x tag sha aside="" restore_ts=0 code=0 key
+  local file="" force=0 tailscale=1 x tag sha aside="" restore_ts=0 code=0 key keep="" line
   while [ $# -gt 0 ]; do
     case $1 in
       --force) force=1; shift ;;
       --no-tailscale) tailscale=0; shift ;;
+      --keep-manifest) keep=${2:?--keep-manifest needs a directory}; shift 2 ;;
       -*) die "import: unknown option '$1' (usage: rosgrader import FILE [--force] [--no-tailscale])" ;;
       *) [ -z "$file" ] || die "import takes one file"; file=$1; shift ;;
     esac
@@ -413,6 +433,7 @@ cmd_import() {
   [ -n "$file" ] || die "usage: rosgrader import FILE [--force] [--no-tailscale]"
   [ -f "$file" ] && [ ! -L "$file" ] || die "$file is not a regular file"
   [ -f "$ENV_FILE" ] || die "no $ENV_FILE yet: run deploy/install.sh --no-update on this machine first"
+  if [ -n "$keep" ]; then [ -d "$keep" ] && [ ! -L "$keep" ] || die "--keep-manifest: $keep is not a directory"; fi
   if has_data; then
     [ "$force" = 1 ] || die "this machine already has data (a deployment, a database or files in $DATA). Use --force to replace it."
     confirm REPLACE "This REPLACES the deployment, database, files and env on this machine (the old ones are moved to $SHARED/replaced-*)." \
@@ -440,6 +461,13 @@ cmd_import() {
   [[ $sha =~ ^([0-9a-f]{4,40}|unknown)$ ]] || sha=unknown
   parse_archived_env "$x/env" >"$STAGE/env.merged"
   for key in $DROPPED; do info "not imported: $key"; done
+  # The Google key file moves with the env: point GOOGLE_SA_JSON at its place in this machine's config dir.
+  if [ -f "$x/conf/google-sa.json" ] && grep -q '^GOOGLE_SA_JSON=.*/google-sa\.json$' "$STAGE/env.merged"; then
+    while IFS= read -r line || [ -n "$line" ]; do   # not sed: the path may hold characters sed treats specially
+      case $line in GOOGLE_SA_JSON=*) printf 'GOOGLE_SA_JSON=%s\n' "$GOOGLE_KEY" ;; *) printf '%s\n' "$line" ;; esac
+    done <"$STAGE/env.merged" >"$STAGE/env.google"
+    mv -f -- "$STAGE/env.google" "$STAGE/env.merged"
+  fi
 
   if [ -d "$x/tailscale" ]; then
     if [ "$tailscale" = 1 ]; then
@@ -465,11 +493,19 @@ cmd_import() {
     mkdir -p "$aside"
     [ -d "$DATA" ] && mv -- "$DATA" "$aside/data"
     cp -p -- "$ENV_FILE" "$aside/env"
+    if [ -f "$GOOGLE_KEY" ]; then cp -p -- "$GOOGLE_KEY" "$aside/google-sa.json"; fi
     if [ "$restore_ts" = 1 ] && [ -d "$TS_DIR" ]; then mv -- "$TS_DIR" "$aside/tailscale"; fi
     rm -f -- "$CURRENT" "$ROOT/previous"
     info "the old data is kept in $aside (delete it once the import is verified)"
   fi
   write_env "$STAGE/env.merged"
+  if [ -f "$x/conf/google-sa.json" ]; then
+    cp -- "$x/conf/google-sa.json" "$GOOGLE_KEY.import.tmp" && chmod 600 "$GOOGLE_KEY.import.tmp" && mv -f -- "$GOOGLE_KEY.import.tmp" "$GOOGLE_KEY"
+  fi
+  if [ -n "$keep" ]; then
+    cp -- "$x/MANIFEST" "$keep/MANIFEST" && chmod 600 "$keep/MANIFEST"
+    if [ -f "$x/INVENTORY" ]; then cp -- "$x/INVENTORY" "$keep/INVENTORY" && chmod 600 "$keep/INVENTORY"; fi
+  fi
   mkdir -p "$DATA"
   chmod 700 "$SHARED" "$DATA"
   if [ -d "$x/data" ]; then cp -Rp -- "$x/data/." "$DATA/"; fi

@@ -215,6 +215,6 @@ The `&&` chain matters: if saving the current database fails, nothing is deleted
 ## Everyday commands
 
 `rosgrader status` (units, health, backups, the last daily cleanup, disk) · `rosgrader logs [web|relay|checker] [-f]` ·
-`rosgrader backup` · `rosgrader --version` · `rosgrader export` / `import` / `tailscale` ([move-server.md](move-server.md)) ·
+`rosgrader backup` · `rosgrader --version` · `rosgrader --server-transfer` / `--server-host` / `export` / `import` / `tailscale` ([move-server.md](move-server.md)) ·
 `rosgrader recover` / `unlock` (after a crashed update, see [updates.md](updates.md)).
 Never run `playwright install`, never put secrets in unit files, never expose the service ports directly.

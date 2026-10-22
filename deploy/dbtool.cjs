@@ -4,6 +4,7 @@
 //   node dbtool.cjs <release-dir> level   <db>          prints the number of applied migrations (0 if none)
 //   node dbtool.cjs <release-dir> migrate <db>          applies pending migrations, prints the new level
 //   node dbtool.cjs <release-dir> backup  <db> <dest>   consistent single-file copy (WAL included); never overwrites
+//   node dbtool.cjs <release-dir> inventory <db>        read-only: "<table>\t<rows>" for every table, sorted by name
 "use strict";
 
 const fs = require("node:fs");
@@ -11,7 +12,7 @@ const path = require("node:path");
 const { createRequire } = require("node:module");
 
 function usage(message) {
-  process.stderr.write(`dbtool: ${message}\nusage: dbtool.cjs <release-dir> level|migrate <db> | backup <db> <dest>\n`);
+  process.stderr.write(`dbtool: ${message}\nusage: dbtool.cjs <release-dir> level|migrate|inventory <db> | backup <db> <dest>\n`);
   process.exit(2);
 }
 
@@ -63,6 +64,18 @@ async function backup(file, target) {
   }
 }
 
+// S48: what a server transfer must bring across unchanged (rosgrader --server-transfer / --server-host compare it).
+function inventory(file) {
+  if (!fs.existsSync(file)) throw new Error(`database not found: ${file}`);
+  const db = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    const tables = db.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name").all();
+    return tables.map(({ name }) => `${name}\t${db.prepare(`select count(*) as n from "${name.replace(/"/g, '""')}"`).get().n}\n`).join("");
+  } finally {
+    db.close();
+  }
+}
+
 async function main() {
   if (op === "level") {
     process.stdout.write(`${level(dbPath)}\n`);
@@ -71,6 +84,8 @@ async function main() {
     process.stdout.write(`${level(dbPath)}\n`);
   } else if (op === "backup") {
     await backup(dbPath, dest);
+  } else if (op === "inventory") {
+    process.stdout.write(inventory(dbPath));
   } else {
     usage(`unknown operation '${op}'`);
   }

@@ -1,0 +1,578 @@
+#!/usr/bin/env bash
+# rosgrader-transfer — hand ROSGrader over to another machine through a temporary, encrypted draft GitHub release.
+# Called by `rosgrader --server-transfer|--server-status|--server-resume|--server-adopt`; the new machine runs
+# `rosgrader --server-host` (rosgrader-host). Shared code and the protocol: rosgrader-transfer-lib.
+#
+#   --server-adopt [--undo]        one-time: serve the app from its own Tailscale node, so its address moves with it
+#   --server-transfer [--replace] [--detach]  stop the app, upload it encrypted, wait for the new machine, remove it here
+#   --server-status                what a transfer on this machine is doing
+#   --server-resume [--force]      cancel a transfer: delete the upload and start the app here again
+# rosgrader-feature: install-root-file (the install root is resolved in rosgrader-transfer-lib)
+set -euo pipefail
+SELF=$0
+case $SELF in */*) ;; *) SELF=$(command -v -- "$SELF" || printf '%s' "$SELF") ;; esac
+while [ -L "$SELF" ]; do
+  link=$(readlink "$SELF")
+  case $link in /*) SELF=$link ;; *) SELF=$(dirname "$SELF")/$link ;; esac
+done
+# shellcheck source=rosgrader-transfer-lib
+source "$(cd "$(dirname "$SELF")" && pwd -P)/rosgrader-transfer-lib"
+
+# ---- old machine: --server-adopt ------------------------------------------------------------------------------------
+
+cmd_adopt() {
+  local undo=0 cur prev v
+  case ${1:-} in --undo) undo=1 ;; "") ;; *) die "usage: rosgrader --server-adopt [--undo]" ;; esac
+  cur=$(current_version)
+  [ -n "$cur" ] || die "nothing is deployed here"
+  [ -f "$ENV_FILE" ] || die "no env file at $ENV_FILE"
+  trap cleanup EXIT
+  t_lock
+  if [ "$undo" = 1 ]; then
+    prev=$(cat "$SHARED/adopt-prev-base-url" 2>/dev/null || true)
+    [[ $prev =~ ^https://[A-Za-z0-9.:-]+$ ]] || die "no saved address to go back to ($SHARED/adopt-prev-base-url)"
+    step "switching ROSGRADER_BASE_URL back to $prev"
+    set_env_key ROSGRADER_BASE_URL "$prev"
+    sctl restart rosgrader.target && wait_web 120 || fail "the app did not come back; see 'rosgrader status'"
+    ok
+    step "stopping the rosgrader node"
+    "$HERE/rosgrader-move" tailscale down >/dev/null 2>&1 || true
+    sctl disable --now rosgrader-tailscaled >/dev/null 2>&1 || true
+    ok
+    rm -f -- "$SHARED/adopt-prev-base-url"
+    info "back on $prev. Point $SHORT_URL there again if you changed it."
+    return 0
+  fi
+
+  heading "ROSGrader: give the app its own address, $NODE_URL (one time; the app keeps running)"
+  v=$("$TAILSCALE" version 2>/dev/null | head -n 1 | tr -d ' ' || true)
+  [[ $v =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] && ver_ge "$v" 1.60.0 || die "tailscale ${v:-?} is too old or missing: 1.60 or newer is needed"
+  cat >&2 <<TEXT
+Before you go on, in the Tailscale admin console (https://login.tailscale.com/admin):
+  1. Access controls: "tagOwners": { "tag:rosgrader": ["autogroup:admin"] } and
+     "nodeAttrs": [ { "target": ["tag:rosgrader"], "attr": ["funnel"] } ]  (merge, do not replace).
+  2. Settings > Keys > Generate auth key: reusable off, ephemeral off, pre-approved on, tag tag:rosgrader.
+  3. Machines: remove any old machine called "rosgrader" (otherwise the new one becomes rosgrader-1).
+TEXT
+  confirm READY "Done with the admin console?" || die "not confirmed; nothing was changed"
+
+  step "starting the rosgrader node (rosgrader-tailscaled)"
+  sctl enable --now rosgrader-tailscaled >/dev/null || fail "could not start rosgrader-tailscaled"
+  local end=$((SECONDS + 60))
+  while [ ! -S "$SOCK" ] && [ -z "${RG_TAILSCALE:-}" ] && [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+  ok
+  node_online && v=0 || v=$?
+  if [ "$v" = 1 ]; then
+    echo "Paste the auth key (tskey-auth-...) at the prompt below." >&2
+    "$HERE/rosgrader-move" tailscale up --funnel || die "tailscale up failed; see above"
+    node_online && v=0 || v=$?
+  fi
+  [ "$v" = 2 ] && die "the node is not called ${NODE_HOST%%.*}: remove the old 'rosgrader' machine in the admin console, rename this one to 'rosgrader', then run --server-adopt again"
+  if [ "$v" = 3 ]; then "$HERE/rosgrader-move" tailscale serve --funnel >/dev/null || die "turning Funnel on failed"; node_online || die "Funnel is still off on the node"; fi
+  [ "$v" = 1 ] && die "the node is not online; check 'rosgrader tailscale status'"
+  row ok "node" "$NODE_HOST online, Funnel on :443"
+
+  step "checking $NODE_URL from the internet"
+  work_dir
+  local code
+  code=$(public_get /healthz "$WORK/pub")
+  [ "$code" = 200 ] || fail "HTTP $code: Funnel does not reach the app yet (see 'Fallback if Funnel does not work' in docs/runbooks/move-server.md)"
+  ok
+
+  prev=$(env_value ROSGRADER_BASE_URL)
+  if [ "$prev" != "$NODE_URL" ]; then
+    step "switching ROSGRADER_BASE_URL to $NODE_URL (everyone signs in again once)"
+    [ -n "$prev" ] && printf '%s\n' "$prev" >"$SHARED/adopt-prev-base-url"
+    set_env_key ROSGRADER_BASE_URL "$NODE_URL"
+    sctl reset-failed rosgrader-web rosgrader-relay rosgrader-checker >/dev/null 2>&1 || true
+    sctl restart rosgrader.target && wait_web 120 || fail "the app did not come back; undo with: rosgrader --server-adopt --undo"
+    ok
+  fi
+  if ops_check "$WORK/ops.json" && [ "$(jget "$WORK/ops.json" 'd.microsoft.configured' 2>/dev/null)" = true ]; then
+    row warn "Microsoft sign-in" "add $(jget "$WORK/ops.json" 'd.microsoft.redirectUri') as a redirect URI in the app registration"
+  fi
+  echo
+  echo "Now point the short link at the new address: in Short.io, edit $SHORT_URL and set its destination to"
+  echo "  $NODE_URL/"
+  local end=$((SECONDS + ${RG_ADOPT_WAIT:-900})) s
+  while :; do
+    s=$(short_link)
+    [ "$s" = ok ] && break
+    if [ "$SECONDS" -ge "$end" ]; then spin_end; row warn "short link" "still ${s#elsewhere }; repoint it (--server-transfer checks it)"; break; fi
+    spin "waiting for $SHORT_URL to point at $NODE_URL ($s)"
+    sleep "${RG_POLL_FAST:-5}"
+  done
+  spin_end
+  [ "$s" = ok ] && row ok "short link" "$SHORT_URL -> $NODE_URL"
+  echo
+  info "the app's address is now $NODE_URL; it moves with every rosgrader --server-transfer."
+  echo "Later, once you are sure: remove this machine's own old Funnel for the app (tailscale funnel --https=443 off;"
+  echo "never touch :8443). Undo everything with: rosgrader --server-adopt --undo"
+}
+
+# ---- old machine: --server-transfer ---------------------------------------------------------------------------------
+
+preflight_source() {
+  local cur v bad=0 s need free
+  heading "Checking this machine"
+  cur=$(current_version)
+  if [[ $cur =~ $TAG_RE ]]; then row ok "release" "$cur"; else row bad "release" "nothing deployed (${cur:-none})"; bad=1; fi
+  if "$HERE/rosgrader" status >/dev/null 2>&1; then row ok "services" "web, relay and checker healthy"; else row bad "services" "not all healthy: see 'rosgrader status'"; bad=1; fi
+  if [ -d "$LOCK" ]; then row bad "update lock" "an update is running or was interrupted"; bad=1; fi
+  if [ -d "$CLEANUP_LOCK" ] && v=$(sed -n 's/^pid=//p' "$CLEANUP_LOCK/state" 2>/dev/null | head -n 1) && [[ $v =~ ^[0-9]+$ ]] && kill -0 "$v" 2>/dev/null; then
+    row bad "daily cleanup" "running (pid $v); try again in a minute"; bad=1
+  fi
+  need=$(($(du -sk "$DATA" 2>/dev/null | cut -f1 || echo 0) * 22 / 10 + 1048576))
+  free=$(df -Pk "$SHARED" | awk 'NR == 2 { print $4 }')
+  if [ "${free:-0}" -ge "$need" ]; then row ok "disk" "$((free / 1048576)) GB free"; else row bad "disk" "$((free / 1024)) MB free, $((need / 1024)) MB needed"; bad=1; fi
+  if [ "$(sctl is-active rosgrader-tailscaled 2>/dev/null || true)" = active ] && node_online; then
+    row ok "own address" "$NODE_HOST online, Funnel on"
+  else
+    row bad "own address" "the app does not serve from its own node yet: run 'rosgrader --server-adopt' once"; bad=1
+  fi
+  work_dir
+  if ops_check "$WORK/ops.json"; then
+    if [ "$(jget "$WORK/ops.json" 'd.baseUrl')" = "$NODE_URL" ]; then row ok "ROSGRADER_BASE_URL" "$NODE_URL"; else row bad "ROSGRADER_BASE_URL" "$(jget "$WORK/ops.json" 'd.baseUrl'), not $NODE_URL: run 'rosgrader --server-adopt'"; bad=1; fi
+    [ "$(jget "$WORK/ops.json" 'd.dataDir')" = "$DATA" ] || { row bad "data dir" "the app uses $(jget "$WORK/ops.json" 'd.dataDir'), not $DATA"; bad=1; }
+    cp -- "$WORK/ops.json" "$WORK/source-ops.json"
+  else
+    row bad "connections check" "GET /healthz/ops failed (release older than v1.10.0?)"; bad=1
+  fi
+  s=$(short_link)
+  case $s in
+    ok) row ok "short link" "$SHORT_URL -> $NODE_URL" ;;
+    none) row warn "short link" "$SHORT_URL did not answer (checked again on the new machine)" ;;
+    *) row bad "short link" "$SHORT_URL points at ${s#elsewhere }; repoint it to $NODE_URL/"; bad=1 ;;
+  esac
+  v=$(env_value GOOGLE_SA_JSON)
+  if [ -n "$v" ] && [ "$v" != "$GOOGLE_KEY" ]; then row bad "Google key" "GOOGLE_SA_JSON must be $GOOGLE_KEY to move with the app"; bad=1; fi
+  [ "$bad" = 0 ] || die "fix the items marked above, then run rosgrader --server-transfer again"
+}
+
+source_inventory() { # INVENTORY: table.<name>=<rows> for every table of the frozen database
+  dbtool "$CURRENT" inventory "$DB" >"$T_DIR/INVENTORY.raw" || return 1
+  awk -F'\t' 'NF == 2 { print "table." $1 "=" $2 }' "$T_DIR/INVENTORY.raw" >"$T_DIR/INVENTORY"
+  rm -f -- "$T_DIR/INVENTORY.raw"
+  [ -s "$T_DIR/INVENTORY" ]
+}
+
+freeze() {
+  step "stopping ROSGrader here (the node first, so the address is never served twice)"
+  sctl disable --now rosgrader-tailscaled >/dev/null || fail "could not stop rosgrader-tailscaled; nothing else was changed"
+  sctl disable --now rosgrader-backup.timer >/dev/null 2>&1 || true
+  sctl disable rosgrader.target >/dev/null 2>&1 || true   # no automatic start at a reboot while the new machine takes over
+  sctl stop rosgrader.target >/dev/null || fail "could not stop rosgrader.target"
+  local u end=$((SECONDS + 60))
+  for u in rosgrader-web rosgrader-relay rosgrader-checker; do
+    while [ "$(sctl is-active "$u" 2>/dev/null || true)" = active ]; do
+      [ "$SECONDS" -lt "$end" ] || fail "$u does not stop"
+      sleep 1
+    done
+  done
+  ok
+}
+
+# Resume: the app here starts again, exactly as before the transfer.
+unfreeze() {
+  sctl enable rosgrader.target >/dev/null 2>&1 || true
+  sctl enable --now rosgrader-backup.timer >/dev/null 2>&1 || true
+  sctl reset-failed rosgrader-web rosgrader-relay rosgrader-checker >/dev/null 2>&1 || true
+  sctl start rosgrader.target || return 1
+  sctl enable --now rosgrader-tailscaled >/dev/null 2>&1 || return 1
+}
+
+write_transfer_json() { # write_transfer_json OUT ID TAG SALT CHECK HOSTID PARTS_TSV SOURCE_OPS
+  local sha node_major
+  sha=$(git -C "$RELEASES/$3" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  node_major=$(sys node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+  sys node -e '
+const fs = require("fs");
+const [out, id, tag, sha, major, label, salt, check, hostid, parts, opsFile, build] = process.argv.slice(1);
+let checks = {};
+try { checks = JSON.parse(fs.readFileSync(opsFile, "utf8")); } catch {}
+const doc = {
+  protocol: 1, id, tag, sha, node_major: Number(major), created: new Date().toISOString(), source_label: label,
+  source_hostid: hostid, salt, iter: 600000, code_check: check, node_stopped: true, frozen: true, funnel: true,
+  parts: parts.trim().split("\n").map((l) => { const [name, size, sha256] = l.split("\t"); return { name, size: Number(size), sha256 }; }),
+  source_checks: { ...checks, buildRequired: build === "1" },
+};
+fs.writeFileSync(out, JSON.stringify(doc, null, 2) + "\n");' "$1" "$2" "$3" "$sha" "$node_major" "$(hostname -s 2>/dev/null || hostname)" "$4" "$5" "$6" "$7" "$8" \
+    "$( [ "$(jget "$8" 'd.checker.buildAvailable' 2>/dev/null || true)" = true ] && echo 1 || echo 0)"
+}
+
+start_watch() {
+  local args=() name
+  # The watcher runs a copy: the wipe removes the releases this file may live in.
+  cp -- "$SELF" "$T_DIR/rosgrader-transfer" && cp -- "$HERE/rosgrader-transfer-lib" "$T_DIR/rosgrader-transfer-lib"
+  chmod 700 "$T_DIR/rosgrader-transfer" "$T_DIR/rosgrader-transfer-lib"
+  (umask 077 && printf '%s\n' "$TOKEN" >"$T_DIR/token")
+  for name in ROSGRADER_ROOT RG_CONF_DIR RG_SYSTEMCTL RG_TAILSCALE RG_GH_API RG_GH_UPLOADS RG_GH_REPO RG_NODE_URL RG_SHORT_URL \
+    RG_DOH_URL RG_PUBLIC_URL RG_WEB_HEALTH RG_POLL RG_WAIT_SECONDS RG_SYS_PATH RG_MACHINE_ID; do
+    [ -n "${!name:-}" ] && args+=("--setenv=$name=${!name}")
+  done
+  [ -n "${ROSGRADER_ROOT:-}" ] || args+=("--setenv=ROSGRADER_ROOT=$ROOT")
+  sctl reset-failed "$WATCH_UNIT" >/dev/null 2>&1 || true
+  "$SYSTEMD_RUN" --user --quiet --collect "--unit=$WATCH_UNIT" -p "RuntimeMaxSec=$WAIT_SECONDS" -p UMask=0077 \
+    -p "ExecStopPost=/bin/rm -f $T_DIR/token" "${args[@]}" -- "$T_DIR/rosgrader-transfer" _watch \
+    || die "could not start the background watcher ($WATCH_UNIT)"
+  st_set "$T_STATE" phase waiting
+}
+
+print_code() {
+  local tag=$1
+  printf '\n  ┌─────────────────────────────────────────────────────────┐\n'
+  printf '  │  Transfer code:  %-38s │\n' "$CODE"
+  printf '  └─────────────────────────────────────────────────────────┘\n'
+  cat <<TEXT
+  Write it down now: it is shown only this once, and the new machine asks for it.
+
+On the new machine (Ubuntu 22.04 or 24.04), as the user that will run ROSGrader:
+    git clone --branch $tag https://github.com/$GH_REPO.git ~/rosgrader-src
+    ~/rosgrader-src/deploy/bin/rosgrader --server-host
+  (git asks for your GitHub username and, as the password, the same token.)
+  A machine that ran ROSGrader before and was transferred away from only needs:  rosgrader --server-host
+
+TEXT
+}
+
+# follow — show what the watcher does until it finishes (Ctrl-C only stops watching)
+follow() {
+  local phase="" note host
+  trap 'spin_end; echo; echo "The transfer goes on in the background. Check it with: rosgrader --server-status"; exit 0' INT
+  while [ -f "$T_STATE" ]; do
+    phase=$(st_get "$T_STATE" phase)
+    host=$(st_get "$T_STATE" host)
+    note=$(st_get "$T_STATE" note)
+    case $phase in
+      waiting) spin "waiting for the new machine${host:+ (claimed by $host)}${note:+: $note}" ;;
+      verified | wiping) spin "the new machine is verified; removing the copy here${note:+ ($note)}" ;;
+      aborted) spin_end; info "the new machine aborted the transfer. Start the app here again with: rosgrader --server-resume"; return 0 ;;
+      wait-expired) spin_end; die "nobody took the app over in time. Run rosgrader --server-transfer to wait again, or rosgrader --server-resume" ;;
+      *) spin "$phase" ;;
+    esac
+    if [ "$(sctl is-active "$WATCH_UNIT" 2>/dev/null || true)" != active ] && [ -z "${RG_NO_WATCH_CHECK:-}" ] && [ -f "$T_STATE" ]; then
+      spin_end; die "the background watcher stopped (phase $phase). Run rosgrader --server-transfer again to restart it"
+    fi
+    sleep "${RG_POLL_FAST:-5}"
+  done
+  spin_end
+  info "transfer finished: the app runs on the new machine, and the copy here was removed."
+}
+
+cmd_transfer() {
+  local replace=0 detach=0 phase id rel line cur salt check hostid parts="" i=0 p name size sum tries transfers
+  for a in "$@"; do
+    case $a in
+      --replace) replace=1 ;;
+      --detach) detach=1 ;;
+      *) die "usage: rosgrader --server-transfer [--replace] [--detach]" ;;
+    esac
+  done
+  trap cleanup EXIT
+  work_dir
+  phase=$(st_get "$T_STATE" phase)
+  case $phase in
+    uploaded | waiting | verified | wiping)
+      t_lock
+      if [ "$(sctl is-active "$WATCH_UNIT" 2>/dev/null || true)" != active ]; then ask_token; start_watch; fi
+      rm -rf -- "${T_DIR:?}/lock"; T_LOCK_HELD=0
+      [ "$detach" = 1 ] || follow
+      return ;;
+    wait-expired | aborted)
+      t_lock
+      [ "$phase" = aborted ] && die "the new machine aborted. Start the app here again with: rosgrader --server-resume"
+      ask_token
+      st_set "$T_STATE" created "$(date +%s)"
+      start_watch
+      rm -rf -- "${T_DIR:?}/lock"; T_LOCK_HELD=0
+      [ "$detach" = 1 ] || follow
+      return ;;
+  esac
+
+  heading "ROSGrader server transfer: this machine hands the app over"
+  if [ -z "$phase" ]; then
+    preflight_source
+  else
+    info "an earlier transfer stopped while '$phase'; the app is still stopped here. Starting the upload again."
+  fi
+  t_lock
+  ask_token
+  transfers=$(list_transfers)
+  while IFS=$'\t' read -r rel line _; do
+    [ -n "$rel" ] || continue
+    [ "$rel" = "$(st_get "$T_STATE" release_id)" ] && continue
+    [ "$line" = "$REL_PREFIX$(st_get "$T_STATE" id)" ] && continue   # ours, created before its id was recorded
+    [ "$replace" = 1 ] || die "another server transfer ($line) is waiting on GitHub. Cancel it on its machine (rosgrader --server-resume), or use --replace to delete it"
+    delete_release "$rel" || die "could not delete $line"
+    info "deleted the older transfer $line"
+  done <<<"$transfers"
+  if [ -z "$phase" ]; then
+    echo
+    echo "ROSGrader stops here now and stays stopped. Users see it again once the new machine has taken over:"
+    echo "the upload, then the install on the new machine, typically 10-20 minutes in all."
+    confirm TRANSFER "Nothing is deleted here until the new machine is verified." || die "not confirmed; nothing was changed"
+  fi
+
+  if [ -n "$(st_get "$T_STATE" release_id)" ]; then delete_release "$(st_get "$T_STATE" release_id)" || true; fi
+  while IFS=$'\t' read -r rel line _; do
+    [ "$line" = "$REL_PREFIX$(st_get "$T_STATE" id)" ] && { delete_release "$rel" || true; }
+  done <<<"$transfers"
+  rm -rf -- "${T_DIR:?}/parts" "$T_DIR/out.rgx" "$T_DIR/INVENTORY" "$T_DIR/signal.key"
+  id=$(openssl rand -hex 6)
+  cur=$(current_version)
+  printf 'id=%s\ntag=%s\nphase=freezing\ncreated=%s\n' "$id" "$cur" "$(date +%s)" >"$T_STATE"
+  [ -f "$WORK/source-ops.json" ] && cp -- "$WORK/source-ops.json" "$T_DIR/source-ops.json"
+  freeze
+  st_set "$T_STATE" phase frozen
+
+  step "counting what moves (rows per table)"
+  source_inventory || fail "could not read the database"
+  ok "$(wc -l <"$T_DIR/INVENTORY" | tr -d ' ') tables, $(du -sh "$DATA" | cut -f1) of data"
+
+  CODE=$(rgx_crypto code "")
+  salt=$(openssl rand -hex 16)
+  KEY=$(rgx_crypto kdf "$CODE" "$salt" "$ITER")
+  check=$(rgx_crypto mac "$KEY" "check|$id||")
+  hostid=$(host_id "$id")
+  (umask 077 && printf '%s\n' "$KEY" >"$T_DIR/signal.key")
+  st_set "$T_STATE" source_host "$hostid"
+
+  step "packing and encrypting (database, files, settings, node identity)"
+  RG_PASSPHRASE_FD=3 RG_CONFIRM_FD="" "$HERE/rosgrader-move" export --frozen --inventory "$T_DIR/INVENTORY" --out "$T_DIR/out.rgx" \
+    3< <(printf '%s\n%s\n' "$CODE" "$CODE") >>"$LOG" 2>&1 || fail "the export failed; see $LOG (the app stays stopped: rosgrader --server-resume)"
+  ok "$(du -h "$T_DIR/out.rgx" | cut -f1)"
+  st_set "$T_STATE" phase exported
+
+  mkdir -p "$T_DIR/parts"
+  (cd "$T_DIR/parts" && split -b "$PART_BYTES" -a 3 ../out.rgx chunk-)
+  rm -f -- "$T_DIR/out.rgx"
+  for p in "$T_DIR"/parts/chunk-*; do
+    name=$(printf 'part-%03d.rgx' "$i")
+    mv -- "$p" "$T_DIR/parts/$name"
+    size=$(wc -c <"$T_DIR/parts/$name" | tr -d ' ')
+    sum=$("${SHA256[@]}" "$T_DIR/parts/$name" | cut -d' ' -f1)
+    parts="$parts$name"$'\t'"$size"$'\t'"$sum"$'\n'
+    i=$((i + 1))
+  done
+
+  step "creating the temporary draft release $REL_PREFIX$id"
+  api POST /releases -H 'Content-Type: application/json' -d "{\"tag_name\":\"$REL_PREFIX$id\",\"target_commitish\":\"main\",\"name\":\"$REL_PREFIX$id (temporary, encrypted; do not publish)\",\"body\":\"ROSGrader server transfer. Deleted automatically when it is done.\",\"draft\":true}"
+  [ "$GH_CODE" = 201 ] || fail "HTTP $GH_CODE"
+  rel=$(jget "$WORK/body" 'd.id') && [[ $rel =~ ^[0-9]+$ ]] || fail "GitHub did not return a release id"
+  st_set "$T_STATE" release_id "$rel"
+  st_set "$T_STATE" phase uploading
+  ok
+
+  local n=$i
+  i=0
+  while IFS=$'\t' read -r name size sum; do
+    [ -n "$name" ] || continue
+    i=$((i + 1))
+    echo "  uploading part $i/$n ($((size / 1048576)) MB)"
+    tries=0
+    until upload "$rel" "$T_DIR/parts/$name" "$name" progress; do
+      tries=$((tries + 1))
+      line=$(assets "$rel" | awk -F'\t' -v n="$name" '$1 ~ /^[0-9]+$/ && $2 == n { print $1 }' || true)
+      for a in $line; do api DELETE "/releases/assets/$a"; done
+      [ "$tries" -lt 3 ] || die "uploading $name failed 3 times; run rosgrader --server-transfer again to retry (the app stays stopped)"
+      warn "uploading $name failed; retrying"
+    done
+  done <<<"$parts"
+  write_transfer_json "$T_DIR/transfer.json" "$id" "$cur" "$salt" "$check" "$hostid" "$parts" "$T_DIR/source-ops.json"
+  upload "$rel" "$T_DIR/transfer.json" transfer.json || die "uploading transfer.json failed; run rosgrader --server-transfer again"
+  row ok "upload" "complete"
+  rm -rf -- "${T_DIR:?}/parts"
+  st_set "$T_STATE" phase uploaded
+
+  print_code "$cur"
+  CODE=""
+  start_watch
+  rm -rf -- "${T_DIR:?}/lock"
+  T_LOCK_HELD=0
+  info "waiting for the new machine. You may close this terminal: a background watcher keeps waiting (up to $((WAIT_SECONDS / 3600)) h),"
+  info "and removes the copy here only after the new machine has verified everything. Check with: rosgrader --server-status"
+  [ "$detach" = 1 ] || follow
+}
+
+# ---- old machine: background watcher ---------------------------------------------------------------------------------
+
+# Guards before anything is removed here: nothing of the app runs on this machine, and the app's public address
+# answers with the transferred release, so it must be the new machine serving it.
+wipe_guards() {
+  local u code tag v
+  for u in rosgrader-web rosgrader-relay rosgrader-checker rosgrader-tailscaled; do
+    [ "$(sctl is-active "$u" 2>/dev/null || true)" != active ] || { st_set "$T_STATE" note "$u is running here"; return 1; }
+  done
+  [ ! -S "$SOCK" ] || { st_set "$T_STATE" note "the node's socket still exists here"; return 1; }
+  work_dir
+  code=$(public_get /healthz "$WORK/pub")
+  tag=$(st_get "$T_STATE" tag)
+  # The transferred release, or a newer one if the new machine was updated meanwhile.
+  v=$(jget "$WORK/pub" 'd.version' 2>/dev/null | sed 's/^v//' || true)
+  [ "$code" = 200 ] && [[ v$v =~ $TAG_RE ]] && ver_ge "${v}" "${tag#v}" \
+    || { st_set "$T_STATE" note "$NODE_URL does not answer with $tag yet (HTTP $code)"; return 1; }
+}
+
+cmd_watch() {
+  local once=0 rel id list host vhost created a f claims aborts c
+  [ "${1:-}" = --once ] && once=1
+  trap 'TOKEN="" KEY=""; [ -n "$WORK" ] && rm -rf -- "$WORK"; rm -f -- "$T_DIR/token"' EXIT
+  [ -f "$T_STATE" ] || exit 0
+  work_dir
+  TOKEN=$(cat "$T_DIR/token" 2>/dev/null || true)
+  KEY=$(cat "$T_DIR/signal.key" 2>/dev/null || true)
+  [ -n "$TOKEN" ] && [ -n "$KEY" ] || die "watcher: no token or key"
+  rel=$(st_get "$T_STATE" release_id)
+  id=$(st_get "$T_STATE" id)
+  created=$(st_get "$T_STATE" created)
+  log "watcher started for transfer $id"
+  while :; do
+    st_set "$T_STATE" last_poll "$(date +%s)"
+    if list=$(assets "$rel"); then
+      vhost=""
+      if a=$(asset_id "$list" verified.json) && [ -n "$a" ] && fetch_asset "$a" "$WORK/verified.json" && vhost=$(signal_ok "$WORK/verified.json" verified "$id") \
+        && [ "$vhost" != "$(st_get "$T_STATE" source_host)" ]; then
+        st_set "$T_STATE" phase verified
+        st_set "$T_STATE" host "$vhost"
+        if wipe_guards; then
+          st_set "$T_STATE" phase wiping
+          st_set "$T_STATE" note "removing data, settings and releases"
+          log "transfer $id verified by $vhost; removing the copy on this machine"
+          do_wipe
+          signal_upload "$rel" removed.json "$(signal_json removed "$id" "$(st_get "$T_STATE" source_host)")" || true
+          delete_release "$rel" || true
+          printf 'transfer=%s\ntag=%s\nnew_host=%s\nfinished=%s\n' "$id" "$(st_get "$T_STATE" tag)" "$vhost" "$(stamp)" >"$SHARED/transfer-last"
+          log "transfer $id done: the app runs on the new machine; this copy was removed"
+          rm -rf -- "${T_DIR:?}"
+          exit 0
+        fi
+      else
+        claims=" " aborts=" "
+        for f in $(awk -F'\t' '$1 ~ /^[0-9]+$/ && $2 ~ /^(claim|aborted)-[0-9a-f]{16}\.json$/ && $4 == "uploaded" { print $1 ":" $2 }' <<<"$list"); do
+          fetch_asset "${f%%:*}" "$WORK/sig.json" || continue
+          case ${f#*:} in
+            aborted-*) host=$(signal_ok "$WORK/sig.json" aborted "$id") && [ "aborted-$host.json" = "${f#*:}" ] && aborts="$aborts$host " ;;
+            *) host=$(signal_ok "$WORK/sig.json" claim "$id") && [ "claim-$host.json" = "${f#*:}" ] && { claims="$claims$host "; st_set "$T_STATE" host "$host"; } ;;
+          esac
+        done
+        # Aborted only once every machine that claimed the transfer has given up (another may still be installing).
+        if [ "$aborts" != " " ]; then
+          host=1
+          for c in $claims; do case $aborts in *" $c "*) ;; *) host=0 ;; esac; done
+          if [ "$host" = 1 ]; then st_set "$T_STATE" phase aborted; log "transfer $id aborted by every machine that claimed it"; exit 0; fi
+        fi
+      fi
+    elif [ $? = 2 ]; then
+      st_set "$T_STATE" note "the release disappeared without a verified signal; nothing was removed here"
+      log "transfer $id: the release is gone without a verified signal; keeping everything (rosgrader --server-resume)"
+      st_set "$T_STATE" phase aborted
+      exit 0
+    fi
+    [ "$once" = 1 ] && exit 0
+    if [ $(($(date +%s) - created)) -ge "$WAIT_SECONDS" ]; then
+      st_set "$T_STATE" phase wait-expired
+      log "transfer $id: nobody took over within $((WAIT_SECONDS / 3600)) h; the app stays stopped here"
+      exit 0
+    fi
+    sleep "$POLL"
+  done
+}
+
+# ---- old machine: --server-resume / --server-status -----------------------------------------------------------------
+
+cmd_resume() {
+  local rel id list a phase force=0 c pending=0 code=0
+  case ${1:-} in --force) force=1 ;; "") ;; *) die "usage: rosgrader --server-resume [--force]" ;; esac
+  trap cleanup EXIT
+  work_dir
+  [ -f "$T_STATE" ] || die "there is no server transfer on this machine"
+  t_lock
+  sctl stop "$WATCH_UNIT" >/dev/null 2>&1 || true
+  phase=$(st_get "$T_STATE" phase)
+  [ "$phase" = wiping ] && die "the copy here was being removed after the new machine verified; it cannot start again. Finish with: rosgrader --server-transfer"
+  rel=$(st_get "$T_STATE" release_id)
+  id=$(st_get "$T_STATE" id)
+  KEY=$(cat "$T_DIR/signal.key" 2>/dev/null || true)
+  list=""
+  if [ -n "$rel" ]; then
+    ask_token
+    list=$(assets "$rel") || code=$?
+    [ "$code" = 0 ] || [ "$code" = 2 ] || die "cannot check the transfer on GitHub (HTTP $GH_CODE); try again"
+    if [ "$code" = 0 ] && a=$(asset_id "$list" verified.json) && [ -n "$a" ] && fetch_asset "$a" "$WORK/v.json" && signal_ok "$WORK/v.json" verified "$id" >/dev/null; then
+      st_set "$T_STATE" phase verified
+      phase=verified
+    fi
+  fi
+  if [ "$phase" = verified ]; then
+    # The new machine verified, then died before this one could remove its copy: the escape hatch.
+    [ "$force" = 1 ] || die "the new machine has verified the transfer; the app lives there now. If that machine is gone for good: rosgrader --server-resume --force"
+    [ "$(public_get /healthz "$WORK/pub")" != 200 ] || die "$NODE_URL still answers from the new machine; not starting a second copy here"
+    confirm RESUME "The new machine verified the transfer but does not answer. Grades saved there are NOT here. Start the old copy here again?" \
+      || die "not confirmed; nothing was changed"
+  else
+    for c in $(awk -F'\t' '$2 ~ /^claim-[0-9a-f]{16}\.json$/ { sub(/^claim-/, "", $2); sub(/\.json$/, "", $2); print $2 }' <<<"$list"); do
+      [ -n "$(asset_id "$list" "aborted-$c.json")" ] || pending=1
+    done
+    if [ "$pending" = 1 ]; then
+      confirm CANCEL "A new machine has already started taking over. If it is running the app, grades saved there would be lost: run 'rosgrader --server-host --abort' there first." \
+        || die "not confirmed; nothing was changed"
+    fi
+  fi
+  # A new machine that has gone live (its node is up) but not yet posted verified.json: starting the node here too
+  # would put the same identity on two machines.
+  if [ "$(public_get /healthz "$WORK/pub")" = 200 ]; then
+    die "$NODE_URL already answers from another machine; stop it there first (rosgrader --server-host --abort), then try again"
+  fi
+  step "deleting the temporary release"
+  if [ -n "$rel" ]; then delete_release "$rel" || fail "HTTP $GH_CODE"; fi
+  ok
+  step "starting ROSGrader here again"
+  unfreeze || fail "see 'rosgrader status'"
+  wait_web 120 || fail "web does not answer; see 'rosgrader status'"
+  ok
+  rm -rf -- "${T_DIR:?}/parts" "$T_DIR/out.rgx" "$T_DIR/token" "$T_DIR/signal.key" "$T_DIR/INVENTORY" "$T_DIR/transfer.json" "$T_DIR/source-ops.json" "$T_STATE"
+  info "transfer cancelled; ROSGrader runs here again (no data was removed)."
+}
+
+cmd_status() {
+  local f phase
+  # A watcher killed without its cleanup (reboot, SIGKILL) may have left the GitHub token behind.
+  if [ -f "$T_DIR/token" ] && [ "$(sctl is-active "$WATCH_UNIT" 2>/dev/null || true)" != active ]; then rm -f -- "$T_DIR/token"; fi
+  if [ ! -f "$T_STATE" ] && [ ! -f "$H_STATE" ]; then
+    echo "no server transfer on this machine"
+    [ -f "$SHARED/transfer-last" ] && { echo "last transfer from here:"; sed 's/^/  /' "$SHARED/transfer-last"; }
+    return 0
+  fi
+  for f in "$T_STATE" "$H_STATE"; do
+    [ -f "$f" ] || continue
+    if [ "$f" = "$T_STATE" ]; then echo "handing the app over (this is the old machine):"; else echo "taking the app over (this is the new machine):"; fi
+    phase=$(st_get "$f" phase)
+    printf '  %-10s %s\n' transfer "$REL_PREFIX$(st_get "$f" id)" release "$(st_get "$f" tag)" phase "$phase"
+    [ -n "$(st_get "$f" host)" ] && printf '  %-10s %s\n' "new host" "$(st_get "$f" host)"
+    [ -n "$(st_get "$f" note)" ] && printf '  %-10s %s\n' note "$(st_get "$f" note)"
+    if [ "$f" = "$T_STATE" ]; then
+      printf '  %-10s %s\n' watcher "$(sctl is-active "$WATCH_UNIT" 2>/dev/null || echo inactive)"
+      case $phase in
+        aborted) echo "  next: rosgrader --server-resume (starts the app here again)" ;;
+        wait-expired | freezing | frozen | exported | uploading) echo "  next: rosgrader --server-transfer (continue) or rosgrader --server-resume (cancel)" ;;
+      esac
+    fi
+  done
+}
+
+main() {
+  local cmd=${1:-}
+  [ $# -gt 0 ] && shift
+  log "run: transfer ${cmd:-} $*"
+  case $cmd in
+    --server-transfer) cmd_transfer "$@" ;;
+    --server-status) cmd_status ;;
+    --server-resume) cmd_resume "$@" ;;
+    --server-adopt) cmd_adopt "$@" ;;
+    _watch) cmd_watch "$@" ;;
+    -h | --help | help) sed -n '6,9p' "$SELF" | sed 's/^# */  /' ;;
+    *) sed -n '6,9p' "$SELF" | sed 's/^# */  /' >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

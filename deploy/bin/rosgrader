@@ -94,8 +94,11 @@ Usage: rosgrader <command>
                          journal of the rosgrader units (default: all three, last 100 lines)
   backup [--daily]       immediate database backup (manual-*, never pruned); --daily is what the timer runs
                          (daily-*, newest $KEEP_DAILY kept; also the newest $KEEP_EVENT update/rollback copies)
+  --server-transfer      hand the app over: stop it, upload an encrypted copy to a draft GitHub release, wait
+                         for the new machine, then remove it here (--server-status, --server-resume, --server-adopt)
+  --server-host          take the app over on this machine from such a transfer (--verify, --abort)
   export [--out FILE] | import FILE [--force] [--no-tailscale] | tailscale up|serve [--funnel] | status|down
-                         move to another machine; the app's own Tailscale node (docs/runbooks/move-server.md)
+                         move by hand; the app's own Tailscale node (docs/runbooks/move-server.md)
   recover                finish the rollback of an update that crashed mid-way (uses the lock's record)
   unlock                 clear a stale lock once you have checked nothing is left to undo
   --help                 this text
@@ -181,6 +184,8 @@ cleanup_pid() {
 
 acquire_lock() {
   local pid phase
+  # S48: while this machine hands the app over (rosgrader --server-transfer), nothing may change its release or data.
+  [ ! -e "$SHARED/transfer/state" ] || die "a server transfer is in progress (rosgrader --server-status); not starting"
   mkdir -p "$SHARED"
   if ! mkdir "$LOCK" 2>/dev/null; then
     pid=$(lock_field pid)
@@ -347,7 +352,7 @@ units_renderable() {
 sync_cli() {
   local f
   mkdir -p "$BIN_DIR"
-  for f in rosgrader-move rosgrader; do
+  for f in rosgrader-move rosgrader-transfer-lib rosgrader-transfer rosgrader-host rosgrader; do
     [ -f "$1/deploy/bin/$f" ] || continue
     if [ "$ROOT" != "$HOME/Projects/rosgrader" ] && ! grep -qF '# rosgrader-feature: install-root-file' "$1/deploy/bin/$f"; then
       warn "kept the installed $f: the one in $(basename "$1") does not know the install root $ROOT"
@@ -776,6 +781,7 @@ cmd_status() {
   backup_health
   cleanup_status
   if [ -d "$LOCK" ]; then echo "WARNING: an update lock exists (phase $(lock_field phase)); see 'rosgrader recover'"; fi
+  if [ -e "$SHARED/transfer/state" ]; then echo "NOTE: a server transfer is in progress; see 'rosgrader --server-status'"; fi
   echo "disk:"
   for d in "$RELEASES" "$DATA" "$BACKUPS"; do
     if [ -e "$d" ]; then du -sh "$d" | sed 's/^/  /'; fi
@@ -810,16 +816,27 @@ cmd_backup() {
   info "backup written: $(basename "$dest")"
 }
 
-exec_move() { # export / import / tailscale live in the sibling rosgrader-move (this file is near its size limit)
-  local dir
+# export / import / tailscale live in the sibling rosgrader-move, the server transfer in rosgrader-transfer and
+# rosgrader-host (this file is near its size limit). An update from a release without the sibling installs only the
+# CLIs that release knew, so fall back to the deployed release's own copy.
+exec_sibling() {
+  local name=$1 dir
+  shift
   dir=$(self_dir)
-  [ -x "$dir/rosgrader-move" ] || die "rosgrader-move is not installed in $dir; run deploy/bin/rosgrader-move from a checkout"
-  exec "$dir/rosgrader-move" "$@"
+  if [ -x "$dir/$name" ]; then exec "$dir/$name" "$@"; fi
+  if [ -x "$CURRENT/deploy/bin/$name" ]; then exec "$CURRENT/deploy/bin/$name" "$@"; fi
+  echo "rosgrader: $name is not installed in $dir; run deploy/bin/$name from a checkout" >&2
+  exit 1
 }
 
 main() {
   local cmd=${1:-}
   [ $# -gt 0 ] && shift
+  # Before the log line: on a fresh machine the install root is not chosen yet (rosgrader-host asks for it).
+  case $cmd in
+    --server-transfer | --server-status | --server-resume | --server-adopt) exec_sibling rosgrader-transfer "$cmd" "$@" ;;
+    --server-host) exec_sibling rosgrader-host "$cmd" "$@" ;;
+  esac
   log "run: ${cmd:-} $*"
   case $cmd in
     --version | version) cmd_version ;;
@@ -831,7 +848,7 @@ main() {
     backup) cmd_backup "$@" ;;
     recover) cmd_recover ;;
     unlock) cmd_unlock ;;
-    export | import | tailscale) exec_move "$cmd" "$@" ;;
+    export | import | tailscale) exec_sibling rosgrader-move "$cmd" "$@" ;;
     --help | -h | help) usage ;;
     *) usage >&2; exit 2 ;;
   esac
