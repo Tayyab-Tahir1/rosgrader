@@ -196,7 +196,7 @@ device first (`curl -sI https://rosgrader.tail7ead09.ts.net/login`), then **go p
 approval):
 
 ```bash
-rosgrader tailscale serve --funnel      # prints a notice, then: tailscale --socket=… funnel --bg 443
+rosgrader tailscale serve --funnel      # prints a notice, then: tailscale --socket=… funnel --bg --https=443 http://127.0.0.1:7810
 ```
 
 Before the funnel step it prints: **Funnel makes ROSGrader reachable from the public internet** at
@@ -239,7 +239,8 @@ tailscale funnel status
 
 ### Fallback if Funnel does not work on the userspace node
 
-Symptoms: `funnel --bg 443` fails, `funnel status` shows no Funnel, or `curl` from outside times out while
+Symptoms: `funnel --bg --https=443 …` fails, `funnel status` shows `proxy http://127.0.0.1:443` (a bare `funnel --bg 443`
+on Tailscale 1.52+ points Funnel at port 443: rerun `rosgrader tailscale serve --funnel`), `funnel status` shows no Funnel, or `curl` from outside times out while
 `tailscale --socket=… status` is fine. Common causes: the `nodeAttrs` funnel rule is missing or does not match the
 tag, or the Tailscale version is too old. Fix those first. If Funnel still fails on the userspace node:
 
