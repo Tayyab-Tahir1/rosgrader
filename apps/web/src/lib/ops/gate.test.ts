@@ -58,9 +58,24 @@ describe("opsAllowed", () => {
   });
 
   it("refuses anything that came through a proxy (tailscale serve / Funnel set these headers)", () => {
-    for (const name of ["x-forwarded-for", "forwarded", "tailscale-funnel-request", "tailscale-user-login"]) {
+    for (const name of ["forwarded", "tailscale-funnel-request", "tailscale-user-login"]) {
       writeToken();
       expect(opsAllowed(headers({ [name]: "1" }), Date.now(), file), name).toBe(false);
+      expect(existsSync(file)).toBe(true);
+    }
+  });
+
+  it("accepts the loopback x-forwarded-for that next start adds to a direct request", () => {
+    for (const peer of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+      writeToken();
+      expect(opsAllowed(headers({ "x-forwarded-for": peer }), Date.now(), file), peer).toBe(true);
+    }
+  });
+
+  it("refuses an x-forwarded-for naming any other client, even after a spoofed loopback entry", () => {
+    for (const chain of ["203.0.113.7", "100.64.0.5", "127.0.0.1, 203.0.113.7", ""]) {
+      writeToken();
+      expect(opsAllowed(headers({ "x-forwarded-for": chain }), Date.now(), file), chain).toBe(false);
       expect(existsSync(file)).toBe(true);
     }
   });
