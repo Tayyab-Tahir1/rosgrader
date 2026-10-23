@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.10.2 — 2026-10-23
+
+### Fixes
+
+- let the CLI's ops check through next start's x-forwarded-for
+
 ## v1.10.1 — 2026-10-22
 
 ### Fixes
