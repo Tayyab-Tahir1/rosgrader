@@ -13,14 +13,23 @@ export const OPS_HEADER = "x-rosgrader-ops";
 export const OPS_TOKEN_MAX_AGE_MS = 300_000;
 const TOKEN_RE = /^[0-9a-f]{64}$/;
 // Set by tailscale serve / Funnel (and any reverse proxy): the CLI talks to 127.0.0.1 directly and never sends them.
-const PROXY_HEADERS = ["x-forwarded-for", "forwarded", "tailscale-funnel-request", "tailscale-user-login"];
+const PROXY_HEADERS = ["forwarded", "tailscale-funnel-request", "tailscale-user-login"];
+// `next start` fills in x-forwarded-for with the socket's peer address when it is missing (base-server.ts), so a direct
+// request from the CLI arrives with exactly one loopback address. A proxy appends the real client to whatever it got.
+const LOOPBACK_FOR = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+function cameDirect(headers: Headers): boolean {
+  if (PROXY_HEADERS.some((name) => headers.has(name))) return false;
+  const forwardedFor = headers.get("x-forwarded-for");
+  return forwardedFor === null || LOOPBACK_FOR.has(forwardedFor.trim());
+}
 
 export function opsTokenPath(dir: string = dataDir()): string {
   return path.join(dir, "tmp", "ops-check.token");
 }
 
 export function opsAllowed(headers: Headers, now: number = Date.now(), file: string = opsTokenPath()): boolean {
-  if (PROXY_HEADERS.some((name) => headers.has(name))) return false;
+  if (!cameDirect(headers)) return false;
   const given = headers.get(OPS_HEADER) ?? "";
   if (!TOKEN_RE.test(given)) return false;
   let stored: string;
