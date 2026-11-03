@@ -47,13 +47,14 @@ import { BSDTAR_MISSING_NOTE } from "@/lib/files/archive-extract";
 import { stalePeerIds } from "@/lib/grades/similarity";
 import { loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatPoints } from "@/lib/grades/score";
-import { currentGrade, identityAnswers, loadGradeDraft, olderSheetNotice, sheetUnits } from "@/lib/grades/save";
+import { currentGrade, identityAnswers, loadGradeDraft, type OlderSheetNotice, olderSheetNotice, sheetUnits } from "@/lib/grades/save";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { pastGradingsOfStudent } from "@/lib/history/responses/visible";
 import { listSubmission } from "@/lib/grades/submission-view";
 import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { type Answers, rubricSchema, unitsOf } from "@/lib/rubrics/model";
 import { getTaskRubricVersionId, getVersionForGrading } from "@/lib/rubrics/repo";
+import { regradeAnswers } from "@/lib/rubrics/rescore";
 import { seedAnswers } from "@/lib/rubrics/sheet";
 import { notFoundOn, taskIdParam } from "../../../_lib/context";
 import { flaggedEntries, workspaceAnalysis } from "../../../_lib/review-view";
@@ -63,6 +64,11 @@ import { aiSuggestAction, analyseAction, fetchFilesAction, fetchStudentCodeActio
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Review" };
+
+/** The reviewer's version of the older-sheet notice: what each of their buttons does with it (S51). */
+function reviewerOlderSheetText(o: OlderSheetNotice): string {
+  return `Graded with sheet v${o.graded}; the task now uses v${o.current}. “Approve on v${o.graded}” keeps it on v${o.graded} (Edit corrects it there and approves); “Return…” can ask for a regrade with v${o.current}.`;
+}
 
 export default async function ReviewPage({ params, searchParams }: PageProps<"/review/[task]/[student]">) {
   const user = await requireUser();
@@ -182,6 +188,9 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
   const reviewBlocked = iAmReviewer && current && !current.isTest && getSafetyMode(db).mode === "safe" ? "Real grades are reviewed in live mode." : null;
   const expected = score && score.final !== null && current ? { final: score.final, feedbackHash: feedbackHashOf(current.commentStudent, score) } : null;
   const editor = current?.editedBy ? db.select({ name: users.fullName }).from(users).where(eq(users.id, current.editedBy)).get()?.name ?? null : null;
+  // S51: made with an older sheet version than the task's assigned one — the reviewer keeps it on that version or asks for a regrade
+  const older = current ? olderSheetNotice(db, current) : null;
+  const olderUnaccepted = older && !older.accepted && !older.regrade ? { graded: older.graded, current: older.current } : null;
   const reviewHref = (b: string | undefined) => `/admin/review?tab=${b ?? "to_review"}&task=${taskId}`;
   const reviewNext = iAmReviewer && current && task.courseId ? nextReviewHref(db, actorOf(user), task.courseId, current.id, { tab: String(sp.tab ?? ""), taskId: sp.task ? Number(sp.task) : undefined, graderId: sp.grader ? Number(sp.grader) : undefined }) : null;
   const state = currentAnalysis(db, taskId, studentId);
@@ -212,17 +221,19 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     }
   }
 
-  // Grading sheet: the grade's own version in view mode, else the task's assigned version.
+  // Grading sheet: the grade's own version in view mode, else the task's assigned version — also for a grade the
+  // reviewer returned to be regraded with the current sheet (S51), whose answers carry over to it
   let sheet: ReviewSheet | null = null;
   let sheetMissing = false;
   // only a sheet with a student-code field needs one (on record, or typed in that field: saveGrade's no_student_code)
   let needsStudentCode = false;
-  const versionId = current?.rubricVersionId ?? getTaskRubricVersionId(db, taskId);
+  const assignedVersionId = getTaskRubricVersionId(db, taskId);
+  const regrade = Boolean(current && current.olderSheet === "regrade" && current.reviewStatus === "returned" && assignedVersionId && current.rubricVersionId !== assignedVersionId);
+  const versionId = regrade ? assignedVersionId : (current?.rubricVersionId ?? assignedVersionId);
   const notGradedYet = !current && !canGrade;
+  const parseVersion = (id: number) => rubricSchema.parse(db.select().from(rubricVersions).where(eq(rubricVersions.id, id)).get()?.content);
   if (versionId && !notGradedYet) {
-    const rubric = current?.rubricVersionId
-      ? rubricSchema.parse(db.select().from(rubricVersions).where(eq(rubricVersions.id, versionId)).get()?.content)
-      : getVersionForGrading(db, actorOf(user), versionId);
+    const rubric = current?.rubricVersionId && !regrade ? parseVersion(versionId) : getVersionForGrading(db, actorOf(user), versionId);
     const units = unitsOf(rubric);
     needsStudentCode = units.some((u) => u.role === "student_code");
     const auto = state.state === "done" ? autoAnswersFor(state.report, sheetUnits(units)).byKey : {};
@@ -242,7 +253,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     const studentKeys = new Set(units.filter((u) => u.role === "student_code").map((u) => u.key));
     const draftAnswers = (draft?.answers as Answers) ?? {};
     const keptStudent = Object.fromEntries(Object.entries(draftAnswers).filter(([key, v]) => studentKeys.has(key) && typeof v === "string" && v.trim() !== ""));
-    const initial: Answers = current ? (current.answers as Answers) : seedAnswers(rubric, auto, { ...draftAnswers, ...identity, ...keptStudent });
+    const carried = regrade && current?.rubricVersionId ? regradeAnswers(parseVersion(current.rubricVersionId), rubric, current.answers) : null;
+    const initial: Answers = carried ? { ...identity, ...carried } : current ? (current.answers as Answers) : seedAnswers(rubric, auto, { ...draftAnswers, ...identity, ...keptStudent });
     const graderName = current ? currentGrade(db, taskId, studentId)?.graderName : null;
     const canActOnSheet = Boolean(current) && !archived && (user.role === "admin" || current?.graderId === user.id);
     const canResubmit = iAmReviewer ? Boolean(current) && !reviewBlocked : Boolean(current) && !archived && !viewOnly && (user.role === "admin" || current?.graderId === user.id);
@@ -286,7 +298,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
           </p>
         ) : null,
       reviewerEdit: iAmReviewer && Boolean(current) && !reviewBlocked,
-      notice: current ? (olderSheetNotice(db, current)?.text ?? null) : null,
+      notice: older ? (iAmReviewer && !older.accepted && !older.regrade ? reviewerOlderSheetText(older) : older.text) : null,
       canResubmit,
       toSheet: settings.appendToSheet && Boolean(task.responsesSheetId),
       nextHref: null,
@@ -387,7 +399,8 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
                 blocked={reviewBlocked}
                 expected={expected}
                 studentName={student.fullName}
-                approvable={bucket === "to_review" || bucket === "changed"}
+                approvable={bucket === "to_review" || bucket === "changed" || (bucket === "approved" && olderUnaccepted !== null)}
+                olderSheet={olderUnaccepted}
                 returnable
                 nextHref={reviewNext}
                 listHref={reviewHref(sp.tab as string | undefined)}

@@ -17,6 +17,8 @@ export interface SheetUnitRef {
   keyNorm: string;
   /** Option labels; a suggestion that is not one of them is dropped (only the hint stays). */
   options?: readonly string[];
+  /** S51: an option's former label → its label now (wording fixed in place); the checker may still answer the former. */
+  aliases?: Readonly<Record<string, string>>;
 }
 
 /** Same normalisation as the checker (`row_key_norm`) and S8 (`normKey`). */
@@ -33,11 +35,15 @@ function evidenceLine(checks: ReportCheck[]): string | undefined {
   return c ? c.summary : undefined;
 }
 
-/** Suggestion for one rubric row: the answer only when it is a valid option; hints for rows needing a human. */
-export function toAutoAnswer(row: ReportRubricRow, checks: ReportCheck[], options?: readonly string[]): AutoAnswer {
-  const valid = row.answer != null && (!options || options.length === 0 || options.includes(row.answer));
+/**
+ * Suggestion for one rubric row: the answer only when it is a valid option (or an option's former label, given as the
+ * option's label now); hints for rows needing a human.
+ */
+export function toAutoAnswer(row: ReportRubricRow, checks: ReportCheck[], options?: readonly string[], aliases?: Readonly<Record<string, string>>): AutoAnswer {
+  const answer = row.answer != null && options?.length && !options.includes(row.answer) && aliases && Object.hasOwn(aliases, row.answer) ? aliases[row.answer] : row.answer;
+  const valid = answer != null && (!options || options.length === 0 || options.includes(answer));
   const out: AutoAnswer = { confidence: row.confidence, basis: row.basis };
-  if (valid) out.answer = row.answer!;
+  if (valid) out.answer = answer;
   const evidence = evidenceLine(checks);
   if (evidence) out.evidence = evidence;
   if (row.basis === "needs_human") {
@@ -66,7 +72,7 @@ export function autoAnswersFor(report: CheckerReport, units: readonly SheetUnitR
       continue;
     }
     const checks = row.check_ids.map((id) => checkById.get(id)).filter((c): c is ReportCheck => c !== undefined);
-    found.set(unit.key, toAutoAnswer(row, checks, unit.options));
+    found.set(unit.key, toAutoAnswer(row, checks, unit.options, unit.aliases));
   }
   return { byKey: Object.fromEntries(found), unmatched };
 }

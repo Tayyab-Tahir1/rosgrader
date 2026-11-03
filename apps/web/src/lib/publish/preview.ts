@@ -163,8 +163,9 @@ export function buildPublishPreview(db: Db, actor: Actor, taskId: number, assign
     if (assignment.maxGrade !== null && final > assignment.maxGrade) return row("out_of_range", `Above Moodle's maximum of ${assignment.maxGrade}`);
     if (final < 0) return row("out_of_range", "Moodle can't take a negative grade");
     if (grade) {
+      // a grade the reviewer accepted on its own (older) sheet version publishes like any other (S51)
       const notice = olderSheetNotice(db, grade);
-      if (notice) return row("needs_rescore", notice.text);
+      if (notice && !notice.accepted) return row("needs_rescore", notice.text);
     }
     // only a grade the reviewing admin approved — and whose final score and comment still match the approval — goes out
     if (!grade) return row("no_grade", "No approved grade yet");

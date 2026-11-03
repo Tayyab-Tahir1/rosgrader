@@ -44,7 +44,7 @@ is marked expired (its owner is alerted) and the next one is tried. The page rea
 | Changed since published | Published before; the score or comment is different now (re-published on the next Apply). |
 | Published | Already in Moodle and unchanged — skipped. |
 | No grade | Nothing to publish yet. |
-| Needs re-score | The grade was made with an older grading-sheet version than the task uses (re-score it under Grading sheets first). |
+| Needs re-score | The grade was made with an older grading-sheet version than the task uses. The reviewer approves it on that version (**Approve on v<n>**), returns it for a regrade, or an admin re-scores it under Grading sheets. See grading-sheets.md "Grades made with an older version". |
 | Test grade — excluded | Saved while safe mode was on; never published once the app is live. |
 | Awaiting review / Returned / Changed after approval | Not approved (or changed since): approve it on Review first. |
 | Held: no TA meeting / Held: TA rating too low | The TA-meeting switch is on (see above). |

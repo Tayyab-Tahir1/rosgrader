@@ -27,11 +27,14 @@ function refresh(taskId?: number) {
   if (taskId) revalidatePath(`/queue/${taskId}`);
 }
 
-/** `expectedFinal` and `expectedHash` are what the reviewer's page showed: the server refuses if the grade is no longer that. */
-export async function approveAction(gradeId: number, expectedFinal: number, expectedHash: string): Promise<ReviewActionResult> {
+/**
+ * `expectedFinal` and `expectedHash` are what the reviewer's page showed: the server refuses if the grade is no longer that.
+ * `keepOlderSheet`: accept a grade made with an older sheet version on that version (S51).
+ */
+export async function approveAction(gradeId: number, expectedFinal: number, expectedHash: string, keepOlderSheet = false): Promise<ReviewActionResult> {
   const user = await requireUser();
   try {
-    const r = approveGrade(getDb(), actorOf(user), Number(gradeId), { final: Number(expectedFinal), feedbackHash: String(expectedHash) });
+    const r = approveGrade(getDb(), actorOf(user), Number(gradeId), { final: Number(expectedFinal), feedbackHash: String(expectedHash) }, new Date(), { keepOlderSheet: keepOlderSheet === true });
     if (r.appendPending) await appendApproved(getDb(), [r.gradeId], responsesSheet);
   } catch (error) {
     return refusal(error);
@@ -40,10 +43,11 @@ export async function approveAction(gradeId: number, expectedFinal: number, expe
   return { ok: true };
 }
 
-export async function returnAction(gradeId: number, note: string): Promise<ReviewActionResult> {
+/** `regrade`: the grader regrades it with the task's current sheet version (S51). */
+export async function returnAction(gradeId: number, note: string, regrade = false): Promise<ReviewActionResult> {
   const user = await requireUser();
   try {
-    returnGrade(getDb(), actorOf(user), Number(gradeId), String(note ?? ""));
+    returnGrade(getDb(), actorOf(user), Number(gradeId), String(note ?? ""), new Date(), { regrade: regrade === true });
   } catch (error) {
     return refusal(error);
   }
@@ -66,15 +70,19 @@ export async function editApproveAction(taskId: number, studentId: number, opene
   return { ok: true, points: result.points };
 }
 
-/** `shown` is exactly the list the dialog displayed (id, final score and text hash of each grade). */
-export async function approveAllAction(taskId: number, shown: { gradeId: number; final: number; feedbackHash: string }[]): Promise<ReviewActionResult> {
+/**
+ * `shown` is exactly the list the dialog displayed (id, final score and text hash of each grade); `acceptOlderSheet`: the
+ * reviewer ticked "also approve the grades made with an older sheet version" and those are in `shown` (S51).
+ */
+export async function approveAllAction(taskId: number, shown: { gradeId: number; final: number; feedbackHash: string }[], acceptOlderSheet = false): Promise<ReviewActionResult> {
   const user = await requireUser();
   try {
     const list = (Array.isArray(shown) ? shown : []).map((s) => ({ gradeId: Number(s.gradeId), final: Number(s.final), feedbackHash: String(s.feedbackHash) }));
-    const r = approveAll(getDb(), actorOf(user), Number(taskId), list);
+    const r = approveAll(getDb(), actorOf(user), Number(taskId), list, new Date(), { acceptOlderSheet: acceptOlderSheet === true });
     await appendApproved(getDb(), r.appendIds, responsesSheet);
     refresh(Number(taskId));
-    return { ok: true, message: `Approved ${r.approved} grade${r.approved === 1 ? "" : "s"}; ${r.held} need${r.held === 1 ? "s" : ""} a look.` };
+    const kept = r.acceptedOlderSheet > 0 ? ` (${r.acceptedOlderSheet} kept on their older sheet version)` : "";
+    return { ok: true, message: `Approved ${r.approved} grade${r.approved === 1 ? "" : "s"}${kept}; ${r.held} need${r.held === 1 ? "s" : ""} a look.` };
   } catch (error) {
     return refusal(error);
   }

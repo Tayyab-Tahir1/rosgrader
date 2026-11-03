@@ -100,6 +100,13 @@ export const invites = sqliteTable(
 
 export const REVIEW_STATUSES = ["submitted", "returned", "approved"] as const;
 export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+/**
+ * S51: the reviewer's call on a grade made with an older sheet version than the task's assigned one. `accepted` keeps
+ * it on its own version (it publishes like any approved grade); `regrade` returned it so the grader regrades it with
+ * the assigned version.
+ */
+export const OLDER_SHEET_DECISIONS = ["accepted", "regrade"] as const;
+export type OlderSheetDecision = (typeof OLDER_SHEET_DECISIONS)[number];
 
 export const COURSE_STATUSES = ["active", "archived"] as const;
 export type CourseStatus = (typeof COURSE_STATUSES)[number];
@@ -324,6 +331,8 @@ export const grades = sqliteTable(
     approvedFeedbackHash: text("approved_feedback_hash"),
     /** Set when the reviewer saved this version through "Edit and approve" (the grader stays `graderId`). */
     editedBy: integer("edited_by").references(() => users.id),
+    /** S51: see `OLDER_SHEET_DECISIONS`; null while no decision was needed or made. */
+    olderSheet: text("older_sheet", { enum: OLDER_SHEET_DECISIONS }),
     /** Saved while safe mode was on: never published to Moodle in live mode, never appended to a real sheet. */
     isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
     /** Soft delete (Go live → discard test grades); a discarded grade is also no longer current. */

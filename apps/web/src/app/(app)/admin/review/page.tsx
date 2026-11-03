@@ -141,7 +141,8 @@ export default async function ReviewListPage({ searchParams }: PageProps<"/admin
                     taskId: task.id,
                     taskTitle: task.title,
                     shown: approveAll.approvable.map((r) => ({ gradeId: r.gradeId, final: r.final!, feedbackHash: r.feedbackHash })),
-                    held: approveAll.held.map((h) => ({ name: h.row.studentName, code: h.row.studentCode, reasons: h.reasons })),
+                    held: approveAll.held.map((h) => ({ name: h.row.studentName, code: h.row.studentCode, reasons: h.reasons, olderSheetOnly: h.olderSheetOnly })),
+                    olderSheet: approveAll.held.filter((h) => h.olderSheetOnly && h.row.final !== null).map((h) => ({ gradeId: h.row.gradeId, final: h.row.final!, feedbackHash: h.row.feedbackHash })),
                   }}
                 />
               )}

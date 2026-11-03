@@ -220,7 +220,7 @@ test("a grade made with an older sheet version says so (resubmitting keeps that 
 
   const page = await signIn(browser, "grader.alpha@example.test");
   await page.goto(`/review/${demo.tasks.t2.id}/${demo.students[0].id}`);
-  await expect(page.getByTestId("older-sheet-notice")).toHaveText(/Graded with sheet v1; the task now uses v2 — ask an admin to re-score\./);
+  await expect(page.getByTestId("older-sheet-notice")).toHaveText(/Graded with sheet v1; the task now uses v2 — the reviewer can accept it on v1 or return it for a regrade/);
   await page.getByRole("button", { name: "Edit & resubmit" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Edit & resubmit" }).click();
   await expect(page.getByTestId("older-sheet-notice")).toBeVisible();

@@ -57,6 +57,41 @@ After the Google Form changes, open the task's **Settings** (or the sheet in **G
 - **Another task uses the same sheet:** the result says "Also used by: …". Only the task you are on moves. Each
   other task has its own **Move <task> too** button.
 
+## Grades made with an older version (typo fixes)
+
+When a task moves to a new sheet version, grades already given stay on the version they were made with. Publish
+holds them as **Needs re-score** until one of these settles them:
+
+- **Approve on v<n>** (the reviewer, on the grade): the grade stays on its version and is approved. It publishes like
+  any approved grade, and a later re-score leaves it alone. Use it when the new version only fixed wording.
+  **Edit** on such a grade corrects it on its own version and approves it the same way.
+- **Approve all** (the reviewer, Review tab) lists these grades as held; tick **Also approve the N grades made with an
+  older sheet version** to approve them on their own versions too. A grade held for any other reason as well is
+  still approved one by one.
+- **Return… → Regrade with the current sheet** (the reviewer): the grader gets the grade back on the version the
+  task now uses, with their answers to unchanged questions already filled in. The note is optional; its first line
+  says "Regrade with the current grading sheet (v<n>)." The grader can't resubmit it on the older version.
+- **Re-score grades** (an admin, in the sheet editor): moves the grades to the new version where every answer still
+  fits, as before. Grades the reviewer accepted on their own version are counted and skipped.
+
+### Fix wording without a new version
+
+To fix a typo without making a new version at all, open the published version in **Grading sheets** and click
+**Fix wording**. Every title, description, option, column and row label of that version can be corrected in place:
+
+- The version number stays, so grades made with it stay on it and need no re-score. Scores don't change.
+- Points, options, questions, `required` and grader/student code lists can't change here. The server refuses
+  anything but wording, so use **Edit (new version)** for those.
+- The answer keys (the responses-sheet header, the checker's rows) stay as they were. A fixed option or column label
+  keeps its old label as a former label, so the checker's suggestions still match it. Answers stored with grades,
+  their history copies and open drafts are relabelled with it.
+- A sheet loaded from a Google Form keeps the form's wording. **Update from link** shows the difference until you fix
+  the form too.
+- A version used by an archived course can't be changed.
+
+Audit entries: `review.accept_older_sheet`, `review.return` (with `regrade`), `rubric.text_fix` (each change with
+before and after).
+
 Every load, update, publish and assignment is in the audit log (`rubric.load_sheet`, `rubric.update_from_link`,
 `rubric.publish`, `rubric.assign`). A failed load is logged as `rubric.load_failed`, with the reason. A failed
 load leaves nothing behind: no draft, no version and no link change.
