@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.11.0 — 2026-11-03
+
+### Features
+
+- **review:** settle grades made with an older sheet; fix wording in place
+
 ## v1.10.2 — 2026-10-23
 
 ### Fixes
