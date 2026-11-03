@@ -17,7 +17,7 @@ import { assertEditable, nextDraft, publish, RubricLockedError, statusAfterGrade
 
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-function contentHash(r: Rubric): string {
+export function contentHash(r: Rubric): string {
   // Version, status and id live in the row; only the content itself is hashed.
   return createHash("sha256").update(JSON.stringify({ ...r, version: undefined, status: undefined, id: undefined })).digest("hex");
 }
@@ -310,7 +310,12 @@ export function assignToTask(db: Db, actor: Actor, versionId: number, taskId: nu
       .onConflictDoUpdate({ target: taskRubric.taskId, set: { rubricVersionId: versionId, assignedBy: actor.id, assignedAt: now } })
       .run();
     tx.update(rubrics).set({ taskId, updatedAt: now }).where(and(eq(rubrics.id, row.rubricId))).run();
-    audit(tx, { actorId: actor.id, action: "rubric.assign", target: `task:${taskId}`, meta: { versionId, rubricId: row.rubricId, version: row.version, previous } }, now);
+    // S51: the reviewer accepted older-version grades against the version in use then — another one asks them again
+    const unaccepted =
+      previous !== null && previous !== versionId
+        ? tx.update(grades).set({ olderSheet: null }).where(and(eq(grades.taskId, taskId), eq(grades.isCurrent, true), eq(grades.olderSheet, "accepted"))).returning({ id: grades.id }).all().length
+        : 0;
+    audit(tx, { actorId: actor.id, action: "rubric.assign", target: `task:${taskId}`, meta: { versionId, rubricId: row.rubricId, version: row.version, previous, ...(unaccepted > 0 ? { unaccepted } : {}) } }, now);
   });
 }
 

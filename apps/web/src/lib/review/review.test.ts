@@ -13,9 +13,9 @@ import { updateTaskSettings } from "@/lib/grades/settings";
 import { appendGradeToSheet, type SheetsPort } from "@/lib/grades/sheet-append";
 import { assignFixtureRubric } from "@/lib/grades/testing/rubric";
 import { renderQueued } from "@/lib/mail/outbox";
-import { type Answers, type Rubric, unitsOf } from "@/lib/rubrics/model";
+import { type Answers, type Rubric, unitsOf, withDerivedKeys } from "@/lib/rubrics/model";
 import { DEMO_RUBRIC } from "@/lib/rubrics/demo";
-import { getVersionForGrading } from "@/lib/rubrics/repo";
+import { assignToTask, getVersionForGrading } from "@/lib/rubrics/repo";
 import { goSafe } from "@/lib/safety/mode";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { appendApproved, approveAll, approveGrade, describeChanges, editAndApprove, listReview, previewApproveAll, remindMe, returnGrade, reviewCount } from "./review";
@@ -661,8 +661,128 @@ describe("fix round 1", () => {
       db.update(taskRubric).set({ rubricVersionId: newer.id }).where(eq(taskRubric.taskId, taskId)).run();
       const p = previewApproveAll(db, first, taskId);
       expect(p.approvable).toHaveLength(0);
-      expect(p.held.map((h) => h.reasons)).toEqual([["needs a re-score"], ["needs a re-score"]]);
+      expect(p.held.map((h) => h.reasons)).toEqual([["graded with sheet v1 (the task uses v99)"], ["graded with sheet v1 (the task uses v99)"]]);
+      expect(p.held.every((h) => h.olderSheetOnly)).toBe(true);
       expect(approveAllNow(db, first, taskId, T1)).toMatchObject({ approved: 0, held: 2 });
+    });
+  });
+
+  describe("S51: grades made with an older sheet version", () => {
+    let newerId: number;
+    let newer: Rubric;
+    /** v2 of the sheet with one question retitled (a fixed typo) — the task now uses it. */
+    function useNewerSheet() {
+      const old = db.select().from(rubricVersions).where(eq(rubricVersions.id, versionId)).get()!;
+      const content = structuredClone(old.content) as Rubric;
+      const item = content.sections.flatMap((x) => x.items).find((i) => i.type === "single_choice" && !i.role)!;
+      item.title = `${item.title} (fixed)`;
+      const row = db.insert(rubricVersions).values({ ...old, id: undefined, version: 2, status: "published", content: withDerivedKeys(content) }).returning().get();
+      db.update(taskRubric).set({ rubricVersionId: row.id }).where(eq(taskRubric.taskId, taskId)).run();
+      newerId = row.id;
+      newer = getVersionForGrading(db, first, row.id);
+    }
+    const shown = (i: number) => ({ gradeId: current(i).id, ...expectedNow(db, current(i).id) });
+
+    it("Approve on v1 keeps the grade on v1 and settles it: no re-score hold, audited", () => {
+      submit(0);
+      useNewerSheet();
+      expect(row(0)).toMatchObject({ needsRescore: true, olderSheet: { graded: 1, current: 2, accepted: false, regrade: false } });
+      const r = approveGrade(db, first, current(0).id, expectedNow(db, current(0).id), T1, { keepOlderSheet: true });
+      expect(r).toMatchObject({ approved: true, acceptedOlderSheet: true });
+      expect(current(0)).toMatchObject({ rubricVersionId: versionId, olderSheet: "accepted", reviewStatus: "approved" });
+      expect(row(0)).toMatchObject({ bucket: "approved", needsRescore: false, olderSheet: { accepted: true } });
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "review.accept_older_sheet")).get()?.meta).toMatchObject({ graded: 1, current: 2, rubricVersionId: versionId });
+    });
+
+    it("an acceptance holds against the version in use then: assigning another one asks again", () => {
+      submit(0);
+      useNewerSheet();
+      approveGrade(db, first, current(0).id, expectedNow(db, current(0).id), T1, { keepOlderSheet: true });
+      expect(current(0).olderSheet).toBe("accepted");
+      const third = db.insert(rubricVersions).values({ ...db.select().from(rubricVersions).where(eq(rubricVersions.id, newerId)).get()!, id: undefined, version: 3 }).returning().get();
+      assignToTask(db, first, third.id, taskId, T1);
+      expect(current(0).olderSheet).toBeNull();
+      expect(row(0)).toMatchObject({ needsRescore: true, olderSheet: { graded: 1, current: 3, accepted: false } });
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "rubric.assign")).all().at(-1)?.meta).toMatchObject({ unaccepted: 1 });
+    });
+
+    it("a plain approve still leaves it needing a re-score; accepting later works on the approved grade", () => {
+      submit(0);
+      useNewerSheet();
+      expect(approveNow(db, first, current(0).id, T1)).toMatchObject({ approved: true, acceptedOlderSheet: false });
+      expect(row(0).needsRescore).toBe(true);
+      expect(approveGrade(db, first, current(0).id, expectedNow(db, current(0).id), T1, { keepOlderSheet: true })).toMatchObject({ approved: false, acceptedOlderSheet: true });
+      expect(current(0).olderSheet).toBe("accepted");
+    });
+
+    it("keepOlderSheet on a grade made with the current sheet changes nothing about the sheet", () => {
+      submit(0);
+      expect(approveGrade(db, first, current(0).id, expectedNow(db, current(0).id), T1, { keepOlderSheet: true })).toMatchObject({ approved: true, acceptedOlderSheet: false });
+      expect(current(0).olderSheet).toBeNull();
+    });
+
+    it("Return for a regrade: the note says so, the grader must use the current sheet, and the new grade is unflagged", () => {
+      submit(0);
+      useNewerSheet();
+      returnGrade(db, first, current(0).id, "", T1, { regrade: true });
+      expect(current(0)).toMatchObject({ reviewStatus: "returned", olderSheet: "regrade", reviewNote: "Regrade with the current grading sheet (v2)." });
+      expect(row(0)).toMatchObject({ bucket: "returned", olderSheet: { regrade: true } });
+      const mail = db.select().from(mailOutbox).all().at(-1)!;
+      expect(renderQueued(mail).text).toContain("Regrade with the current grading sheet (v2).");
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "review.return")).get()?.meta).toMatchObject({ regrade: { from: 1, to: 2 } });
+      // keeping v1 is refused now…
+      expect(() => submit(0, complete(rubric), g1, true)).toThrow(/sheet changed/);
+      // …the regrade goes on v2
+      const again = saveGrade(db, g1, { taskId, studentId: studentIds[0], answers: complete(newer), rubricVersionId: newerId, confirmResubmit: true }, T1);
+      expect(again.grade).toMatchObject({ rubricVersionId: newerId, olderSheet: null, reviewStatus: "submitted" });
+      expect(row(0)).toMatchObject({ bucket: "to_review", needsRescore: false, olderSheet: null });
+    });
+
+    it("a regrade keeps a note the reviewer adds, and is refused for a grade on the current sheet", () => {
+      submit(0);
+      expect(() => returnGrade(db, first, current(0).id, "", T1, { regrade: true })).toThrow(/already uses the task's current grading sheet/);
+      expect(() => returnGrade(db, first, current(0).id, "  ", T1)).toThrow(/Write a note/);
+      useNewerSheet();
+      returnGrade(db, first, current(0).id, "Also check the timer rows.", T1, { regrade: true });
+      expect(current(0).reviewNote).toBe("Regrade with the current grading sheet (v2).\nAlso check the timer rows.");
+    });
+
+    it("Edit and approve on v1 corrects the grade there and accepts it on v1", () => {
+      submit(0);
+      useNewerSheet();
+      const comment = unitsOf(rubric).find((u) => u.role === "student_comment")!.key;
+      const out = editNow(db, first, { taskId, studentId: studentIds[0], answers: { ...complete(rubric), [comment]: "Typo fixed by the reviewer." }, rubricVersionId: versionId, confirmResubmit: true }, T1);
+      expect(out.grade).toMatchObject({ rubricVersionId: versionId, olderSheet: "accepted", reviewStatus: "approved" });
+      expect(current(0)).toMatchObject({ olderSheet: "accepted", commentStudent: "Typo fixed by the reviewer." });
+      expect(row(0)).toMatchObject({ bucket: "approved", needsRescore: false });
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "review.edit_approve")).get()?.meta).toMatchObject({ keptOlderSheet: true });
+    });
+
+    it("Approve all may accept the grades held only for an older sheet — only when asked", () => {
+      submit(0);
+      submit(1);
+      useNewerSheet();
+      saveGrade(db, g1, { taskId, studentId: studentIds[2], answers: complete(newer), rubricVersionId: newerId }, T0);
+      const p = previewApproveAll(db, first, taskId);
+      expect(p.approvable.map((r) => r.studentId)).toEqual([studentIds[2]]);
+      expect(p.held.map((h) => [h.row.studentId, h.olderSheetOnly])).toEqual([
+        [studentIds[0], true],
+        [studentIds[1], true],
+      ]);
+      const all = [shown(2), shown(0), shown(1)];
+      expect(() => approveAll(db, first, taskId, all, T1)).toThrow(/Nothing was approved/);
+      expect(approveAll(db, first, taskId, all, T1, { acceptOlderSheet: true })).toMatchObject({ approved: 3, acceptedOlderSheet: 2, held: 0 });
+      expect([0, 1, 2].map((i) => current(i).olderSheet)).toEqual(["accepted", "accepted", null]);
+      expect(db.select().from(auditLog).where(eq(auditLog.action, "review.accept_older_sheet")).all()).toHaveLength(2);
+    });
+
+    it("a grade held for another reason too is never accepted by Approve all", () => {
+      submit(0);
+      useNewerSheet();
+      db.update(allocations).set({ overrideConfirmed: true }).where(and(eq(allocations.taskId, taskId), eq(allocations.studentId, studentIds[0]))).run();
+      const [held] = previewApproveAll(db, first, taskId).held;
+      expect(held).toMatchObject({ olderSheetOnly: false, reasons: ["graded with sheet v1 (the task uses v2)", "rotation override"] });
+      expect(() => approveAll(db, first, taskId, [shown(0)], T1, { acceptOlderSheet: true })).toThrow(/Nothing was approved/);
     });
   });
 

@@ -3,7 +3,7 @@ import { assertStudentAccess } from "@/lib/allocation/access";
 import { assertRotationConfirmed } from "@/lib/allocation/drops";
 import { audit } from "@/lib/audit";
 import { type Actor, AccessDeniedError, DomainError } from "@/lib/auth/types";
-import { autoAnswersFor, preselected } from "@/lib/checker-client/auto-answers";
+import { autoAnswersFor, preselected, type SheetUnitRef } from "@/lib/checker-client/auto-answers";
 import type { Db } from "@/lib/db/db";
 import { gradeDrafts, grades, type Grade, rubricVersions, students, tasks, users } from "@/lib/db/schema";
 import { assertTaskWritable } from "@/lib/moodle/course-guard";
@@ -205,7 +205,9 @@ export function saveGradeIn(tx: Tx, actor: Actor, input: SaveGradeInput, now = n
     // A resubmit may keep the version the grade was made with (the page shows that one), or move to the
     // task's assigned version; a first grade always uses the assigned one.
     const assigned = getTaskRubricVersionId(tx, input.taskId);
-    const versionId = existing?.rubricVersionId && input.rubricVersionId === existing.rubricVersionId ? existing.rubricVersionId : assigned;
+    // S51: a grade the reviewer returned for a regrade with the current sheet can't keep its older version
+    const keepsOwn = existing?.rubricVersionId && input.rubricVersionId === existing.rubricVersionId && !(existing.olderSheet === "regrade" && existing.reviewStatus === "returned");
+    const versionId = keepsOwn ? existing!.rubricVersionId : assigned;
     if (!versionId) throw new DomainError("no_sheet", "No grading sheet is assigned to this task yet (admin: Grading sheets → assign)");
     if (versionId !== input.rubricVersionId) {
       throw new DomainError("sheet_changed", "The task's grading sheet changed while you were grading — reload to continue with the new sheet");
@@ -372,25 +374,44 @@ export function currentGrade(db: Reader, taskId: number, studentId: number) {
     .get();
 }
 
+/** What a grade made with an older sheet version than the task's assigned one shows, and whether it is settled. */
+export interface OlderSheetNotice {
+  graded: number;
+  current: number;
+  /** The reviewer accepted the grade on its own version (S51): it publishes like any approved grade. */
+  accepted: boolean;
+  /** The reviewer returned it to be regraded with the assigned version (S51). */
+  regrade: boolean;
+  text: string;
+}
+
 /**
  * A grade made with an older sheet version than the task's assigned one. Resubmitting keeps the grade's own
- * version on purpose (moving grades between versions is the admin's re-score), so the page says so.
+ * version on purpose (moving grades between versions is the admin's re-score, or the reviewer's "regrade with the
+ * current sheet"), so the page says so. The reviewer may also accept the grade on its own version (S51).
  */
-export function olderSheetNotice(db: Reader, grade: Pick<Grade, "taskId" | "rubricVersionId">): { graded: number; current: number; text: string } | null {
+export function olderSheetNotice(db: Reader, grade: Pick<Grade, "taskId" | "rubricVersionId"> & Partial<Pick<Grade, "olderSheet">>): OlderSheetNotice | null {
   const assigned = getTaskRubricVersionId(db, grade.taskId);
   if (!grade.rubricVersionId || !assigned || assigned === grade.rubricVersionId) return null;
   const versionOf = (id: number) => db.select({ version: rubricVersions.version, rubricId: rubricVersions.rubricId }).from(rubricVersions).where(eq(rubricVersions.id, id)).get();
   const graded = versionOf(grade.rubricVersionId);
   const current = versionOf(assigned);
   if (!graded || !current) return null;
-  const text =
-    graded.rubricId === current.rubricId
-      ? `Graded with sheet v${graded.version}; the task now uses v${current.version} — ask an admin to re-score.`
-      : `Graded with a different grading sheet (v${graded.version}); the task now uses another one (v${current.version}) — ask an admin to re-score.`;
-  return { graded: graded.version, current: current.version, text };
+  const accepted = grade.olderSheet === "accepted";
+  const regrade = grade.olderSheet === "regrade";
+  const sheet = graded.rubricId === current.rubricId ? `sheet v${graded.version}; the task now uses v${current.version}` : `a different grading sheet (v${graded.version}); the task now uses another one (v${current.version})`;
+  const text = accepted
+    ? `Graded with ${sheet} — the reviewer accepted it on v${graded.version}.`
+    : regrade
+      ? `Returned to be regraded with the current sheet (v${current.version}) — answers to unchanged questions were carried over from v${graded.version}.`
+      : `Graded with ${sheet} — the reviewer can accept it on v${graded.version} or return it for a regrade (or an admin re-scores it).`;
+  return { graded: graded.version, current: current.version, accepted, regrade, text };
 }
 
-/** Rubric units in the shape the checker mapping expects (option labels only). */
-export function sheetUnits(units: Unit[]) {
-  return units.map((u) => ({ key: u.key, keyNorm: u.keyNorm, options: u.options.map((o) => o.label) }));
+/** Rubric units in the shape the checker mapping expects (option labels, plus the labels fixed in place — S51). */
+export function sheetUnits(units: Unit[]): SheetUnitRef[] {
+  return units.map((u) => {
+    const aliases = Object.fromEntries(u.options.flatMap((o) => (o.formerLabels ?? []).map((f) => [f, o.label] as const)));
+    return { key: u.key, keyNorm: u.keyNorm, options: u.options.map((o) => o.label), ...(Object.keys(aliases).length > 0 ? { aliases } : {}) };
+  });
 }

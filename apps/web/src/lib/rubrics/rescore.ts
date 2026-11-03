@@ -37,17 +37,36 @@ export interface RescoreRow {
   problems: string[];
 }
 
+/**
+ * Answers given with `oldVersion`, re-keyed for `newVersion`: only between questions whose `keyNorm` is identical,
+ * values kept as they are (they may no longer be options — `validateAnswers` says so).
+ */
+export function carryAnswers(oldVersion: Rubric, newVersion: Rubric, given: Readonly<Record<string, unknown>>): Record<string, AnswerValue> {
+  const oldByNorm = new Map(unitsOf(oldVersion).map((u) => [u.keyNorm, u]));
+  const answers: Record<string, AnswerValue> = {};
+  for (const unit of unitsOf(newVersion)) {
+    const from = oldByNorm.get(unit.keyNorm);
+    const value = from ? own(given, from.key) : undefined;
+    if (typeof value === "string" || (Array.isArray(value) && value.every((v) => typeof v === "string"))) setOwn(answers, unit.key, value as AnswerValue);
+  }
+  return answers;
+}
+
+/**
+ * What a grade returned for a regrade with `newVersion` starts from (S51): the carried answers minus any that are not
+ * an option of the new version any more, so the grader sees exactly what is left to answer.
+ */
+export function regradeAnswers(oldVersion: Rubric, newVersion: Rubric, given: Readonly<Record<string, unknown>>): Record<string, AnswerValue> {
+  const answers = carryAnswers(oldVersion, newVersion, given);
+  const invalid = new Set(validateAnswers(newVersion, answers).invalid.map((i) => i.key));
+  return Object.fromEntries(Object.entries(answers).filter(([key]) => !invalid.has(key)));
+}
+
 /** Pure plan for grades that were all given with `oldVersion`. */
 export function planRescore(oldVersion: Rubric, newVersion: Rubric, list: GradeForRescore[]): RescoreRow[] {
-  const oldByNorm = new Map(unitsOf(oldVersion).map((u) => [u.keyNorm, u]));
   const newUnits = unitsOf(newVersion);
   return list.map((g) => {
-    const answers: Record<string, AnswerValue> = {};
-    for (const unit of newUnits) {
-      const from = oldByNorm.get(unit.keyNorm);
-      const value = from ? own(g.answers, from.key) : undefined;
-      if (typeof value === "string" || (Array.isArray(value) && value.every((v) => typeof v === "string"))) setOwn(answers, unit.key, value as AnswerValue);
-    }
+    const answers = carryAnswers(oldVersion, newVersion, g.answers);
     const oldPoints = g.points ?? scoreRubric(oldVersion, g.answers).points;
     const check = validateAnswers(newVersion, answers);
     const title = (key: string) => {
@@ -79,6 +98,8 @@ export interface RescorePreview {
   versionId: number;
   version: number;
   rows: RescorePreviewRow[];
+  /** S51: grades the reviewer accepted on their own (older) version — re-scoring leaves them as they are. */
+  accepted: number;
 }
 
 type Reader = Pick<Db, "select">;
@@ -104,14 +125,15 @@ function plan(db: Reader, taskId: number, versionId: number): RescorePreview {
     .orderBy(asc(students.fullName), asc(grades.id))
     .all();
   const versions = new Map<number, ReturnType<typeof load>>();
-  const rows: RescorePreviewRow[] = current.map(({ g, studentName, graderName }) => {
+  const accepted = current.filter(({ g }) => g.olderSheet === "accepted").length;
+  const rows: RescorePreviewRow[] = current.filter(({ g }) => g.olderSheet !== "accepted").map(({ g, studentName, graderName }) => {
     const fromId = g.rubricVersionId!;
     if (!versions.has(fromId)) versions.set(fromId, load(db, fromId));
     const from = versions.get(fromId)!;
     const [row] = planRescore(from.rubric, target.rubric, [{ id: g.id, answers: g.answers, points: g.points }]);
     return { ...row, studentName, graderName, fromVersion: from.version, fromVersionId: fromId };
   });
-  return { taskId, taskTitle: task.title, versionId, version: target.version, rows };
+  return { taskId, taskTitle: task.title, versionId, version: target.version, rows, accepted };
 }
 
 /** What "Re-score existing grades with version n" would do — nothing is written. Admin only. */
@@ -141,7 +163,7 @@ export function applyRescore(db: Db, actor: Actor, input: { taskId: number; vers
         .returning({ id: grades.id })
         .get();
       tx.update(grades)
-        .set({ answers: row.answers as Record<string, string>, points: row.newPoints, rubricVersionId: input.versionId, updatedAt: now })
+        .set({ answers: row.answers as Record<string, string>, points: row.newPoints, rubricVersionId: input.versionId, olderSheet: null, updatedAt: now })
         .where(eq(grades.id, row.gradeId))
         .run();
       audit(

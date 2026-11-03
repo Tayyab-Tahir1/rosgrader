@@ -10,17 +10,25 @@ export interface ApproveAllView {
   taskTitle: string;
   /** Exactly the grades this dialog says it will approve: the server approves these and nothing else. */
   shown: { gradeId: number; final: number; feedbackHash: string }[];
-  held: { name: string; code: string | null; reasons: string[] }[];
+  held: { name: string; code: string | null; reasons: string[]; olderSheetOnly?: boolean }[];
+  /** S51: held grades whose only reason is an older sheet version — the reviewer may approve them on that version too. */
+  olderSheet?: { gradeId: number; final: number; feedbackHash: string }[];
 }
 
+type ApproveAllAction = (taskId: number, shown: ApproveAllView["shown"], acceptOlderSheet: boolean) => Promise<{ ok?: true; error?: string; message?: string }>;
+
 /** "Approve all" for one task: shows what will be approved and which grades must be approved one by one. */
-export function ApproveAllDialog({ view, action }: { view: ApproveAllView; action: (taskId: number, shown: ApproveAllView["shown"]) => Promise<{ ok?: true; error?: string; message?: string }> }) {
+export function ApproveAllDialog({ view, action }: { view: ApproveAllView; action: ApproveAllAction }) {
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
   const [result, setResult] = useState<{ error?: string; message?: string } | null>(null);
+  const [keepOlder, setKeepOlder] = useState(false);
+  const older = view.olderSheet ?? [];
+  const list = keepOlder ? [...view.shown, ...older] : view.shown;
+  const held = keepOlder ? view.held.filter((h) => !h.olderSheetOnly) : view.held;
   const confirm = () =>
     start(async () => {
-      const r = await action(view.taskId, view.shown);
+      const r = await action(view.taskId, list, keepOlder && older.length > 0);
       setResult(r);
       if (r.ok) setOpen(false);
     });
@@ -42,18 +50,27 @@ export function ApproveAllDialog({ view, action }: { view: ApproveAllView; actio
           <DialogTitle>Approve all submitted grades of {view.taskTitle}?</DialogTitle>
           <DialogDescription>
             <span data-testid="approve-all-count">
-              {view.shown.length} submitted grade{view.shown.length === 1 ? "" : "s"} will be approved.
+              {list.length} submitted grade{list.length === 1 ? "" : "s"} will be approved.
             </span>{" "}
             Grades changed after approval and returned ones are not part of this.
           </DialogDescription>
         </DialogHeader>
-        {view.held.length > 0 && (
+        {older.length > 0 && (
+          <label className="flex items-start gap-2 text-[0.8125rem]" data-testid="approve-all-older">
+            <input type="checkbox" className="mt-0.5" checked={keepOlder} onChange={(e) => setKeepOlder(e.target.checked)} />
+            <span>
+              Also approve the {older.length} grade{older.length === 1 ? "" : "s"} made with an older sheet version, keeping each on its version
+              <span className="block text-xs text-ink-2">For a sheet change that doesn&apos;t affect them (fixed typos, say). They can then be published as they are.</span>
+            </span>
+          </label>
+        )}
+        {held.length > 0 && (
           <div className="grid gap-1.5 text-[0.8125rem]" data-testid="approve-all-held">
             <p className="font-medium">
-              {view.held.length} will <em>not</em> be approved — they need a look, approve them one by one:
+              {held.length} will <em>not</em> be approved — they need a look, approve them one by one:
             </p>
             <ul className="grid max-h-48 gap-1 overflow-auto rounded-[var(--p-radius-2)] bg-sunken p-2">
-              {view.held.map((h) => (
+              {held.map((h) => (
                 <li key={`${h.code}-${h.name}`} className="flex flex-wrap justify-between gap-x-3">
                   <span>
                     {h.name} <span className="font-mono text-xs text-ink-3">{h.code ?? ""}</span>
@@ -73,8 +90,8 @@ export function ApproveAllDialog({ view, action }: { view: ApproveAllView; actio
           <DialogClose asChild>
             <Button variant="outline">Cancel</Button>
           </DialogClose>
-          <Button onClick={confirm} disabled={pending || view.shown.length === 0} data-testid="approve-all-confirm">
-            Approve {view.shown.length}
+          <Button onClick={confirm} disabled={pending || list.length === 0} data-testid="approve-all-confirm">
+            Approve {list.length}
           </Button>
         </DialogFooter>
       </DialogContent>

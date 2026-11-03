@@ -126,6 +126,12 @@ describe("publish preview", () => {
     assignToTask(w.db, w.admin, newer, w.taskId);
     const p = buildPublishPreview(w.db, w.admin, w.taskId, POINTS);
     expect(p.rows.find((r) => r.name === "Student 01")).toMatchObject({ status: "needs_rescore", detail: expect.stringContaining("re-score") });
+    // S51: once the reviewer accepted it on its own version, it publishes like any approved grade
+    w.db.update(grades).set({ olderSheet: "accepted" }).where(eq(grades.studentId, w.studentIds[0])).run();
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows.find((r) => r.name === "Student 01")).toMatchObject({ status: "ready" });
+    // a pending regrade is still held
+    w.db.update(grades).set({ olderSheet: "regrade" }).where(eq(grades.studentId, w.studentIds[0])).run();
+    expect(buildPublishPreview(w.db, w.admin, w.taskId, POINTS).rows.find((r) => r.name === "Student 01")).toMatchObject({ status: "needs_rescore" });
   });
 
   it("is admin-only", () => {

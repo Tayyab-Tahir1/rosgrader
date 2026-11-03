@@ -25,6 +25,7 @@ import {
   saveImportedRubric,
 } from "@/lib/rubrics/repo";
 import { applyRescore, previewRescore, type RescorePreview, type RescorePreviewRow } from "@/lib/rubrics/rescore";
+import { fixVersionText } from "@/lib/rubrics/text-fix";
 import { RubricInvalidError, RubricLockedError } from "@/lib/rubrics/versioning";
 
 function toId(value: unknown): number {
@@ -259,6 +260,27 @@ export async function applyRescoreAction(versionId: number, taskId: number): Pro
     const result = applyRescore(getDb(), actorOf(admin), { versionId: toId(versionId), taskId: toId(taskId) });
     revalidatePath("/admin/rubrics");
     return result;
+  } catch (error) {
+    const message = refusal(error);
+    if (message) return { error: message };
+    throw error;
+  }
+}
+
+export type FixWordingResult = { error: string } | { ok: string };
+
+/** "Fix wording" (S51): correct the text of a published or frozen version in place — no new version. */
+export async function fixWordingAction(versionId: number, openedAt: string, content: Rubric): Promise<FixWordingResult> {
+  const admin = await requireAdmin();
+  const opened = new Date(String(openedAt));
+  if (Number.isNaN(opened.getTime())) return { error: "Reload the page and try again." };
+  try {
+    const out = fixVersionText(getDb(), actorOf(admin), toId(versionId), content, opened);
+    revalidatePath("/admin/rubrics", "layout");
+    revalidatePath("/review", "layout");
+    if (out.changes.length === 0) return { ok: "Nothing changed." };
+    const relabelled = out.gradesUpdated + out.draftsUpdated;
+    return { ok: `Saved ${out.changes.length} wording fix${out.changes.length === 1 ? "" : "es"}${relabelled > 0 ? ` · answers updated on ${out.gradesUpdated} grade record(s) and ${out.draftsUpdated} draft(s)` : ""}.` };
   } catch (error) {
     const message = refusal(error);
     if (message) return { error: message };

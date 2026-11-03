@@ -144,6 +144,12 @@ export function RescoreDialog({ versionId, version, tasks, actions }: { versionI
             )}
           </div>
         )}
+        {state && "preview" in state && state.preview.accepted > 0 && (
+          <p className="text-xs text-ink-2" data-testid="rescore-accepted">
+            {state.preview.accepted} grade{state.preview.accepted === 1 ? " was" : "s were"} accepted by the reviewer on {state.preview.accepted === 1 ? "its" : "their"} own version and{" "}
+            {state.preview.accepted === 1 ? "stays" : "stay"} as {state.preview.accepted === 1 ? "it is" : "they are"}.
+          </p>
+        )}
         {result && (
           <p role="status" className="text-xs text-ink-2" data-testid="rescore-result">
             {result}

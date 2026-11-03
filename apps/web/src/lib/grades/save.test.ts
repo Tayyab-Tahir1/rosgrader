@@ -269,7 +269,15 @@ describe("grade save", () => {
     const newer = editRubric(db, A(), rubricId).versionId;
     publishVersion(db, A(), newer);
     assignToTask(db, A(), newer, w.taskId);
-    expect(olderSheetNotice(db, first.grade)).toEqual({ graded: 1, current: 2, text: "Graded with sheet v1; the task now uses v2 — ask an admin to re-score." });
+    expect(olderSheetNotice(db, first.grade)).toEqual({
+      graded: 1,
+      current: 2,
+      accepted: false,
+      regrade: false,
+      text: "Graded with sheet v1; the task now uses v2 — the reviewer can accept it on v1 or return it for a regrade (or an admin re-scores it).",
+    });
+    expect(olderSheetNotice(db, { ...first.grade, olderSheet: "accepted" })).toMatchObject({ accepted: true, text: "Graded with sheet v1; the task now uses v2 — the reviewer accepted it on v1." });
+    expect(olderSheetNotice(db, { ...first.grade, olderSheet: "regrade" })).toMatchObject({ regrade: true, text: expect.stringContaining("regraded with the current sheet (v2)") });
   });
 
   it("a student without a code on record: the grader types it (S44); with nothing typed the grade is refused", () => {

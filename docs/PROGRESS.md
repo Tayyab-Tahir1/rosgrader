@@ -1218,3 +1218,24 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
   before the copy was checked. Noted, not changed: a browser that plays the container but not its audio (AC3 in MKV)
   plays silently; Playwright's Chromium has no H.264, so the e2e checks MP4s by their bytes and an opt-in run in the
   installed Chrome (`SCREENSHOTS=1`) plays all three clips.
+
+## 2026-11-03 — S51 Grades made with an older sheet version; fix wording in place
+
+- **Asked (user):** graders graded some students with sheet vN, then the reviewer published vN+1 (fixed typos). The
+  reviewer wants to accept those grades on vN, or send them back to be regraded on vN+1, and to fix the text of vN
+  without pushing a new version.
+- **Built:**
+  - `grades.older_sheet` (migration 0034): `accepted` | `regrade` | null. `olderSheetNotice` reports both, and only an
+    unaccepted one holds Publish ("needs re-score") and Approve all.
+  - Reviewer: **Approve on v<n>** (`approveGrade` `keepOlderSheet`, also on an already-approved grade); **Edit**
+    on an older-version grade saves on that version and accepts it; **Return…** offers **Regrade with the current
+    sheet** (`returnGrade` `regrade`, note optional, first line added by the server). The grader's page then opens
+    the assigned version with `regradeAnswers` (carried by `keyNorm`, invalid options dropped), and `saveGradeIn`
+    refuses to keep the older version. **Approve all** can include grades held only for an older version
+    (`acceptOlderSheet`). Re-score skips accepted grades and counts them.
+  - **Fix wording** (`/admin/rubrics/<id>/wording`, `lib/rubrics/text-fix`): text-only correction of a published or
+    frozen version in place. Ids, types, points, required, roles, media and answer keys must match. Relabelled options
+    and columns keep `formerLabels` (the checker's old wording maps through `sheetUnits` aliases), and grades,
+    history copies and drafts are relabelled. Identity lists are locked, archived courses refused, lint errors
+    refused, and every change is audited in `rubric.text_fix`.
+

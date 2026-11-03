@@ -47,9 +47,16 @@ export const mediaSchema = z.object({
 });
 export type Media = z.infer<typeof mediaSchema>;
 
+/**
+ * S51: labels an option had before its wording was fixed in place ("Fix wording"); the checker's suggestions may still
+ * use one, and are matched to the option through it.
+ */
+const formerLabels = z.array(z.string().max(500)).max(20).optional();
+
 export const optionSchema = z.object({
   id,
   label: z.string().max(500),
+  formerLabels,
   points,
   /** A reference picture shown with the option (Google Forms allows one per option). */
   media: z.array(mediaSchema).max(1).optional(),
@@ -69,7 +76,7 @@ const itemBase = {
   media: z.array(mediaSchema).max(20).optional(),
 };
 
-export const gridColumnSchema = z.object({ id, label: z.string().max(500) });
+export const gridColumnSchema = z.object({ id, label: z.string().max(500), formerLabels });
 export type GridColumn = z.infer<typeof gridColumnSchema>;
 
 export const gridRowSchema = z.object({
@@ -192,8 +199,8 @@ export interface Unit {
   row: string | null;
   sectionId: string;
   itemId: string;
-  /** Option labels with points; empty for text units. */
-  options: { label: string; points: number; media?: Media[] }[];
+  /** Option labels with points; empty for text units. `formerLabels`: see `optionSchema`. */
+  options: { label: string; points: number; media?: Media[]; formerLabels?: string[] }[];
   role?: FieldRole;
 }
 
@@ -217,7 +224,7 @@ export function unitsOf(rubric: Pick<Rubric, "sections">): Unit[] {
             row: row.label,
             sectionId: section.id,
             itemId: item.id,
-            options: item.columns.map((c) => ({ label: c.label, points: row.points[c.id] ?? 0 })),
+            options: item.columns.map((c) => ({ label: c.label, points: row.points[c.id] ?? 0, ...(c.formerLabels?.length ? { formerLabels: c.formerLabels } : {}) })),
           });
         }
       } else if (item.type === "single_choice" || item.type === "multi_choice" || item.type === "dropdown") {
@@ -230,7 +237,7 @@ export function unitsOf(rubric: Pick<Rubric, "sections">): Unit[] {
           row: null,
           sectionId: section.id,
           itemId: item.id,
-          options: item.options.map((o) => ({ label: o.label, points: o.points, ...(o.media ? { media: o.media } : {}) })),
+          options: item.options.map((o) => ({ label: o.label, points: o.points, ...(o.media ? { media: o.media } : {}), ...(o.formerLabels?.length ? { formerLabels: o.formerLabels } : {}) })),
           role: item.role,
         });
       } else if (item.type === "short_text" || item.type === "long_text") {

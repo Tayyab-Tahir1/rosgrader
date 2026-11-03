@@ -7,7 +7,7 @@ import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { DEMO_RUBRIC } from "./demo";
 import { type GridItem, type Rubric, unitsOf, withDerivedKeys } from "./model";
 import { assignToTask, createRubric, editRubric, getVersion, markVersionGraded, publishVersion, saveDraft } from "./repo";
-import { applyRescore, planRescore, previewRescore } from "./rescore";
+import { applyRescore, planRescore, previewRescore, regradeAnswers } from "./rescore";
 
 const base = (): Rubric => {
   const r = structuredClone(DEMO_RUBRIC);
@@ -87,6 +87,23 @@ describe("planRescore (pure)", () => {
   });
 });
 
+describe("regradeAnswers (pure, S51)", () => {
+  it("carries answers to unchanged questions and drops those that are not options any more", () => {
+    const v1 = { ...base(), status: "frozen" as const };
+    const v2 = structuredClone(v1);
+    const grid = v2.sections[1].items[0] as GridItem;
+    const almost = grid.columns[1].id;
+    grid.columns = grid.columns.filter((c) => c.id !== almost);
+    const given = answersFor(v1, { [folder.key]: "Almost, with slight error", [spacing.key]: "Yes" });
+    const out = regradeAnswers(v1, v2, given);
+    expect(Object.hasOwn(out, folder.key)).toBe(false);
+    expect(out[spacing.key]).toBe("Yes");
+    // a retitled question starts empty on the new version
+    const retitled = withDerivedKeys({ ...v1, sections: v1.sections.map((x, i) => (i === 1 ? { ...x, items: x.items.map((it) => ({ ...it, title: `${it.title} (fixed)` })) } : x)) });
+    expect(Object.keys(regradeAnswers(v1, retitled, given)).some((k) => k.includes("(fixed)"))).toBe(false);
+  });
+});
+
 describe("previewRescore / applyRescore", () => {
   let db: Db;
   let admin: Actor;
@@ -134,6 +151,17 @@ describe("previewRescore / applyRescore", () => {
       ["Synthetic Student A", "Grader Beta", 1, 3, 1, -2, "ok"],
       ["Synthetic Student B", "Grader Beta", 1, 6, 6, 0, "unchanged"],
     ]);
+  });
+
+  it("leaves the grades the reviewer accepted on their own version alone (S51) and counts them", () => {
+    const { v1, v2, g1, g2 } = setup();
+    db.update(grades).set({ olderSheet: "accepted" }).where(eq(grades.id, g1)).run();
+    const p = previewRescore(db, admin, { taskId, versionId: v2 });
+    expect(p.accepted).toBe(1);
+    expect(p.rows.map((r) => r.gradeId)).toEqual([g2]);
+    expect(applyRescore(db, admin, { taskId, versionId: v2 })).toMatchObject({ applied: 1 });
+    expect(db.select().from(grades).where(eq(grades.id, g1)).get()).toMatchObject({ rubricVersionId: v1, olderSheet: "accepted", points: 3 });
+    expect(db.select().from(grades).where(eq(grades.id, g2)).get()).toMatchObject({ rubricVersionId: v2, olderSheet: null });
   });
 
   it("applies in one transaction: new version and score, history row with the old score, audit, idempotent", () => {

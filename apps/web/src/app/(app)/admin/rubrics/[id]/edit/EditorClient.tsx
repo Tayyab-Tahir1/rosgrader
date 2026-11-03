@@ -1,6 +1,6 @@
 "use client";
 
-import { CopyPlus, Eye, ImageDown, Link2, LoaderCircle, PencilLine, Trash2 } from "lucide-react";
+import { CopyPlus, Eye, ImageDown, Link2, LoaderCircle, PencilLine, SpellCheck, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useActionState, useId, useState } from "react";
@@ -186,6 +186,13 @@ export function EditorClient(props: EditorClientProps) {
           </form>
         ))}
       {!editable && (
+        <Button variant="outline" size="sm" asChild>
+          <Link href={`/admin/rubrics/${rubricId}/wording?v=${versionId}`} data-testid="fix-wording" title={`Correct typos in v${current?.version} itself — no new version, grades stay on it`}>
+            <SpellCheck aria-hidden /> Fix wording
+          </Link>
+        </Button>
+      )}
+      {!editable && (
         <Dialog>
           <DialogTrigger asChild>
             <Button size="sm" data-testid="assign-open">
@@ -333,7 +340,9 @@ export function EditorClient(props: EditorClientProps) {
           <span className="inline-flex flex-wrap items-center gap-2" data-testid="version-status">
             <VersionStatus status={status} version={current?.version} />
             {props.assignedTask && <span>grading {props.assignedTask}</span>}
-            {!editable && <span className="text-ink-3">Read-only — “Edit” starts version {Math.max(...props.versions.map((v) => v.version)) + 1}.</span>}
+            {!editable && (
+              <span className="text-ink-3">Read-only — “Edit” starts version {Math.max(...props.versions.map((v) => v.version)) + 1}; “Fix wording” corrects typos in this one.</span>
+            )}
           </span>
         }
         toolbar={toolbar}

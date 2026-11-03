@@ -9,7 +9,7 @@ import type { Db } from "@/lib/db/db";
 import { allocations, analysisRuns, type Grade, grades, students, submissions, tasks, users } from "@/lib/db/schema";
 import { loadScores, type ScoreRecord, scoreKey } from "@/lib/grades/repo";
 import { appendGradeToSheet } from "@/lib/grades/sheet-append";
-import { olderSheetNotice, saveCounts, type SaveCounts, type SaveGradeInput, type SaveGradeResult, saveGradeIn } from "@/lib/grades/save";
+import { olderSheetNotice, type OlderSheetNotice, saveCounts, type SaveCounts, type SaveGradeInput, type SaveGradeResult, saveGradeIn } from "@/lib/grades/save";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { enqueueMail } from "@/lib/mail/outbox";
 import { assertCourseWritable, assertTaskWritable } from "@/lib/moodle/course-guard";
@@ -40,8 +40,13 @@ export interface ReviewRow {
   final: number | null;
   /** Hash of the full student-visible text now (what an approval would cover); "" without a score. */
   feedbackHash: string;
-  /** The grade was made with an older sheet version than the task's assigned one (Publish says "needs re-score"). */
+  /**
+   * The grade was made with an older sheet version than the task's assigned one and the reviewer has not accepted it
+   * on that version (Publish says "needs re-score").
+   */
   needsRescore: boolean;
+  /** S51: the older sheet version it was graded with, and the reviewer's call on it; null on the current sheet. */
+  olderSheet: { graded: number; current: number; accepted: boolean; regrade: boolean } | null;
   bucket: ReviewBucket;
   note: string | null;
   /** When the reviewer last acted on it / who edited it. */
@@ -118,6 +123,7 @@ function collect(db: Reader & Pick<Db, "transaction">, actor: Actor, courseId: n
     const report = run ? parseReport(run.report) : null;
     const top = report ? similarityHits(report).find((h) => h.studentId !== g.studentId) : undefined;
     const level = top ? similarityLevel(top.score, flags.get(g.taskId)!) : "none";
+    const older = olderSheetNotice(db, g);
     return {
       gradeId: g.id,
       taskId: g.taskId,
@@ -130,7 +136,8 @@ function collect(db: Reader & Pick<Db, "transaction">, actor: Actor, courseId: n
       ownGrade: reviewer?.id === g.graderId,
       final,
       feedbackHash: score ? feedbackHashOf(g.commentStudent, score) : "",
-      needsRescore: olderSheetNotice(db, g) !== null,
+      needsRescore: older !== null && !older.accepted,
+      olderSheet: older ? { graded: older.graded, current: older.current, accepted: older.accepted, regrade: older.regrade } : null,
       bucket: reviewBucket(g, score),
       note: g.reviewNote,
       reviewedAt: g.reviewedAt,
@@ -220,9 +227,10 @@ export interface Expected {
 const CHANGED = "This grade changed since you opened it — reload to see the current score and text.";
 const sameExpected = (e: Expected, final: number, feedbackHash: string) => Math.abs(e.final - final) < 1e-9 && e.feedbackHash === feedbackHash;
 
-function stamp(tx: Tx, grade: Grade, reviewerId: number, score: ScoreRecord, now: Date): void {
+function stamp(tx: Tx, grade: Grade, reviewerId: number, score: ScoreRecord, now: Date, acceptOlderSheet = false): void {
   tx.update(grades)
     .set({
+      ...(acceptOlderSheet ? { olderSheet: "accepted" as const } : {}),
       reviewStatus: "approved",
       reviewedBy: reviewerId,
       reviewedAt: now,
@@ -242,15 +250,33 @@ export interface ApproveResult {
   gradeId: number;
   /** false: it was already approved and nothing changed since. */
   approved: boolean;
+  /** S51: the reviewer accepted it on the older sheet version it was graded with (it can be published now). */
+  acceptedOlderSheet: boolean;
   /** The task appends approved grades to its Google responses sheet and this one has not been sent yet. */
   appendPending: boolean;
 }
 
+export interface ApproveOptions {
+  /**
+   * S51: the grade was made with an older sheet version than the task's assigned one and the reviewer accepts it on
+   * that version (a typo-only sheet change, say): it stays on its version and publishes like any approved grade.
+   */
+  keepOlderSheet?: boolean;
+}
+
+/** The older-sheet notice of a grade that the reviewer has not accepted yet; null when there is nothing to accept. */
+function unacceptedOlderSheet(tx: Pick<Db, "select">, grade: Grade): OlderSheetNotice | null {
+  const notice = olderSheetNotice(tx, grade);
+  return notice && !notice.accepted ? notice : null;
+}
+
 /**
  * Reviewer: approve one grade, exactly as they saw it (`expected` final score and student-visible text). Idempotent.
- * A grade that changed since it was opened (another admin's adjustment, say) is refused, never approved blind.
+ * A grade that changed since it was opened (another admin's adjustment, say) is refused, never approved blind. With
+ * `keepOlderSheet`, a grade made with an older sheet version is accepted on that version too (also when it was
+ * approved before).
  */
-export function approveGrade(db: Db, actor: Actor, gradeId: number, expected: Expected, now: Date = new Date()): ApproveResult {
+export function approveGrade(db: Db, actor: Actor, gradeId: number, expected: Expected, now: Date = new Date(), opts: ApproveOptions = {}): ApproveResult {
   return db.transaction(
     (tx) => {
       const { grade, reviewer } = loadForReview(tx, actor, gradeId);
@@ -258,27 +284,59 @@ export function approveGrade(db: Db, actor: Actor, gradeId: number, expected: Ex
       const score = scoreOf(tx, grade);
       if (!sameExpected(expected, score.final!, feedbackHashOf(grade.commentStudent, score))) throw new DomainError("changed_since_opened", CHANGED);
       const appendPending = OWES_SHEET_ROW.includes(grade.sheetStatus);
-      if (reviewBucket(grade, score) === "approved") return { gradeId, approved: false, appendPending };
-      stamp(tx, grade, reviewer.id, score, now);
+      const older = opts.keepOlderSheet ? unacceptedOlderSheet(tx, grade) : null;
+      if (older) {
+        const meta = { gradeId, taskId: grade.taskId, studentId: grade.studentId, rubricVersionId: grade.rubricVersionId, graded: older.graded, current: older.current };
+        audit(tx, { actorId: reviewer.id, action: "review.accept_older_sheet", target: `grade:${gradeId}`, meta }, now);
+      }
+      if (reviewBucket(grade, score) === "approved") {
+        if (older) tx.update(grades).set({ olderSheet: "accepted" }).where(eq(grades.id, gradeId)).run();
+        return { gradeId, approved: false, acceptedOlderSheet: older !== null, appendPending };
+      }
+      stamp(tx, grade, reviewer.id, score, now, older !== null);
       audit(tx, { actorId: reviewer.id, action: "review.approve", target: `grade:${gradeId}`, meta: { gradeId, taskId: grade.taskId, studentId: grade.studentId, final: score.final } }, now);
-      return { gradeId, approved: true, appendPending };
+      return { gradeId, approved: true, acceptedOlderSheet: older !== null, appendPending };
     },
     { behavior: "immediate" },
   );
 }
 
-/** Reviewer: send a grade back to the grader with a required note; the grader is emailed (student code only). */
-export function returnGrade(db: Db, actor: Actor, gradeId: number, note: string, now: Date = new Date()): void {
-  const text = note.trim().replace(/\r\n/g, "\n").slice(0, NOTE_MAX);
-  if (!text) throw new DomainError("note_required", "Write a note for the grader — what should they look at?");
+export interface ReturnOptions {
+  /**
+   * S51: the grade was made with an older sheet version; the grader regrades it with the task's assigned version
+   * (their answers to unchanged questions are carried over). The note says so on its first line.
+   */
+  regrade?: boolean;
+}
+
+/**
+ * Reviewer: send a grade back to the grader with a note (required, except for a regrade, whose first line says what
+ * to do); the grader is emailed (student code only).
+ */
+export function returnGrade(db: Db, actor: Actor, gradeId: number, note: string, now: Date = new Date(), opts: ReturnOptions = {}): void {
+  const given = note.trim().replace(/\r\n/g, "\n");
+  if (!given && !opts.regrade) throw new DomainError("note_required", "Write a note for the grader — what should they look at?");
   db.transaction(
     (tx) => {
       const { grade, reviewer } = loadForReview(tx, actor, gradeId);
+      const older = opts.regrade ? olderSheetNotice(tx, grade) : null;
+      if (opts.regrade && !older) throw new DomainError("not_older_sheet", "This grade already uses the task's current grading sheet — return it without a regrade.");
+      const text = (older ? `Regrade with the current grading sheet (v${older.current}).${given ? `\n${given}` : ""}` : given).slice(0, NOTE_MAX);
       tx.update(grades)
-        .set({ reviewStatus: "returned", reviewedBy: reviewer.id, reviewedAt: now, reviewNote: text, approvedFinal: null, approvedCommentHash: null, approvedFeedbackHash: null })
+        .set({
+          reviewStatus: "returned",
+          reviewedBy: reviewer.id,
+          reviewedAt: now,
+          reviewNote: text,
+          approvedFinal: null,
+          approvedCommentHash: null,
+          approvedFeedbackHash: null,
+          ...(older ? { olderSheet: "regrade" as const } : {}),
+        })
         .where(eq(grades.id, gradeId))
         .run();
-      audit(tx, { actorId: reviewer.id, action: "review.return", target: `grade:${gradeId}`, meta: { gradeId, taskId: grade.taskId, studentId: grade.studentId, graderId: grade.graderId } }, now);
+      const meta = { gradeId, taskId: grade.taskId, studentId: grade.studentId, graderId: grade.graderId, ...(older ? { regrade: { from: older.graded, to: older.current } } : {}) };
+      audit(tx, { actorId: reviewer.id, action: "review.return", target: `grade:${gradeId}`, meta }, now);
       const grader = tx.select().from(users).where(eq(users.id, grade.graderId)).get();
       const student = tx.select({ code: students.code }).from(students).where(eq(students.id, grade.studentId)).get();
       const task = tx.select({ title: tasks.title }).from(tasks).where(eq(tasks.id, grade.taskId)).get();
@@ -348,12 +406,14 @@ export function editAndApprove(db: Db, actor: Actor, input: SaveGradeInput & { o
       const summary = changes.length > 0 ? changes.join("\n").slice(0, 2000) : "Edited by the reviewer.";
       const score = scoreOf(tx, saved.grade);
       const final = score.final;
-      const stamped = { ...saved.grade, reviewNote: summary };
+      // S51: saved on the older sheet version the grade was made with = the reviewer accepts it on that version
+      const keptOlder = olderSheetNotice(tx, saved.grade) !== null;
+      const stamped = { ...saved.grade, reviewNote: summary, ...(keptOlder ? { olderSheet: "accepted" as const } : {}) };
       tx.update(grades).set({ reviewNote: summary }).where(eq(grades.id, saved.grade.id)).run();
-      stamp(tx, stamped, reviewer.id, score, now);
+      stamp(tx, stamped, reviewer.id, score, now, keptOlder);
       audit(
         tx,
-        { actorId: reviewer.id, action: "review.edit_approve", target: `grade:${saved.grade.id}`, meta: { gradeId: saved.grade.id, previous: before.id, graderId: saved.grade.graderId, taskId: input.taskId, studentId: input.studentId, final, changed: changes.length } },
+        { actorId: reviewer.id, action: "review.edit_approve", target: `grade:${saved.grade.id}`, meta: { gradeId: saved.grade.id, previous: before.id, graderId: saved.grade.graderId, taskId: input.taskId, studentId: input.studentId, final, changed: changes.length, ...(keptOlder ? { keptOlderSheet: true } : {}) } },
         now,
       );
       const grader = tx.select().from(users).where(eq(users.id, saved.grade.graderId)).get();
@@ -380,6 +440,8 @@ export async function appendApproved(db: Db, gradeIds: number[], sheets: Paramet
 export interface HeldGrade {
   row: ReviewRow;
   reasons: string[];
+  /** S51: held only because it was made with an older sheet version — "Approve all" may accept it on that version. */
+  olderSheetOnly: boolean;
 }
 
 export interface ApproveAllPreview {
@@ -389,10 +451,12 @@ export interface ApproveAllPreview {
   held: HeldGrade[];
 }
 
+const olderSheetReason = (o: NonNullable<ReviewRow["olderSheet"]>) => `graded with sheet v${o.graded} (the task uses v${o.current})`;
+
 function heldReasons(row: ReviewRow, live: boolean): string[] {
   const reasons: string[] = [];
   if (!live && !row.isTest) reasons.push("real grade — reviewed in live mode");
-  if (row.needsRescore) reasons.push("needs a re-score");
+  if (row.needsRescore && row.olderSheet) reasons.push(olderSheetReason(row.olderSheet));
   if (row.similarity) reasons.push("high similarity");
   if (row.rotationOverride) reasons.push("rotation override");
   const c = row.counts;
@@ -414,7 +478,8 @@ export function previewApproveAll(db: Db, actor: Actor, taskId: number): Approve
   for (const row of collect(db, actor, task.courseId, { taskId }, true)) {
     if (row.bucket !== "to_review") continue;
     const reasons = heldReasons(row, live);
-    if (reasons.length > 0) out.held.push({ row, reasons });
+    const olderSheetOnly = row.needsRescore && reasons.length === 1;
+    if (reasons.length > 0) out.held.push({ row, reasons, olderSheetOnly });
     else out.approvable.push(row);
   }
   return out;
@@ -425,13 +490,26 @@ export interface ShownGrade extends Expected {
   gradeId: number;
 }
 
+export interface ApproveAllOptions {
+  /** S51: also approve the listed grades held only for an older sheet version, accepting each on its own version. */
+  acceptOlderSheet?: boolean;
+}
+
 /**
  * Reviewer: approve exactly the grades the "Approve all" dialog listed (see `previewApproveAll`), each as it was shown.
  * Idempotent; one audit entry per grade. Anything the reviewer did not see is never approved: a grade submitted after the
  * dialog opened is simply not in the list, and a listed grade that changed (or was replaced) since refuses the whole
- * batch — nothing is approved — so the reviewer looks again.
+ * batch — nothing is approved — so the reviewer looks again. With `acceptOlderSheet`, grades held only for an older sheet
+ * version may be in the list too; they are accepted on their own version.
  */
-export function approveAll(db: Db, actor: Actor, taskId: number, shown: ShownGrade[], now: Date = new Date()): { approved: number; held: number; appendIds: number[] } {
+export function approveAll(
+  db: Db,
+  actor: Actor,
+  taskId: number,
+  shown: ShownGrade[],
+  now: Date = new Date(),
+  opts: ApproveAllOptions = {},
+): { approved: number; held: number; acceptedOlderSheet: number; appendIds: number[] } {
   return db.transaction(
     (tx) => {
       const task = tx.select({ courseId: tasks.courseId }).from(tasks).where(eq(tasks.id, taskId)).get();
@@ -439,6 +517,7 @@ export function approveAll(db: Db, actor: Actor, taskId: number, shown: ShownGra
       const reviewer = assertReviewer(tx, actor, task.courseId);
       assertTaskWritable(tx, taskId);
       const preview = previewApproveAll(tx as Db, actor, taskId);
+      const olderOnly = new Set(opts.acceptOlderSheet ? preview.held.filter((h) => h.olderSheetOnly).map((h) => h.row.gradeId) : []);
       const current = new Map(collect(tx as Db, actor, task.courseId, { taskId }, false).map((r) => [r.gradeId, r]));
       const todo: ReviewRow[] = [];
       // each grade once, whatever the list says (a repeated id must not be stamped, audited or counted twice)
@@ -447,15 +526,22 @@ export function approveAll(db: Db, actor: Actor, taskId: number, shown: ShownGra
         const row = current.get(s.gradeId);
         if (!row || row.final === null || !sameExpected(s, row.final, row.feedbackHash)) throw new DomainError("changed_since_opened", "The list changed since you opened the dialog — reload and look again. Nothing was approved.");
         if (row.bucket === "approved") continue; // an earlier click already approved it
-        if (!preview.approvable.some((r) => r.gradeId === s.gradeId)) throw new DomainError("changed_since_opened", "The list changed since you opened the dialog — reload and look again. Nothing was approved.");
+        if (!preview.approvable.some((r) => r.gradeId === s.gradeId) && !olderOnly.has(s.gradeId)) throw new DomainError("changed_since_opened", "The list changed since you opened the dialog — reload and look again. Nothing was approved.");
         todo.push(row);
       }
       let approved = 0;
+      let acceptedOlderSheet = 0;
       const appendIds: number[] = [];
       for (const row of todo) {
         const grade = tx.select().from(grades).where(eq(grades.id, row.gradeId)).get()!;
         const score = scoreOf(tx, grade);
-        stamp(tx, grade, reviewer.id, score, now);
+        const accept = olderOnly.has(grade.id);
+        stamp(tx, grade, reviewer.id, score, now, accept);
+        if (accept) {
+          acceptedOlderSheet += 1;
+          const meta = { gradeId: grade.id, taskId, studentId: row.studentId, rubricVersionId: grade.rubricVersionId, graded: row.olderSheet?.graded, current: row.olderSheet?.current, via: "approve_all" };
+          audit(tx, { actorId: reviewer.id, action: "review.accept_older_sheet", target: `grade:${grade.id}`, meta }, now);
+        }
         audit(tx, { actorId: reviewer.id, action: "review.approve", target: `grade:${grade.id}`, meta: { gradeId: grade.id, taskId, studentId: row.studentId, final: score.final, via: "approve_all" } }, now);
         approved += 1;
         if (OWES_SHEET_ROW.includes(grade.sheetStatus)) appendIds.push(grade.id);
@@ -464,8 +550,9 @@ export function approveAll(db: Db, actor: Actor, taskId: number, shown: ShownGra
         const row = current.get(s.gradeId);
         if (row?.bucket === "approved" && OWES_SHEET_ROW.includes(tx.select({ st: grades.sheetStatus }).from(grades).where(eq(grades.id, s.gradeId)).get()!.st)) appendIds.push(s.gradeId);
       }
-      audit(tx, { actorId: reviewer.id, action: "review.approve_all", target: `task:${taskId}`, meta: { approved, held: preview.held.length, shown: unique.length } }, now);
-      return { approved, held: preview.held.length, appendIds: [...new Set(appendIds)] };
+      const held = preview.held.length - acceptedOlderSheet;
+      audit(tx, { actorId: reviewer.id, action: "review.approve_all", target: `task:${taskId}`, meta: { approved, held, shown: unique.length, acceptedOlderSheet } }, now);
+      return { approved, held, acceptedOlderSheet, appendIds: [...new Set(appendIds)] };
     },
     { behavior: "immediate" },
   );
