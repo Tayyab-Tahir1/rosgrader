@@ -208,6 +208,11 @@ export const tasks = sqliteTable(
     weights: text("weights", { mode: "json" }).$type<Record<string, number>>(),
     dueAt: timestamp("due_at"),
     cutoffAt: timestamp("cutoff_at"),
+    /**
+     * S52: the Moodle assignment's maximum grade (points), read at sync; null for a scale, an ungraded assignment or a
+     * task not synced since. A final score (sheet + adjustments) never goes above it: bonus points fill lost points only.
+     */
+    maxGrade: real("max_grade"),
     sortOrder: integer("sort_order").notNull().default(0),
     /** Last successful Moodle submission sync for this task (drives the 5-minute staleness rule). */
     syncedAt: timestamp("synced_at"),
@@ -252,6 +257,8 @@ export const submissions = sqliteTable(
     extensionUntil: timestamp("extension_until"),
     versionHash: text("version_hash"),
     files: text("files", { mode: "json" }).$type<SubmissionFile[]>(),
+    /** S52: the online-text part holds text; null = not known (synced before S52). */
+    hasText: integer("has_text", { mode: "boolean" }),
     /** True while the parent task is removed from Moodle: the row is kept for history but not actionable. */
     stale: integer("stale", { mode: "boolean" }).notNull().default(false),
     syncedAt: timestamp("synced_at"),

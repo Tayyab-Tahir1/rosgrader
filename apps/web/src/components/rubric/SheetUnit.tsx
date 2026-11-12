@@ -264,7 +264,7 @@ export function SheetUnit(props: SheetUnitProps) {
       )}
     >
       <div className="flex items-start justify-between gap-3">
-        <p id={labelId} className={cn("leading-snug", dense ? "text-[0.8125rem]" : "text-sm")}>
+        <p id={labelId} className={cn("min-w-0 leading-snug font-semibold text-ink [overflow-wrap:anywhere]", dense ? "text-[0.8125rem]" : "text-sm")}>
           {label}
           {unit.required && !readOnly && (
             <span className="ml-0.5 text-danger" aria-hidden>

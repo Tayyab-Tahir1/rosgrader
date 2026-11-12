@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "@/lib/allocation/testing/synthetic";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { auditLog, courses, gradeAdjustments } from "@/lib/db/schema";
+import { auditLog, courses, gradeAdjustments, tasks } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { addAdjustment, clearOverride, latePenaltyPoints, recomputeLatePenalties, refreshLatePenalties, removeAdjustment, setOverride, syncLatePenalty } from "./adjustments";
 import { loadScores, scoreKey } from "./repo";
@@ -146,5 +146,23 @@ describe("review round 1 — adjustments", () => {
     expect(refreshLatePenalties(db, course.id)).toBe(1);
     expect(loadScores(db, [t.id]).get(scoreKey(t.id, s.id))?.final).toBe(7);
     expect(refreshLatePenalties(db, course.id)).toBe(0);
+  });
+});
+
+describe("S52: loadScores caps at the task's Moodle maximum", () => {
+  it("uses tasks.max_grade, and leaves tasks without one alone", () => {
+    testEnv();
+    const db = memoryDb();
+    const course = makeCourse(db, 37892);
+    const capped = makeTask(db, course.id, "Task 1", 1, due);
+    const open = makeTask(db, course.id, "Task 2", 2, due);
+    const grader = makeUser(db, "grader", "Grader Alpha", "alpha@example.test");
+    const [student] = makeStudents(db, course.id, 1, 1000);
+    db.update(tasks).set({ maxGrade: 100 }).where(eq(tasks.id, capped.id)).run();
+    makeGrade(db, capped.id, student.id, grader.id, 107.5);
+    makeGrade(db, open.id, student.id, grader.id, 107.5);
+    const scores = loadScores(db, [capped.id, open.id]);
+    expect(scores.get(scoreKey(capped.id, student.id))).toMatchObject({ rubricScore: 107.5, final: 100, cappedAtMax: true });
+    expect(scores.get(scoreKey(open.id, student.id))).toMatchObject({ final: 107.5, cappedAtMax: false });
   });
 });

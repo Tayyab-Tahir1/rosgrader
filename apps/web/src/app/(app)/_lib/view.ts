@@ -86,5 +86,6 @@ export function scoreView(r: ScoreRecord): ScoreView {
     override: r.override ? { value: r.override.value, reason: r.override.reason } : null,
     computed: r.computed,
     final: r.final,
+    cappedAt: r.cappedAtMax ? r.maxScore : null,
   };
 }

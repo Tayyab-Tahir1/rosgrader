@@ -48,6 +48,8 @@ export interface BoardRowView {
   late: boolean;
   /** S27: done by an imported responses-sheet grading (no app grade); the admin can leave it with its grader. */
   gradedOnSheet?: boolean;
+  /** S52: nothing handed in — nothing to grade (move it back or leave it). */
+  nothingSubmitted?: boolean;
   rotation: StudentRotation;
 }
 

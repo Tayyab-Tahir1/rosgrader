@@ -12,7 +12,7 @@ export type Eligibility =
   /** The assignment no longer exists in Moodle; the row is kept for history only. */
   | { state: "task_removed" };
 
-export type EligibilityInput = Pick<Submission, "status" | "extensionUntil"> & {
+export type EligibilityInput = Pick<Submission, "status" | "extensionUntil"> & Partial<Pick<Submission, "files" | "hasText">> & {
   /** A current grade exists (or the Excel import marked the student done, or a responses sheet graded this version). */
   graded: boolean;
   /** The parent task was removed from Moodle. */
@@ -20,15 +20,28 @@ export type EligibilityInput = Pick<Submission, "status" | "extensionUntil"> & {
 };
 
 /**
- * Should this student be handed out by "Distribute"? Only Moodle-submitted work that is not graded yet and is
- * not covered by an extension that has not expired. Late submissions are eligible (and flagged elsewhere).
- * `null` = the student has no submission at all.
+ * S52: is there handed-in work? Moodle's `submitted` with something in it. A `reopened` attempt waits for the student
+ * to submit again (Moodle turns it into `submitted` when they do) — reopening is a common way to give extra time — and
+ * a `submitted` record with no files and no online text holds nothing to grade. Rows synced before S52 don't know
+ * about online text (`hasText` null) and count as long as they are `submitted`.
+ */
+export function hasSubmittedWork(s: Pick<Submission, "status"> & Partial<Pick<Submission, "files" | "hasText">>): boolean {
+  if (s.status !== "submitted") return false;
+  const empty = Array.isArray(s.files) && s.files.length === 0 && s.hasText === false;
+  return !empty;
+}
+
+/**
+ * Should this student be handed out by "Distribute"? Only Moodle-submitted work (`hasSubmittedWork`) that is not
+ * graded yet and is not covered by an extension that has not expired. Late submissions are eligible (and flagged
+ * elsewhere). `null` = the student has no submission at all.
  */
 export function eligibleForDistribution(submission: EligibilityInput | null, now: Date): Eligibility {
   if (!submission || submission.status === "new") return { state: "not_submitted" };
   if (submission.stale) return { state: "task_removed" };
   if (submission.status === "draft") return { state: "draft" };
   if (submission.graded) return { state: "already_graded" };
+  if (!hasSubmittedWork(submission)) return { state: "not_submitted" };
   if (submission.extensionUntil && submission.extensionUntil.getTime() > now.getTime()) {
     return { state: "waiting_extension", until: submission.extensionUntil };
   }
@@ -49,7 +62,7 @@ export function loadEligibility(db: Db, taskId: number, now: Date): { studentId:
   for (const { id } of roster) if (imported.has(importedKey(taskId, id))) graded.add(id);
   return roster.map(({ id }) => {
     const s = subs.get(id);
-    const input = s ? { status: s.status, extensionUntil: s.extensionUntil, graded: graded.has(id), stale: s.stale } : null;
+    const input = s ? { status: s.status, extensionUntil: s.extensionUntil, files: s.files, hasText: s.hasText, graded: graded.has(id), stale: s.stale } : null;
     return { studentId: id, result: eligibleForDistribution(input, now) };
   });
 }

@@ -1,6 +1,8 @@
 /**
  * Final score of a student's task result (PLAN §3 "Points"):
- *   final = override ?? (rubric score + Σ adjustments), clamped at 0 unless the task allows negatives.
+ *   final = override ?? (rubric score + Σ adjustments), clamped at 0 unless the task allows negatives, and — S52 — at
+ *   the task's maximum (Moodle's): a sheet with bonus parts can reach more, but bonus points only fill points lost
+ *   elsewhere (85 + 5 bonus = 90; 100 + 5 bonus = 100). An admin's override is taken as set.
  * Pure — the DB loaders live in `./repo.ts`.
  */
 
@@ -16,6 +18,8 @@ export interface ScoreInput {
   adjustments: readonly AdjustmentLine[];
   override: { value: number; reason: string } | null;
   allowNegative?: boolean;
+  /** S52: the task's maximum; null/undefined = no cap (a scale, an ungraded assignment, not synced yet). */
+  maxScore?: number | null;
 }
 
 export interface ScoreResult {
@@ -27,6 +31,10 @@ export interface ScoreResult {
   final: number | null;
   overridden: boolean;
   clampedAtZero: boolean;
+  /** S52: rubric + adjustments went above the task's maximum and were brought down to it. */
+  cappedAtMax: boolean;
+  /** The maximum the cap used (null = none). */
+  maxScore: number | null;
 }
 
 /** Round half away from zero to 2 decimals (scores are shown and exported with at most 2). */
@@ -39,12 +47,16 @@ export function computeFinalScore(input: ScoreInput): ScoreResult {
   const adjustmentTotal = round2(input.adjustments.reduce((sum, a) => sum + a.points, 0));
   const raw = input.rubricScore === null ? null : round2(input.rubricScore + adjustmentTotal);
   const clampedAtZero = raw !== null && raw < 0 && !input.allowNegative;
-  const computed = raw === null ? null : clampedAtZero ? 0 : raw;
+  const floored = raw === null ? null : clampedAtZero ? 0 : raw;
+  const maxScore = input.maxScore !== null && input.maxScore !== undefined && input.maxScore > 0 ? input.maxScore : null;
+  const cappedAtMax = floored !== null && maxScore !== null && floored > maxScore;
+  const computed = cappedAtMax ? maxScore : floored;
+  const base = { rubricScore: input.rubricScore, adjustmentTotal, computed, clampedAtZero, cappedAtMax, maxScore };
   if (input.override) {
     const value = input.override.value < 0 && !input.allowNegative ? 0 : round2(input.override.value);
-    return { rubricScore: input.rubricScore, adjustmentTotal, computed, final: value, overridden: true, clampedAtZero };
+    return { ...base, final: value, overridden: true };
   }
-  return { rubricScore: input.rubricScore, adjustmentTotal, computed, final: computed, overridden: false, clampedAtZero };
+  return { ...base, final: computed, overridden: false };
 }
 
 /** "9.5", "10", "-1.25" — compact score text for tables. */

@@ -19,6 +19,7 @@ import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { compareTasks } from "@/lib/allocation/rotation";
 import { importedDoneKeys, importedGradings, type ImportedGrading } from "@/lib/history/responses/imported-done";
 import { loadScores, scoreKey } from "./repo";
+import { hasSubmittedWork } from "@/lib/moodle/eligibility";
 
 type Reader = Pick<Db, "select">;
 
@@ -125,7 +126,8 @@ export function courseOverview(db: Reader, actor: Actor, courseId: number): Cour
       const score = scores.get(key);
       // an open drop only matters while nobody holds the student (an import may re-allocate without closing it)
       const drop = allocBy.has(key) ? undefined : dropBy.get(key);
-      const submitted = sub && (sub.status === "submitted" || sub.status === "reopened");
+      // S52: handed-in work only (a reopened attempt waits for the student; an empty record holds nothing)
+      const submitted = sub !== undefined && hasSubmittedWork(sub);
       const imp = grade ? undefined : imports.get(key);
       const status: CellStatus =
         grade || markBy.has(key) || (imp && !imp.resubmitted) ? "graded" : submitted && alloc && (alloc.openedAt || draftBy.has(key)) ? "in-progress" : submitted ? "submitted" : "missing";

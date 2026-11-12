@@ -41,6 +41,7 @@ function toView(row: QueueRow, taskId: number, confirmed: Set<number>, viewerId:
     submittedAt: shortDateTime(row.submittedAt),
     late: row.lateByMs ? duration(row.lateByMs) : null,
     extension: row.extensionUntil ? `until ${shortDate(row.extensionUntil)}` : null,
+    nothingSubmitted: row.nothingSubmitted,
     state: row.state,
     points: formatPoints(row.points),
     testGrade: row.testGrade,
