@@ -6,6 +6,7 @@ import { type Actor, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
 import { allocations, courses, courseStudents, distributionRuns, grades, gradingMarks, submissions, type Task, tasks } from "@/lib/db/schema";
 import { importedDoneKeys, importedKey } from "@/lib/history/responses/imported-done";
+import { hasSubmittedWork } from "@/lib/moodle/eligibility";
 import { DAY_MS, effectiveGradeBy, tallinnDay, tallinnTime } from "@/lib/notify/grade-by";
 import { notify } from "@/lib/notify/notify";
 import { type Board, type BoardRow, commitPlan, loadBoard, previewDistribution } from "./board";
@@ -104,11 +105,11 @@ export function expectedSubmissions(db: Reader, taskId: number): number {
   const counts = earlierTasks(db, taskId)
     .map((t) =>
       db
-        .select({ status: submissions.status })
+        .select({ status: submissions.status, files: submissions.files, hasText: submissions.hasText })
         .from(submissions)
         .where(eq(submissions.taskId, t.id))
         .all()
-        .filter((x) => x.status === "submitted" || x.status === "reopened").length,
+        .filter((x) => hasSubmittedWork(x)).length,
     )
     .filter((n) => n > 0);
   if (counts.length > 0) return Math.round(counts.reduce((a, b) => a + b, 0) / counts.length);
@@ -125,11 +126,11 @@ export function holdsBack(task: Pick<Task, "dueAt">, now: Date): boolean {
 function anyUnallocatedWork(db: Reader, taskId: number): boolean {
   const held = new Set(db.select({ s: allocations.studentId }).from(allocations).where(eq(allocations.taskId, taskId)).all().map((a) => a.s));
   return db
-    .select({ s: submissions.studentId, status: submissions.status })
+    .select({ s: submissions.studentId, status: submissions.status, files: submissions.files, hasText: submissions.hasText })
     .from(submissions)
     .where(eq(submissions.taskId, taskId))
     .all()
-    .some((x) => (x.status === "submitted" || x.status === "reopened") && !held.has(x.s));
+    .some((x) => hasSubmittedWork(x) && !held.has(x.s));
 }
 
 /**

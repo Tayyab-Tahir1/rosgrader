@@ -49,6 +49,8 @@ export interface BoardRow {
   overrideConfirmed: boolean;
   /** S27: graded on the responses sheet (no app grade, not resubmitted since): done; the admin can leave it. */
   gradedOnSheet: boolean;
+  /** S52: not graded and nothing handed in — handed out before S52 (or withdrawn); nothing to grade. */
+  nothingSubmitted: boolean;
   prior: PriorGrading[];
 }
 
@@ -247,6 +249,7 @@ export function loadBoard(db: Reader, actor: Actor, taskId: number, now = new Da
         late: late(a.studentId),
         overrideConfirmed: a.overrideConfirmed,
         gradedOnSheet: onSheet(a.studentId),
+        nothingSubmitted: !done(a.studentId) && state.get(a.studentId) === "not_submitted",
         prior: prior.get(a.studentId) ?? [],
       }))
       .sort((x, y) => x.name.localeCompare(y.name, "en", { numeric: true })),

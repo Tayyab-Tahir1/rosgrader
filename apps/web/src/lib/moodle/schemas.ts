@@ -47,6 +47,8 @@ const assignmentSchema = z.looseObject({
   duedate: orDefault(int, 0),
   cutoffdate: orDefault(int, 0),
   allowsubmissionsfromdate: orDefault(int, 0),
+  /** Maximum grade in points; a negative number is a scale id, 0 = not graded (S52). */
+  grade: num.nullish(),
 });
 export const assignmentsSchema = z.looseObject({
   courses: z.array(
@@ -90,6 +92,8 @@ const submissionSchema = z.looseObject({
           ),
           [],
         ),
+        /** The online-text plugin's text (S52: whether a submission holds anything besides files). */
+        editorfields: z.array(z.looseObject({ text: z.string().nullish() })).nullish(),
       }),
     ),
     [],

@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
-import { gradeAdjustments, grades, scoreOverrides, taskSettings } from "@/lib/db/schema";
+import { gradeAdjustments, grades, scoreOverrides, taskSettings, tasks } from "@/lib/db/schema";
 import { getSafetyMode } from "@/lib/safety/mode";
 import { type AdjustmentLine, computeFinalScore, type ScoreResult } from "./score";
 
@@ -51,6 +51,15 @@ export function loadScores(db: Reader, taskIds: number[], env: Record<string, st
     if (!prev || (o.isTest && !prev.isTest)) shown.set(k, o);
   }
   const overrides = [...shown.values()].filter((o) => !o.isTombstone);
+  // S52: the task's maximum (Moodle's) caps rubric + adjustments
+  const maxima = new Map(
+    db
+      .select({ id: tasks.id, max: tasks.maxGrade })
+      .from(tasks)
+      .where(inArray(tasks.id, taskIds))
+      .all()
+      .map((t) => [t.id, t.max]),
+  );
   const negative = new Map(
     db
       .select({ taskId: taskSettings.taskId, allow: taskSettings.allowNegative })
@@ -80,6 +89,7 @@ export function loadScores(db: Reader, taskIds: number[], env: Record<string, st
       adjustments: adj,
       override: ov ? { value: ov.value, reason: ov.reason } : null,
       allowNegative: negative.get(taskId) ?? false,
+      maxScore: maxima.get(taskId) ?? null,
     });
     out.set(k, {
       ...result,

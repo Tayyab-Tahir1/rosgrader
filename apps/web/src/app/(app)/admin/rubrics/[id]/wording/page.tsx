@@ -47,7 +47,7 @@ export default async function FixWordingPage({ params, searchParams }: PageProps
           </Link>
         }
       />
-      <WordingClient key={version.updatedAt.toISOString()} versionId={version.id} openedAt={version.updatedAt.toISOString()} content={getVersion(db, actor, version.id)} graded={gradesOnVersion(db, version.id)} backHref={back} save={fixWordingAction} />
+      <WordingClient versionId={version.id} openedAt={version.updatedAt.toISOString()} content={getVersion(db, actor, version.id)} graded={gradesOnVersion(db, version.id)} backHref={back} save={fixWordingAction} />
     </>
   );
 }

@@ -35,7 +35,7 @@ describe("migrations", () => {
       "0007_s4_grading",
     ]);
     journal.entries.forEach((e, i) => expect(e.idx).toBe(i));
-    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin", "0027_s37_auto_distribute", "0028_s38_even_out", "0029_s40_ai_runs", "0030_s41_reference", "0031_s42_reference_token", "0032_s45_meetings", "0033_s46_publish_meeting", "0034_s51_older_sheet"]);
+    expect(journal.entries.slice(8).map((e) => e.tag)).toEqual(["0008_s5_mail_outbox", "0009_s5_reminder_optout", "0010_s5_safe_mode", "0011_s5_publish_log", "0012_s5_ai", "0013_s5_fix_test_flags", "0014_s9_follow_ups", "0015_s9_review", "0016_s9_fix_round_1", "0017_s14_ms_auth", "0018_s19_codes_history", "0019_s20_notifications", "0020_s21_appearance", "0021_s13_retention", "0022_s22_audit_target_index", "0023_s26_responses_history", "0024_s26b_grader_email_links", "0025_s26b_vouched_emails", "0026_s33_password_signin", "0027_s37_auto_distribute", "0028_s38_even_out", "0029_s40_ai_runs", "0030_s41_reference", "0031_s42_reference_token", "0032_s45_meetings", "0033_s46_publish_meeting", "0034_s51_older_sheet", "0035_s52_max_grade_text"]);
     for (const e of journal.entries) {
       expect(() => readFileSync(path.join(MIGRATIONS, `${e.tag}.sql`))).not.toThrow();
       expect(() => readFileSync(path.join(MIGRATIONS, "meta", `${e.tag.slice(0, 4)}_snapshot.json`))).not.toThrow();
@@ -463,6 +463,17 @@ describe("migrations", () => {
     migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
     const column = (sqlite.prepare("pragma table_info(grades)").all() as { name: string; notnull: number; dflt_value: unknown }[]).find((c) => c.name === "older_sheet");
     expect(column).toMatchObject({ notnull: 0, dflt_value: null });
+  });
+
+  it("0035 on an existing 0034 database: tasks have no known maximum and submissions no known text until the next sync", () => {
+    const sqlite = new Database(":memory:");
+    migrate(drizzle(sqlite), { migrationsFolder: folderUpTo(34) });
+    sqlite.prepare("insert into courses (moodle_course_id, name, status, created_at) values (1, 'IAS0220', 'active', 1)").run();
+    sqlite.prepare("insert into tasks (course_id, slug, title, created_at) values (1, 'task-1', 'Task 1', 1)").run();
+    migrate(drizzle(sqlite), { migrationsFolder: MIGRATIONS });
+    expect(sqlite.prepare("select max_grade from tasks").get()).toEqual({ max_grade: null });
+    const column = (sqlite.prepare("pragma table_info(submissions)").all() as { name: string; notnull: number }[]).find((c) => c.name === "has_text");
+    expect(column).toMatchObject({ notnull: 0 });
   });
 
   describe("0021 (S13 retention) on an existing 0020 database", () => {

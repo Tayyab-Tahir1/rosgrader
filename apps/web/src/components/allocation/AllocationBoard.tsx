@@ -158,6 +158,7 @@ export function AllocationBoard({
                 <td className="sticky left-0 z-10 h-[var(--row-h-dense)] border-b border-rule bg-surface pr-3 pl-5 text-[0.8125rem] font-medium whitespace-nowrap">
                   {r.name}
                   {r.late && <Clock className="ml-1.5 inline size-3 text-late" aria-label="late" />}
+                  {r.nothingSubmitted && <StatusChip status="missing" label="Nothing submitted" className="ml-1.5" />}
                 </td>
                 <td className="border-b border-rule px-3 font-mono text-ink-2">{r.code}</td>
                 <td className="border-b border-rule px-3">

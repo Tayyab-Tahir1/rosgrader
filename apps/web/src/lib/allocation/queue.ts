@@ -10,6 +10,7 @@ import { isEffectivelyLate } from "@/lib/moodle/sync";
 import { activeUser, loadTask } from "./access";
 import { importedGradings, importedKey, type ImportedGrading } from "@/lib/history/responses/imported-done";
 import { closestDistance, gradedBy, type PriorGrading, priorGradings } from "./rotation";
+import { hasSubmittedWork } from "@/lib/moodle/eligibility";
 
 type Reader = Pick<Db, "select">;
 
@@ -21,6 +22,11 @@ export interface QueueRow {
   code: string | null;
   submittedAt: Date | null;
   submissionStatus: string | null;
+  /**
+   * S52: not graded and nothing handed in (no submission, a reopened attempt, an empty one) — handed out before S52, or
+   * the student withdrew; nothing to grade, so the grader can drop it.
+   */
+  nothingSubmitted: boolean;
   /** Milliseconds after the due date (effective lateness: extensions respected); null when on time. */
   lateByMs: number | null;
   extensionUntil: Date | null;
@@ -140,6 +146,7 @@ export function loadQueue(db: Reader, actor: Actor, taskId: number): QueueRow[] 
       code: person?.code ?? null,
       submittedAt: sub?.timemodified ?? null,
       submissionStatus: sub?.status ?? null,
+      nothingSubmitted: !graded && !(sub && hasSubmittedWork(sub)),
       lateByMs: late !== null && late > 0 ? late : null,
       extensionUntil: sub?.extensionUntil ?? null,
       state: graded ? "graded" : drafts.has(studentId) || opened.get(studentId) ? "in-progress" : "to-do",

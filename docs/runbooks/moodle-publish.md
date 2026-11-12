@@ -48,7 +48,7 @@ is marked expired (its owner is alerted) and the next one is tried. The page rea
 | Test grade — excluded | Saved while safe mode was on; never published once the app is live. |
 | Awaiting review / Returned / Changed after approval | Not approved (or changed since): approve it on Review first. |
 | Held: no TA meeting / Held: TA rating too low | The TA-meeting switch is on (see above). |
-| No Moodle id / Out of range / Not gradable | The student has no Moodle id (sync the course); the score is above Moodle's maximum or negative; the Moodle assignment grades with a *scale* or has no grade. Fix in Moodle or in the grade, then re-open the page. |
+| No Moodle id / Out of range / Not gradable | The student has no Moodle id (sync the course); the score is above Moodle's maximum or negative; the Moodle assignment grades with a *scale* or has no grade. Fix in Moodle or in the grade, then re-open the page. Since v1.12 a sheet with bonus parts can't push a score above the maximum (see below), so "Out of range" means an admin's override above it, or a maximum changed in Moodle since the last sync. |
 
 **Publish** sends the ticked Ready/Changed students, one at a time. A failure for one student doesn't stop the others:
 that row shows *Last attempt failed: …* with a **Retry** button (and the next Apply retries it too). Re-running
@@ -71,3 +71,12 @@ While safe mode is on (see `safe-mode.md`) the same preview is shown but **Apply
 records "would send grade X, feedback Y" in the publish log, makes **no Moodle request** and sets no `publishedAt`.
 Courses listed in `ROSGRADER_SAFE_MOODLE_COURSES` (a sandbox course) get the real **Publish**, even in safe mode.
 In live mode, test grades are always excluded.
+
+## Bonus parts and the maximum
+
+A grading sheet may be worth more than the Moodle assignment's maximum (bonus parts). The app reads each assignment's
+maximum at every course sync, and a final score (sheet points plus adjustments) never goes above it. Bonus points only
+fill points lost elsewhere: 85 + 5 bonus = 90, and 100 + 5 bonus = 100. The score breakdown on the grade shows a
+**Task maximum** line when the cap applied. An admin's override is taken as set. A task synced before v1.12 has no
+known maximum until its course syncs again.
+

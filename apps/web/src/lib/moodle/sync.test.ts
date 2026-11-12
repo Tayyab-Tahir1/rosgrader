@@ -17,7 +17,7 @@ import {
   loadCourseFixture,
 } from "./testing/fake-moodle";
 import { fetchSubmissionFiles } from "./files";
-import { isEffectivelyLate, isStale, slugify, syncCourse, syncCourseIfStale, versionHashOf } from "./sync";
+import { hasOnlineText, isEffectivelyLate, isStale, slugify, syncCourse, syncCourseIfStale, versionHashOf } from "./sync";
 
 let db: Db;
 let admin: Actor;
@@ -154,6 +154,31 @@ describe("addOrUpdateCourseFromMoodle + syncCourse", () => {
     const again = await syncCourse(deps(fake), course.id, GOOD_TOKEN);
     expect(again.skippedUnknownUsers).toBe(1);
     expect(subOf(taskOf(course.id, "task-1").id, 1001)?.status).toBe("reopened");
+  });
+
+  it("S52: records each assignment's maximum and whether a submission holds online text", async () => {
+    const assignments = courseA.assignments as (FakeCourse["assignments"][number] & { grade?: number })[];
+    assignments[0].grade = 100;
+    assignments[1].grade = -3; // a scale
+    const fake = createFakeMoodle([courseA]);
+    const { course } = await addOrUpdateCourseFromMoodle(deps(fake), admin, 37892, GOOD_TOKEN);
+    expect([taskOf(course.id, "task-1").maxGrade, taskOf(course.id, "task-2").maxGrade, taskOf(course.id, "task-3.1").maxGrade]).toEqual([100, null, null]);
+    // the fixture's online-text part comes without its text: not known, so never judged empty
+    expect(subOf(taskOf(course.id, "task-2").id, 1001)?.hasText).toBeNull();
+    // the student types an answer as online text (HTML only = nothing); the maximum changes in Moodle
+    const sub = (courseA.submissions["502"] as { userid: number; plugins: Record<string, unknown>[] }[]).find((x) => x.userid === 1001)!;
+    sub.plugins = [...sub.plugins.filter((x) => x.type !== "onlinetext"), { type: "onlinetext", fileareas: [], editorfields: [{ name: "onlinetext", text: "<p>My report</p>", format: 1 }] }];
+    assignments[0].grade = 50;
+    await syncCourse(deps(fake), course.id, GOOD_TOKEN);
+    expect(subOf(taskOf(course.id, "task-2").id, 1001)?.hasText).toBe(true);
+    expect(taskOf(course.id, "task-1").maxGrade).toBe(50);
+    const text = (t: string) => hasOnlineText({ plugins: [{ type: "onlinetext", fileareas: [], editorfields: [{ text: t }] }] });
+    expect(text("<p>&nbsp;</p>")).toBe(false);
+    expect(text("")).toBe(false);
+    expect(text('<p><img src="@@PLUGINFILE@@/run.png"></p>')).toBe(true);
+    expect(text('<a href="https://example.test/repo">repo</a>')).toBe(true);
+    expect(hasOnlineText({ plugins: [{ type: "file", fileareas: [] }] })).toBe(false);
+    expect(hasOnlineText({ plugins: [{ type: "onlinetext", fileareas: [] }] })).toBeNull();
   });
 
   it("does not write anything when Moodle rejects the token, and signals re-login", async () => {

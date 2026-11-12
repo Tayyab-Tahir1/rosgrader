@@ -8,7 +8,7 @@ import type { Db } from "@/lib/db/db";
 import { allocations, courses, gradingMarks, grades, students, submissions, tasks } from "@/lib/db/schema";
 import { insertUser, memoryDb, testEnv } from "@/test/helpers";
 import { archiveCourse, addOrUpdateCourseFromMoodle } from "./courses";
-import { eligibleForDistribution, loadEligibility } from "./eligibility";
+import { eligibleForDistribution, hasSubmittedWork, loadEligibility } from "./eligibility";
 import { fetchSubmissionFiles } from "./files";
 import { taskSlugFromTitle } from "./task-slug";
 import { createFakeMoodle, type FakeCourse, GOOD_TOKEN, loadCourseFixture } from "./testing/fake-moodle";
@@ -336,11 +336,27 @@ describe("fix 13 — distribution eligibility", () => {
 
   it("classifies every state", () => {
     expect(eligibleForDistribution(sub(), NOW)).toEqual({ state: "eligible" });
-    expect(eligibleForDistribution(sub({ status: "reopened" }), NOW)).toEqual({ state: "eligible" });
+    // S52: a reopened attempt waits for the student to submit again (Moodle says "submitted" once they do)
+    expect(eligibleForDistribution(sub({ status: "reopened" }), NOW)).toEqual({ state: "not_submitted" });
+    expect(eligibleForDistribution(sub({ status: "reopened", graded: true }), NOW)).toEqual({ state: "already_graded" });
     expect(eligibleForDistribution(sub({ status: "draft" }), NOW)).toEqual({ state: "draft" });
     expect(eligibleForDistribution(sub({ status: "new" }), NOW)).toEqual({ state: "not_submitted" });
     expect(eligibleForDistribution(null, NOW)).toEqual({ state: "not_submitted" });
     expect(eligibleForDistribution(sub({ graded: true }), NOW)).toEqual({ state: "already_graded" });
+  });
+
+  it("S52: a submitted record with nothing in it is not handed out; online text alone counts; older rows count", () => {
+    const zip = [{ name: "ias0220_900001.zip", size: 2048, mime: "application/zip", timemodified: 1 }];
+    expect(eligibleForDistribution(sub({ files: [], hasText: false }), NOW)).toEqual({ state: "not_submitted" });
+    expect(eligibleForDistribution(sub({ files: [], hasText: true }), NOW)).toEqual({ state: "eligible" });
+    expect(eligibleForDistribution(sub({ files: zip, hasText: false }), NOW)).toEqual({ state: "eligible" });
+    // synced before S52: online text unknown
+    expect(eligibleForDistribution(sub({ files: [], hasText: null }), NOW)).toEqual({ state: "eligible" });
+    // extra time that ran out with nothing handed in: never handed out
+    const ended = new Date(NOW.getTime() - 1);
+    expect(eligibleForDistribution(sub({ status: "new", extensionUntil: ended }), NOW)).toEqual({ state: "not_submitted" });
+    expect(eligibleForDistribution(sub({ files: [], hasText: false, extensionUntil: ended }), NOW)).toEqual({ state: "not_submitted" });
+    expect(hasSubmittedWork({ status: "reopened", files: zip, hasText: false })).toBe(false);
   });
 
   it("holds students back while an extension is still running, and releases them after it", () => {

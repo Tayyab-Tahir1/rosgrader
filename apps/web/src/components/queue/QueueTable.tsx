@@ -22,6 +22,8 @@ export interface QueueRowView {
   submittedAt: string;
   late: string | null;
   extension: string | null;
+  /** S52: nothing handed in — nothing to grade (drop it). */
+  nothingSubmitted?: boolean;
   state: "to-do" | "in-progress" | "graded";
   points: string;
   checks: CheckCounts | null;
@@ -184,6 +186,7 @@ export function QueueTable({
                   <span className="flex flex-wrap gap-1">
                     {row.late && <StatusChip status="late" label={`Late ${row.late}`} />}
                     {row.extension && <StatusChip status="extension" label={`Ext. ${row.extension}`} />}
+                    {row.nothingSubmitted && <StatusChip status="missing" label="Nothing submitted" />}
                     {row.copyGroup && <CopyGroupChip size={row.copyGroup.size} members={row.copyGroup.members} strong={row.copyGroup.strong} />}
                     {row.similarity && (
                       <span title={row.similarity.title} data-testid="similarity-chip">

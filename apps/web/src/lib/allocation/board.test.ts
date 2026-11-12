@@ -2,11 +2,12 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AccessDeniedError, DomainError } from "@/lib/auth/types";
 import type { Db } from "@/lib/db/db";
-import { allocationDrops, allocations, auditLog, courses, distributionRuns, users } from "@/lib/db/schema";
+import { allocationDrops, allocations, auditLog, courses, distributionRuns, submissions, users } from "@/lib/db/schema";
 import { memoryDb, testEnv } from "@/test/helpers";
 import { applyDistribution, loadBoard, previewDistribution, reassignStudent } from "./board";
 import { dropStudent } from "./drops";
 import { loadSummary } from "./distribute";
+import { loadQueue } from "./queue";
 import { makeAllocation, makeCourse, makeGrade, makeStudents, makeSubmission, makeTask, makeUser } from "./testing/synthetic";
 
 const now = new Date("2026-10-01T10:00:00Z");
@@ -52,6 +53,27 @@ describe("allocation board", () => {
     expect(board.pool.find((p) => p.name === "Student 06")?.late).toBe(true);
     expect(board.waiting.map((x) => x.name)).toEqual(["Student 04"]);
     expect(board.counts).toMatchObject({ eligible: 3, draft: 1, not_submitted: 2, waiting_extension: 1, already_graded: 1 });
+  });
+
+  it("S52: extra time that ended with nothing handed in is never handed out; one already held is flagged", () => {
+    const w = setup(db);
+    const s = makeStudents(db, w.course.id, 5, 0);
+    const ended = new Date(now.getTime() - DAY);
+    makeSubmission(db, w.t2.id, s[0].id); // submitted with a file → eligible
+    makeSubmission(db, w.t2.id, s[1].id, { status: "reopened", extensionUntil: ended }); // attempt reopened as extra time, nothing new
+    makeSubmission(db, w.t2.id, s[2].id, { status: "new", extensionUntil: ended }); // extension granted, never submitted
+    const empty = makeSubmission(db, w.t2.id, s[3].id, { extensionUntil: ended }); // "submitted" with nothing in it
+    db.update(submissions).set({ files: [], hasText: false }).where(eq(submissions.id, empty.id)).run();
+    makeSubmission(db, w.t2.id, s[4].id, { status: "reopened" }); // handed out before S52
+    makeAllocation(db, w.t2.id, s[4].id, w.graders[0].id, now);
+    const board = loadBoard(db, actor(w.admin), w.t2.id, now);
+    expect(board.pool.map((p) => p.name)).toEqual(["Student 01"]);
+    expect(board.counts).toMatchObject({ eligible: 1, not_submitted: 4 });
+    expect(board.rows.find((r) => r.studentId === s[4].id)).toMatchObject({ state: "to-do", nothingSubmitted: true });
+    const queue = loadQueue(db, actor(w.graders[0]), w.t2.id);
+    expect(queue.find((r) => r.studentId === s[4].id)).toMatchObject({ nothingSubmitted: true });
+    distribute(db, actor(w.admin), w.t2.id, "distribute_new");
+    expect(db.select().from(allocations).all().map((a) => a.studentId).sort()).toEqual([s[0].id, s[4].id].sort());
   });
 
   it("Distribute splits among every active user — admins always included — and records the run", () => {

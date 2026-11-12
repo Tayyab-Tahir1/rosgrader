@@ -57,7 +57,7 @@ export function taskProgress(db: Pick<Db, "select">, task: Pick<Task, "id" | "co
     const graded = (status !== undefined && status !== "returned" && forThisVersion) || done.has(id) || (!grade && imported.has(importedKey(task.id, id)));
     if (s && !s.stale && (s.status === "submitted" || s.status === "reopened")) progress.versions.push(`${id}:${s.versionHash ?? ""}`);
     if (!graded && s?.extensionUntil && s.extensionUntil.getTime() > now.getTime() && !s.stale) progress.extensionOpen = true;
-    const eligibility = eligibleForDistribution(s ? { status: s.status, extensionUntil: s.extensionUntil, graded: false, stale: s.stale } : null, now);
+    const eligibility = eligibleForDistribution(s ? { status: s.status, extensionUntil: s.extensionUntil, files: s.files, hasText: s.hasText, graded: false, stale: s.stale } : null, now);
     if (eligibility.state !== "eligible") continue;
     progress.needs += 1;
     if (status === "submitted" && forThisVersion) progress.waiting += 1;

@@ -1239,3 +1239,21 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
     history copies and drafts are relabelled. Identity lists are locked, archived courses refused, lint errors
     refused, and every change is audited in `rubric.text_fix`.
 
+## 2026-11-12 — S52 Bonus parts capped at the maximum; only handed-in work is distributed; bold criteria
+
+- **Asked (user):** some tasks have bonus parts, so the sheet can give more than Moodle's 100. The maximum is a
+  threshold: 85 + 5 bonus = 90, 100 + 5 bonus = 100 (the user chose this over a separate bonus tab). Students who
+  had extra time but never submitted were handed out to graders; only students with submissions should be. Criterion
+  statements on the sheet should be bold so they stand apart from the options.
+- **Built:**
+  - `tasks.max_grade` (migration 0035) from `mod_assign_get_assignments.grade` at every sync (null for a scale, no
+    grade, or not synced yet). `computeFinalScore` caps rubric + adjustments at it (`cappedAtMax`); overrides are
+    taken as set. The score breakdown shows a "Task maximum" line.
+  - `hasSubmittedWork`: only Moodle `submitted` counts. A `reopened` attempt (extra time given by reopening) waits for
+    the student, and a `submitted` record with no files and no online text (`submissions.has_text`, read from the
+    online-text plugin's `editorfields`) holds nothing. `eligibleForDistribution` and automatic distribution use it.
+    Students handed out before this show **Nothing submitted** on the grader's queue and the allocation board.
+  - Sheet criterion statements (question and grid-row labels) are semibold and wrap long words.
+- **Noted, not changed:** grades already approved above the maximum now show their capped score and count as
+  "changed after approval", so the reviewer approves them again. Before, they were blocked from publishing anyway.
+

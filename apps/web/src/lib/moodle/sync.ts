@@ -16,7 +16,7 @@ import { rolesOf, syncGroups } from "@/lib/meetings/groups-sync";
 import { notifySubmissionChanges, type SubmissionChange } from "@/lib/notify/submissions";
 import type { MoodleClient } from "./client";
 import { assertCourseWritable } from "./course-guard";
-import type { MoodleSubmission } from "./schemas";
+import type { MoodleAssignment, MoodleSubmission } from "./schemas";
 import { type CourseSnapshot, fetchCourseSnapshot } from "./snapshot";
 import { applyStudentCode, codeFromIdnumber } from "./student-code";
 import { slugify, taskSlugFromTitle, taskSortKey } from "./task-slug";
@@ -86,6 +86,23 @@ function filesOf(sub: MoodleSubmission): SubmissionFile[] {
   }
   return out;
 }
+
+/** Online text with something in it: visible words, or an embedded picture, link, video or frame. */
+const textHolds = (html: string) => /<(img|a|video|audio|iframe|object|embed)\b/i.test(html) || html.replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim() !== "";
+
+/**
+ * S52: does the online-text part hold anything? false without an online-text part; null when Moodle sent the part
+ * without its text (`editorfields`), so the submission is not judged empty on a guess.
+ */
+export function hasOnlineText(sub: Pick<MoodleSubmission, "plugins">): boolean | null {
+  const parts = sub.plugins.filter((p) => p.type === "onlinetext");
+  if (parts.length === 0) return false;
+  if (parts.every((p) => !Array.isArray(p.editorfields))) return null;
+  return parts.some((p) => (p.editorfields ?? []).some((f) => textHolds(f.text ?? "")));
+}
+
+/** S52: the assignment's maximum grade in points, or null (scale, ungraded, unknown). */
+export const maxGradeOf = (a: Pick<MoodleAssignment, "grade">): number | null => (typeof a.grade === "number" && a.grade > 0 ? a.grade : null);
 
 const isStatus = (s: string): s is (typeof SUBMISSION_STATUSES)[number] =>
   (SUBMISSION_STATUSES as readonly string[]).includes(s);
@@ -182,6 +199,7 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
     const existing = byAssign.get(a.id)!;
     const dueAt = secondsToDate(a.duedate);
     const cutoffAt = secondsToDate(a.cutoffdate);
+    const maxGrade = maxGradeOf(a);
     const wanted = taskSlugFromTitle(a.name);
     let slug = existing.slug;
     if (slug !== wanted.slug && !taken.has(wanted.slug)) {
@@ -195,9 +213,10 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
       existing.title !== a.name ||
       existing.moodleCmid !== a.cmid ||
       !sameTime(existing.dueAt, dueAt) ||
-      !sameTime(existing.cutoffAt, cutoffAt);
+      !sameTime(existing.cutoffAt, cutoffAt) ||
+      existing.maxGrade !== maxGrade;
     if (changed) {
-      tx.update(tasks).set({ slug, title: a.name, moodleCmid: a.cmid, dueAt, cutoffAt }).where(eq(tasks.id, existing.id)).run();
+      tx.update(tasks).set({ slug, title: a.name, moodleCmid: a.cmid, dueAt, cutoffAt, maxGrade }).where(eq(tasks.id, existing.id)).run();
       result.tasks.updated += 1;
     }
     if (existing.removedAt) {
@@ -205,7 +224,7 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
       tx.update(submissions).set({ stale: false }).where(eq(submissions.taskId, existing.id)).run();
       result.tasks.restored += 1;
     }
-    taskByAssign.set(a.id, { ...existing, slug, title: a.name, dueAt, cutoffAt, removedAt: null });
+    taskByAssign.set(a.id, { ...existing, slug, title: a.name, dueAt, cutoffAt, maxGrade, removedAt: null });
   }
 
   const sortedFresh = [...fresh].sort((a, b) => {
@@ -229,6 +248,7 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
         assignId: a.id,
         dueAt: secondsToDate(a.duedate),
         cutoffAt: secondsToDate(a.cutoffdate),
+        maxGrade: maxGradeOf(a),
         sortOrder: baseOrder + sortedFresh.indexOf(a),
         createdAt: now,
       })
@@ -275,12 +295,13 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
       const ext = snap.extensions.get(assignId)?.get(moodleUserId);
       const extensionUntil = ext ? new Date(ext * 1000) : null;
       const versionHash = versionHashOf(files, s.timemodified);
+      const hasText = hasOnlineText(s);
       const existing = tx
         .select()
         .from(submissions)
         .where(and(eq(submissions.taskId, task.id), eq(submissions.studentId, studentId)))
         .get();
-      const next = { status: s.status, timemodified, late, extensionUntil, versionHash, files, stale: false, syncedAt: now };
+      const next = { status: s.status, timemodified, late, extensionUntil, versionHash, files, hasText, stale: false, syncedAt: now };
       if (!existing) {
         tx.insert(submissions).values({ taskId: task.id, studentId, ...next }).run();
         result.submissions.created += 1;
@@ -288,6 +309,7 @@ export function applySnapshot(tx: Writer, courseRef: Pick<Course, "id">, snap: C
         existing.status === next.status &&
         existing.versionHash === versionHash &&
         existing.late === late &&
+        existing.hasText === hasText &&
         !existing.stale &&
         sameTime(existing.timemodified, timemodified) &&
         sameTime(existing.extensionUntil, extensionUntil)
