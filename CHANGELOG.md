@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.12.0 — 2026-11-12
+
+### Features
+
+- cap bonus at the task maximum; hand out only submitted work
+
 ## v1.11.0 — 2026-11-03
 
 ### Features
