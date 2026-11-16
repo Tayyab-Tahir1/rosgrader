@@ -68,6 +68,41 @@ export function scoreRubric(rubric: Pick<Rubric, "sections">, answers: Untrusted
   return { points: roundPoints(points), max: roundPoints(max), min: roundPoints(min), lines };
 }
 
+/** S53: a part of the sheet is a bonus when its section, question, grid or row title says so ("[Bonus] …", "Bonus task 1: …"). */
+export const isBonusText = (text: string | null | undefined): boolean => /\bbonus\b/i.test(text ?? "");
+
+/** The keys of the units that are bonus parts (see `isBonusText`). */
+export function bonusKeys(rubric: Pick<Rubric, "sections">): Set<string> {
+  const bonusSections = new Set(rubric.sections.filter((s) => isBonusText(s.title)).map((s) => s.id));
+  return new Set(unitsOf(rubric).filter((u) => bonusSections.has(u.sectionId) || isBonusText(u.title) || isBonusText(u.row)).map((u) => u.key));
+}
+
+export interface ScorePart {
+  points: number;
+  max: number;
+}
+
+/** S53: what the compulsory and the bonus parts of the sheet scored, each against its own best total. */
+export interface ScoreParts {
+  compulsory: ScorePart;
+  bonus: ScorePart;
+}
+
+/** The sheet's score split into its compulsory and bonus parts; null when the sheet has no bonus part with points. */
+export function scoreParts(rubric: Pick<Rubric, "sections">, answers: UntrustedAnswers): ScoreParts | null {
+  const bonus = bonusKeys(rubric);
+  const units = unitsOf(rubric);
+  const bonusMax = units.filter((u) => bonus.has(u.key)).reduce((s, u) => s + unitRange(u).max, 0);
+  if (bonus.size === 0 || bonusMax <= 0) return null;
+  const score = scoreRubric(rubric, answers);
+  const sum = (inBonus: boolean) => score.lines.filter((l) => bonus.has(l.key) === inBonus).reduce((s, l) => s + l.points, 0);
+  const compulsoryMax = units.filter((u) => !bonus.has(u.key)).reduce((s, u) => s + unitRange(u).max, 0);
+  return {
+    compulsory: { points: roundPoints(sum(false)), max: roundPoints(compulsoryMax) },
+    bonus: { points: roundPoints(sum(true)), max: roundPoints(bonusMax) },
+  };
+}
+
 export function isAnswered(unit: Pick<Unit, "kind">, answer: unknown): boolean {
   if (typeof answer === "string") return answer.trim() !== "";
   if (Array.isArray(answer)) return answer.length > 0;

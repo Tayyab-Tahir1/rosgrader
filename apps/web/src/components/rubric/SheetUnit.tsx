@@ -234,6 +234,35 @@ export interface SheetUnitProps {
   onUseAi?: (v: AnswerValue) => void;
   /** S44: the Student item while grading — the student's code, editable, with "Get from Moodle". */
   studentCode?: StudentCodeAssist;
+  /** S53: a bonus part or a comment field: tinted with a left bar so the grader tells them apart at a glance. */
+  zone?: SheetZone;
+  /** Show the zone's chip next to the label (off for grid rows: the grid's title carries it). */
+  zoneChip?: boolean;
+}
+
+export type SheetZone = "bonus" | "comment" | "teacher_comment";
+
+/** Row tint + left bar per zone. */
+export const ZONE_CLASS: Record<SheetZone, string> = {
+  bonus: "bg-bonus-row shadow-[inset_3px_0_0_var(--status-bonus)]",
+  comment: "bg-comment-row shadow-[inset_3px_0_0_var(--status-comment)]",
+  teacher_comment: "bg-comment-row shadow-[inset_3px_0_0_var(--status-comment)]",
+};
+
+const ZONE_CHIP: Record<SheetZone, { label: string; title: string; className: string }> = {
+  bonus: { label: "Bonus", title: "Bonus part: its points fill points lost elsewhere; the total stays at most 100", className: "bg-bonus-bg text-bonus" },
+  comment: { label: "To the student", title: "This comment goes to the student in Moodle", className: "bg-comment-bg text-comment" },
+  teacher_comment: { label: "To the teachers", title: "Only the teachers see this comment", className: "bg-comment-bg text-comment" },
+};
+
+/** The small label naming a sheet zone (bonus part, comment field). */
+export function ZoneChip({ zone }: { zone: SheetZone }) {
+  const chip = ZONE_CHIP[zone];
+  return (
+    <span className={cn("mr-1.5 inline-flex h-[1.125rem] items-center rounded-[var(--p-radius-1)] px-1.5 align-[0.0625rem] text-[0.6875rem] font-semibold tracking-[0.02em] uppercase", chip.className)} title={chip.title} data-testid={`zone-chip-${zone}`}>
+      {chip.label}
+    </span>
+  );
 }
 
 /** One answerable row: label + meta, "edited · auto said X" with undo, the control, hint/evidence. */
@@ -253,18 +282,22 @@ export function SheetUnit(props: SheetUnitProps) {
       data-unit-key={unit.key}
       data-testid="sheet-unit"
       data-state={state}
+      data-zone={props.zone}
       onFocusCapture={props.onActivate}
       onPointerDown={props.onActivate}
       className={cn(
         "grid gap-1.5 outline-none",
         dense ? "px-4 py-2" : "px-5 py-3",
-        needsAccent && "bg-needs-human-bg/40 shadow-[inset_2px_0_0_var(--status-needs-human)]",
+        props.zone && ZONE_CLASS[props.zone],
+        // a zone keeps its own tint (the "needs you" chip still says the row is open)
+        needsAccent && !props.zone && "bg-needs-human-bg/40 shadow-[inset_2px_0_0_var(--status-needs-human)]",
         active && !readOnly && "ring-1 ring-focus/50 ring-inset",
         missing && "shadow-[inset_2px_0_0_var(--danger)]",
       )}
     >
       <div className="flex items-start justify-between gap-3">
         <p id={labelId} className={cn("min-w-0 leading-snug font-semibold text-ink [overflow-wrap:anywhere]", dense ? "text-[0.8125rem]" : "text-sm")}>
+          {props.zone && props.zoneChip !== false && <ZoneChip zone={props.zone} />}
           {label}
           {unit.required && !readOnly && (
             <span className="ml-0.5 text-danger" aria-hidden>

@@ -256,7 +256,19 @@ export function unitsOf(rubric: Pick<Rubric, "sections">): Unit[] {
       }
     }
   }
-  return out;
+  return withInferredComment(out);
+}
+
+/**
+ * S53: a sheet whose comment field was never marked "comment to the student" (an import that did not recognise
+ * "Comments: reasons for losing points…") still has one — the only unmarked long text whose title says "comment" and
+ * not "teacher". Without it the comment would be neither stored, shown before Submit nor sent to Moodle.
+ */
+function withInferredComment(units: Unit[]): Unit[] {
+  if (units.some((u) => u.role === "student_comment")) return units;
+  const candidates = units.filter((u) => u.kind === "long_text" && !u.role && /comment/i.test(u.title) && !/teacher/i.test(u.title));
+  if (candidates.length !== 1) return units;
+  return units.map((u): Unit => (u === candidates[0] ? { ...u, role: "student_comment" } : u));
 }
 
 /** Recompute every `key`/`keyNorm` from the current titles (the builder calls this on every edit). */

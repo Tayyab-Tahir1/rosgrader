@@ -11,7 +11,7 @@ import { requireAdmin } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/db";
 import { allocations, grades, rubricVersions, students, submissions, users } from "@/lib/db/schema";
 import { getTaskRubricVersionId } from "@/lib/rubrics/repo";
-import { loadScores, scoreKey } from "@/lib/grades/repo";
+import { loadScoreParts, loadScores, scoreKey } from "@/lib/grades/repo";
 import { formatDelta, formatPoints } from "@/lib/grades/score";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { cn } from "@/lib/utils";
@@ -37,6 +37,7 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
   const readOnly = task.courseStatus === "archived";
   const settings = taskSettingsOf(db, taskId);
   const scores = loadScores(db, [taskId]);
+  const parts = loadScoreParts(db, [taskId]);
   const subs = db.select({ s: submissions.studentId }).from(submissions).where(and(eq(submissions.taskId, taskId), inArray(submissions.status, ["submitted", "reopened"]))).all();
   const ids = [...new Set([...subs.map((s) => s.s), ...[...scores.keys()].map((k) => Number(k.split(":")[1]))])];
   const people = new Map(db.select({ id: students.id, name: students.fullName, code: students.code }).from(students).all().map((s) => [s.id, s]));
@@ -56,7 +57,7 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
   const live = getSafetyMode(db).mode === "live";
   const toSheet = settings.appendToSheet && Boolean(task.responsesSheetId);
   const rows = ids
-    .map((sid) => ({ sid, person: people.get(sid), score: scores.get(scoreKey(taskId, sid)) ?? null }))
+    .map((sid) => ({ sid, person: people.get(sid), score: scores.get(scoreKey(taskId, sid)) ?? null, split: parts.get(scoreKey(taskId, sid)) ?? null }))
     .sort((a, b) => (a.person?.name ?? "").localeCompare(b.person?.name ?? "", "en", { numeric: true }));
   const p = settings.latePenalty;
   const assigned = getTaskRubricVersionId(db, taskId);
@@ -114,7 +115,7 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ sid, person, score }) => {
+            {rows.map(({ sid, person, score, split }) => {
               const name = person?.name ?? `Student #${sid}`;
               const g = graderOf.get(sid);
               return (
@@ -135,7 +136,14 @@ export default async function TaskGradesPage({ params }: PageProps<"/admin/tasks
                     )}
                   </Td>
                   <Td className="text-ink-2">{g ? names.get(g) : "—"}</Td>
-                  <Td className="text-right font-mono">{formatPoints(score?.rubricScore)}</Td>
+                  <Td className="text-right font-mono">
+                    {formatPoints(score?.rubricScore)}
+                    {split && (
+                      <span className="block text-xs font-normal whitespace-nowrap text-ink-3" data-testid="rubric-parts" title="Compulsory part + bonus part">
+                        {formatPoints(split.compulsory.points)} + <span className="text-bonus">{formatPoints(split.bonus.points)} bonus</span>
+                      </span>
+                    )}
+                  </Td>
                   <Td>
                     <span className="flex flex-wrap gap-1">
                       {score?.adjustments.map((a) => (

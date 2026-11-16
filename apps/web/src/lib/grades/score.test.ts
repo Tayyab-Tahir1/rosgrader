@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeFinalScore, formatDelta, formatPoints, round2 } from "./score";
+import { computeFinalScore, formatDelta, formatPoints, round2, SCORE_CEILING, taskCap } from "./score";
 
 const adj = (points: number, kind: "manual" | "late_penalty" = "manual") => ({ points, reason: "r", kind });
 
@@ -47,6 +47,18 @@ describe("S52: the task's maximum caps the total (bonus parts fill lost points o
     const extra = { points: 3, reason: "extra feature", kind: "manual" as const };
     expect(computeFinalScore({ rubricScore: 99, adjustments: [extra], override: null, maxScore: 100 })).toMatchObject({ final: 100, cappedAtMax: true });
     expect(computeFinalScore({ rubricScore: 105, adjustments: [], override: { value: 104, reason: "x" }, maxScore: 100 })).toMatchObject({ final: 104, computed: 100, overridden: true });
+  });
+});
+
+describe("S53: no task counts more than 100", () => {
+  it("taskCap: Moodle's maximum when lower, else 100 (also when unknown or a scale)", () => {
+    expect(taskCap(50)).toBe(50);
+    expect(taskCap(100)).toBe(100);
+    expect(taskCap(110)).toBe(SCORE_CEILING);
+    expect(taskCap(null)).toBe(100);
+    expect(taskCap(undefined)).toBe(100);
+    expect(taskCap(0)).toBe(100);
+    expect(taskCap(-3)).toBe(100);
   });
 });
 

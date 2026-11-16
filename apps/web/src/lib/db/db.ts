@@ -6,6 +6,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { isNull, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { tasks } from "./schema";
+import { recoverStudentComments } from "@/lib/grades/comment-recovery";
 import { settleLegacyApprovals } from "@/lib/review/legacy";
 
 export type Db = BetterSQLite3Database<typeof schema>;
@@ -46,6 +47,7 @@ export function openDb(file: string, opts: { busyTimeoutMs?: number } = {}): Db 
   migrate(db, { migrationsFolder: MIGRATIONS_DIR });
   assertNoLegacyTasks(db);
   settleLegacyApprovals(db);
+  recoverStudentComments(db);
   return db;
 }
 

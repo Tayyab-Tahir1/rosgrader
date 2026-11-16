@@ -45,8 +45,8 @@ import { currentAnalysis, NO_SPEC_MESSAGE, viewableSubmission } from "@/lib/grad
 import { linkSpecsBySlug } from "@/lib/grades/spec-link";
 import { BSDTAR_MISSING_NOTE } from "@/lib/files/archive-extract";
 import { stalePeerIds } from "@/lib/grades/similarity";
-import { loadScores, scoreKey } from "@/lib/grades/repo";
-import { formatPoints } from "@/lib/grades/score";
+import { loadScoreParts, loadScores, scoreKey } from "@/lib/grades/repo";
+import { formatPoints, taskCap } from "@/lib/grades/score";
 import { currentGrade, identityAnswers, loadGradeDraft, type OlderSheetNotice, olderSheetNotice, sheetUnits } from "@/lib/grades/save";
 import { taskSettingsOf } from "@/lib/grades/settings";
 import { pastGradingsOfStudent } from "@/lib/history/responses/visible";
@@ -261,6 +261,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
     sheet = {
       rubric,
       versionId,
+      scoreCap: taskCap(task.maxGrade),
       initialAnswers: initial,
       initialLayout: (await cookies()).get(LAYOUT_COOKIE)?.value === "full" ? "full" : "panel",
       autoAnswers: auto,
@@ -452,7 +453,7 @@ export default async function ReviewPage({ params, searchParams }: PageProps<"/r
               <h2 id="points-title" className="mb-2 text-[0.8125rem] font-semibold">
                 Points
               </h2>
-              <ScoreBreakdown score={scoreView(score)} />
+              <ScoreBreakdown score={scoreView(score, loadScoreParts(db, [taskId]).get(scoreKey(taskId, studentId)) ?? null)} />
             </section>
           )}
           {notGradedYet && (

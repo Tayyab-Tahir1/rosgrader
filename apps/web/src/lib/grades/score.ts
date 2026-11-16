@@ -5,6 +5,8 @@
  *   elsewhere (85 + 5 bonus = 90; 100 + 5 bonus = 100). An admin's override is taken as set.
  * Pure — the DB loaders live in `./repo.ts`.
  */
+import type { Rubric } from "@/lib/rubrics/model";
+import { type ScoreParts, scoreParts, scoreRubric, type UntrustedAnswers } from "@/lib/rubrics/scoring";
 
 export interface AdjustmentLine {
   points: number;
@@ -35,6 +37,29 @@ export interface ScoreResult {
   cappedAtMax: boolean;
   /** The maximum the cap used (null = none). */
   maxScore: number | null;
+}
+
+/** S53: no task is worth more than this, whatever the sheet (bonus parts) or Moodle says. */
+export const SCORE_CEILING = 100;
+
+/** The cap a task's scores get: Moodle's maximum when it is lower, else SCORE_CEILING (also when Moodle's is unknown). */
+export function taskCap(moodleMax: number | null | undefined): number {
+  return moodleMax !== null && moodleMax !== undefined && moodleMax > 0 ? Math.min(moodleMax, SCORE_CEILING) : SCORE_CEILING;
+}
+
+/** What a filled-in sheet counts for (S53): its total and best total, both at most `cap`, and the compulsory/bonus split. */
+export interface SheetTotals {
+  points: number;
+  max: number;
+  /** The sheet's own sum, bonus included (above `points` when capped). */
+  raw: number;
+  capped: boolean;
+  parts: ScoreParts | null;
+}
+
+export function sheetTotals(rubric: Pick<Rubric, "sections">, answers: UntrustedAnswers, cap: number = SCORE_CEILING): SheetTotals {
+  const s = scoreRubric(rubric, answers);
+  return { points: Math.min(s.points, cap), max: Math.min(s.max, cap), raw: s.points, capped: s.points > cap, parts: scoreParts(rubric, answers) };
 }
 
 /** Round half away from zero to 2 decimals (scores are shown and exported with at most 2). */

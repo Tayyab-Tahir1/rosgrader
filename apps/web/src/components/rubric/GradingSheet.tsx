@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import type { AiRowNote } from "@/lib/rubrics/ai-fill";
 import { type Answers, type AnswerValue, type Item, own, type Rubric, type Section, type Unit, unitsOf } from "@/lib/rubrics/model";
-import { scoreRubric, validateAnswers } from "@/lib/rubrics/scoring";
+import { SCORE_CEILING, sheetTotals } from "@/lib/grades/score";
+import { bonusKeys, isBonusText, validateAnswers } from "@/lib/rubrics/scoring";
 import {
   answerForDigit,
   type AutoAnswer,
@@ -20,7 +21,8 @@ import {
 } from "@/lib/rubrics/sheet";
 import { cn } from "@/lib/utils";
 import { MediaList, type MediaUrl } from "./SheetMedia";
-import { SheetUnit } from "./SheetUnit";
+import { SheetScore } from "./SheetScore";
+import { type SheetZone, SheetUnit, ZONE_CLASS, ZoneChip } from "./SheetUnit";
 import type { StudentCodeAssist } from "./StudentCodeField";
 
 export type SheetLayout = "panel" | "full";
@@ -54,6 +56,8 @@ export interface GradingSheetProps {
   renderEvidence?: (key: string, auto: AutoAnswer) => ReactNode;
   /** Show option points and the running total (off for graders who shouldn't see weights). */
   showPoints?: boolean;
+  /** S53: the task's maximum (at most 100); the shown total never exceeds it. */
+  scoreCap?: number;
   footerNote?: ReactNode;
   className?: string;
 }
@@ -93,7 +97,10 @@ export function GradingSheet(props: GradingSheetProps) {
   const ids = useId();
   const validation = validateAnswers(rubric, answers);
   const missingKeys = new Set(validation.missing.map((m) => m.key));
-  const score = showPoints ? scoreRubric(rubric, answers) : null;
+  const score = showPoints ? sheetTotals(rubric, answers, props.scoreCap ?? SCORE_CEILING) : null;
+  const bonus = useMemo(() => bonusKeys(rubric), [rubric]);
+  const zoneOf = (unit: Unit): SheetZone | undefined =>
+    bonus.has(unit.key) ? "bonus" : unit.role === "student_comment" ? "comment" : unit.role === "teacher_comment" ? "teacher_comment" : undefined;
   const effectiveFilter: SheetFilter = readOnly ? "all" : filter;
   // rows get their auto/needs-you chips once anything helps with the sheet: the checker, or an AI run (S43)
   const assisted = Object.keys(auto).length > 0 || Object.keys(props.aiNotes ?? {}).length > 0 || (props.aiChecking?.size ?? 0) > 0;
@@ -156,7 +163,7 @@ export function GradingSheet(props: GradingSheetProps) {
     }
   };
 
-  const renderUnit = (unit: Unit, label: string, description?: string, children?: ReactNode) => {
+  const renderUnit = (unit: Unit, label: string, description?: string, children?: ReactNode, zoneChip = true) => {
     const a = own(auto, unit.key);
     const state = stateOf(unit, answers, auto);
     return (
@@ -183,6 +190,8 @@ export function GradingSheet(props: GradingSheetProps) {
         aiChecking={!readOnly && (props.aiChecking?.has(unit.key) ?? false)}
         onUseAi={(v) => setAnswer(unit.key, v)}
         studentCode={editableCode(unit) ? props.studentCode : undefined}
+        zone={zoneOf(unit)}
+        zoneChip={zoneChip}
         onEvidence={a && a.source !== "ai" && props.onEvidence ? () => props.onEvidence?.(unit.key, a) : undefined}
         onActivate={() => setActiveKey(unit.key)}
       >
@@ -208,13 +217,16 @@ export function GradingSheet(props: GradingSheetProps) {
     if (shown.length === 0) return null;
     if (item.type === "grid") {
       const showTitle = item.title.trim() !== section.title.trim();
+      // a grid titled as a bonus part is one tinted block; its title carries the chip, not every row
+      const bonusGrid = isBonusText(item.title) || isBonusText(section.title);
       return (
-        <fieldset key={item.id} className="min-w-0 border-t border-rule first:border-t-0">
+        <fieldset key={item.id} className={cn("min-w-0 border-t border-rule first:border-t-0", bonusGrid && ZONE_CLASS.bonus)} data-zone={bonusGrid ? "bonus" : undefined}>
           <legend className="sr-only">{item.title}</legend>
           {(showTitle || item.description || item.media?.length) && (
             <div className={cn("grid gap-2 pt-3 pb-1", pad)}>
               {showTitle && (
                 <p className={cn("leading-snug font-semibold", dense ? "text-xs" : "text-sm")} aria-hidden>
+                  {bonusGrid && <ZoneChip zone="bonus" />}
                   {item.title}
                 </p>
               )}
@@ -222,7 +234,7 @@ export function GradingSheet(props: GradingSheetProps) {
               <MediaList media={item.media} mediaUrl={props.mediaUrl} compact={dense} />
             </div>
           )}
-          {shown.map((u) => renderUnit(u, u.row ?? u.title))}
+          {shown.map((u) => renderUnit(u, u.row ?? u.title, undefined, undefined, !(bonusGrid && showTitle)))}
         </fieldset>
       );
     }
@@ -297,9 +309,7 @@ export function GradingSheet(props: GradingSheetProps) {
               {score && (
                 <>
                   {" · "}
-                  <span data-testid="sheet-points">
-                    {score.points} pts <span className="text-ink-3">(max {score.max})</span>
-                  </span>
+                  <SheetScore totals={score} variant="inline" />
                 </>
               )}
             </p>

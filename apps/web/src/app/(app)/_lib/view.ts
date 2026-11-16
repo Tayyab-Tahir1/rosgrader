@@ -79,7 +79,7 @@ export function rotationEntries(
 }
 
 /** Read-only score parts for the grader / admin views. */
-export function scoreView(r: ScoreRecord): ScoreView {
+export function scoreView(r: ScoreRecord, parts: ScoreView["parts"] = null): ScoreView {
   return {
     rubricScore: r.rubricScore,
     adjustments: r.adjustments.map((a) => ({ id: a.id, points: a.points, reason: a.reason, system: a.kind === "late_penalty" })),
@@ -87,5 +87,6 @@ export function scoreView(r: ScoreRecord): ScoreView {
     computed: r.computed,
     final: r.final,
     cappedAt: r.cappedAtMax ? r.maxScore : null,
+    parts,
   };
 }
