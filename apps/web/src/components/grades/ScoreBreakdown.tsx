@@ -10,14 +10,32 @@ export interface ScoreView {
   final: number | null;
   /** S52: rubric + adjustments were above the task's maximum and count as this maximum. */
   cappedAt?: number | null;
+  /** S53: the rubric score's compulsory and bonus parts (sheets with a bonus part only). */
+  parts?: { compulsory: { points: number; max: number }; bonus: { points: number; max: number } } | null;
 }
 
 /** Read-only score parts (graders see admin adjustments and overrides with their reasons). */
 export function ScoreBreakdown({ score, className }: { score: ScoreView; className?: string }) {
   return (
     <dl className={cn("grid gap-1 text-[0.8125rem]", className)} data-testid="score-breakdown">
+      {score.parts && (
+        <>
+          <div className="flex justify-between gap-4" data-testid="score-compulsory">
+            <dt className="text-ink-2">Compulsory part</dt>
+            <dd className="font-mono tabular-nums">
+              {formatPoints(score.parts.compulsory.points)} <span className="text-ink-3">of {formatPoints(score.parts.compulsory.max)}</span>
+            </dd>
+          </div>
+          <div className="flex justify-between gap-4" data-testid="score-bonus">
+            <dt className="text-bonus">Bonus part</dt>
+            <dd className="font-mono tabular-nums text-bonus">
+              +{formatPoints(score.parts.bonus.points)} <span className="text-ink-3">of {formatPoints(score.parts.bonus.max)}</span>
+            </dd>
+          </div>
+        </>
+      )}
       <div className="flex justify-between gap-4">
-        <dt className="text-ink-2">Rubric score</dt>
+        <dt className="text-ink-2">{score.parts ? "Rubric score (both parts)" : "Rubric score"}</dt>
         <dd className="font-mono tabular-nums">{formatPoints(score.rubricScore)}</dd>
       </div>
       {score.adjustments.map((a) => (

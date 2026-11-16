@@ -150,7 +150,7 @@ describe("review round 1 — adjustments", () => {
 });
 
 describe("S52: loadScores caps at the task's Moodle maximum", () => {
-  it("uses tasks.max_grade, and leaves tasks without one alone", () => {
+  it("uses tasks.max_grade, and caps tasks without one at 100 (S53)", () => {
     testEnv();
     const db = memoryDb();
     const course = makeCourse(db, 37892);
@@ -163,6 +163,6 @@ describe("S52: loadScores caps at the task's Moodle maximum", () => {
     makeGrade(db, open.id, student.id, grader.id, 107.5);
     const scores = loadScores(db, [capped.id, open.id]);
     expect(scores.get(scoreKey(capped.id, student.id))).toMatchObject({ rubricScore: 107.5, final: 100, cappedAtMax: true });
-    expect(scores.get(scoreKey(open.id, student.id))).toMatchObject({ final: 107.5, cappedAtMax: false });
+    expect(scores.get(scoreKey(open.id, student.id))).toMatchObject({ rubricScore: 107.5, final: 100, cappedAtMax: true, maxScore: 100 });
   });
 });

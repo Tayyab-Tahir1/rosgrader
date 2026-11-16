@@ -10,11 +10,11 @@ import { GradingSheet, type SheetLayout } from "@/components/rubric/GradingSheet
 import type { StudentCodeAssist } from "@/components/rubric/StudentCodeField";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { formatPoints } from "@/lib/grades/score";
+import { CappedNote, SheetScore } from "@/components/rubric/SheetScore";
+import { SCORE_CEILING, sheetTotals } from "@/lib/grades/score";
 import { rowsToAsk } from "@/lib/ai/ask-rows";
 import { type AiPick, aiNotes, applyAiPicks, withAiAnswers } from "@/lib/rubrics/ai-fill";
 import { type Answers, type AnswerValue, own, type Rubric, unitsOf } from "@/lib/rubrics/model";
-import { scoreRubric } from "@/lib/rubrics/scoring";
 import { type AutoAnswers, sameAnswer, seedAnswers, stateOf, usableAuto } from "@/lib/rubrics/sheet";
 
 export type SubmitResult = { ok?: boolean; error?: string; points?: number; sheet?: string; conflict?: "already_submitted" };
@@ -54,6 +54,8 @@ export interface SheetHostProps {
   /** S44: the Student item is editable while grading (the student's code on record, "Get from Moodle"). */
   studentCode?: StudentCodeAssist;
   ai?: AiHostConfig;
+  /** S53: the task's maximum (at most 100): the sheet's total is shown capped at it. */
+  scoreCap?: number;
   /** "Possible copying (N students)" chip for the sheet header; opens the compare view. */
   copyChip?: ReactNode;
   /** Rendered next to the sheet in the panel layout (the workspace passes the three panes). */
@@ -245,7 +247,7 @@ export function SheetHost(props: SheetHostProps) {
     }
     return c;
   }, [answers, units, props.autoAnswers, appKeys, notes]);
-  const score = scoreRubric(props.rubric, answers);
+  const score = sheetTotals(props.rubric, answers, props.scoreCap ?? SCORE_CEILING);
   const comment = (role: string) => {
     const u = units.find((x) => x.role === role);
     const v = u ? own(answers, u.key) : undefined;
@@ -280,6 +282,7 @@ export function SheetHost(props: SheetHostProps) {
       autoAnswers={mode === "complete" ? sheetAuto : props.autoAnswers}
       mode={mode}
       layout={layout}
+      scoreCap={props.scoreCap}
       onLayoutChange={changeLayout}
       onChange={onChange}
       onSubmit={() => setSummaryOpen(true)}
@@ -393,12 +396,7 @@ export function SheetHost(props: SheetHostProps) {
             </DialogDescription>
           </DialogHeader>
           <dl className="grid gap-1.5 text-[0.8125rem]">
-            <div className="flex justify-between">
-              <dt className="text-ink-2">Points (rubric)</dt>
-              <dd className="font-mono font-semibold" data-testid="summary-points">
-                {formatPoints(score.points)} <span className="font-normal text-ink-3">of {formatPoints(score.max)}</span>
-              </dd>
-            </div>
+            <SheetScore totals={score} variant="rows" />
             <div className="flex justify-between">
               <dt className="text-ink-2">Rows</dt>
               <dd data-testid="summary-counts">
@@ -407,6 +405,7 @@ export function SheetHost(props: SheetHostProps) {
               </dd>
             </div>
           </dl>
+          <CappedNote totals={score} />
           <div className="grid gap-2 text-[0.8125rem]">
             <p className="font-medium">Comment to the student</p>
             <p className="max-h-28 overflow-auto rounded-[var(--p-radius-2)] bg-sunken p-2 whitespace-pre-wrap text-ink-2">{comment("student_comment") || "—"}</p>

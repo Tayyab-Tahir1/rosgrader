@@ -1,8 +1,10 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@/lib/db/db";
-import { gradeAdjustments, grades, scoreOverrides, taskSettings, tasks } from "@/lib/db/schema";
+import { gradeAdjustments, grades, rubricVersions, scoreOverrides, taskSettings, tasks } from "@/lib/db/schema";
+import { type Rubric, rubricSchema } from "@/lib/rubrics/model";
+import { type ScoreParts, scoreParts } from "@/lib/rubrics/scoring";
 import { getSafetyMode } from "@/lib/safety/mode";
-import { type AdjustmentLine, computeFinalScore, type ScoreResult } from "./score";
+import { type AdjustmentLine, computeFinalScore, type ScoreResult, taskCap } from "./score";
 
 type Reader = Pick<Db, "select">;
 
@@ -89,7 +91,7 @@ export function loadScores(db: Reader, taskIds: number[], env: Record<string, st
       adjustments: adj,
       override: ov ? { value: ov.value, reason: ov.reason } : null,
       allowNegative: negative.get(taskId) ?? false,
-      maxScore: maxima.get(taskId) ?? null,
+      maxScore: taskCap(maxima.get(taskId)),
     });
     out.set(k, {
       ...result,
@@ -98,6 +100,35 @@ export function loadScores(db: Reader, taskIds: number[], env: Record<string, st
       gradeId: g?.id ?? null,
       graderId: g?.graderId ?? null,
     });
+  }
+  return out;
+}
+
+/**
+ * S53: the rubric score of each current grade split into its sheet's compulsory and bonus parts, over the given tasks;
+ * only grades made with a sheet that has a bonus part are in the map. Kept apart from `loadScores`, which the nav badge
+ * calls and which must stay a light read.
+ */
+export function loadScoreParts(db: Reader, taskIds: number[]): Map<string, ScoreParts> {
+  const out = new Map<string, ScoreParts>();
+  if (taskIds.length === 0) return out;
+  const current = db
+    .select({ taskId: grades.taskId, studentId: grades.studentId, answers: grades.answers, versionId: grades.rubricVersionId })
+    .from(grades)
+    .where(and(inArray(grades.taskId, taskIds), eq(grades.isCurrent, true)))
+    .all();
+  const wanted = [...new Set(current.flatMap((g) => (g.versionId === null ? [] : [g.versionId])))];
+  const sheets = new Map<number, Rubric>();
+  if (wanted.length > 0) {
+    for (const v of db.select({ id: rubricVersions.id, content: rubricVersions.content }).from(rubricVersions).where(inArray(rubricVersions.id, wanted)).all()) {
+      const parsed = rubricSchema.safeParse(v.content);
+      if (parsed.success) sheets.set(v.id, parsed.data as Rubric);
+    }
+  }
+  for (const g of current) {
+    const sheet = g.versionId === null ? undefined : sheets.get(g.versionId);
+    const parts = sheet ? scoreParts(sheet, g.answers) : null;
+    if (parts) out.set(scoreKey(g.taskId, g.studentId), parts);
   }
   return out;
 }

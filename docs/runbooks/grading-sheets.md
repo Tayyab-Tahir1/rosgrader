@@ -95,3 +95,12 @@ before and after).
 Every load, update, publish and assignment is in the audit log (`rubric.load_sheet`, `rubric.update_from_link`,
 `rubric.publish`, `rubric.assign`). A failed load is logged as `rubric.load_failed`, with the reason. A failed
 load leaves nothing behind: no draft, no version and no link change.
+
+## Bonus parts and comment fields on the sheet
+
+A section, question, grid or grid row whose title has the word "bonus" ("[Bonus] …", "Bonus task 1: …") is a bonus
+part: graders see it tinted magenta with a **Bonus** chip, and the points show the compulsory part, the bonus part
+and the total (at most 100) apart. The comment fields are tinted cyan with **To the student** / **To the teachers**.
+A field counts as the comment to the student when its role says so (the sheet editor), or, when no field has that
+role, when it is the only long text whose title says "comment" and not "teacher".
+

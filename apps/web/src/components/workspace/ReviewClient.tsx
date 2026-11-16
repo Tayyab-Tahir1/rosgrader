@@ -16,6 +16,8 @@ import type { StudentCodeAssist } from "@/components/rubric/StudentCodeField";
 export interface ReviewSheet {
   rubric: Rubric;
   versionId: number;
+  /** S53: the task's maximum (at most 100), for the sheet's shown total. */
+  scoreCap?: number;
   initialAnswers: Answers;
   initialLayout: "panel" | "full";
   autoAnswers: AutoAnswers;

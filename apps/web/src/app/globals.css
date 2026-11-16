@@ -132,6 +132,13 @@
   --status-rotation-bg: var(--p-amber-100);
   --status-rotation-bar: #c98a00;
   --status-rotation-row: #fdf8ea;
+  /* S53: grading-sheet zones — bonus parts (magenta) and the comment fields (cyan), a row tint plus a left bar */
+  --status-bonus: var(--p-magenta-700);
+  --status-bonus-bg: var(--p-magenta-100);
+  --status-bonus-row: color-mix(in srgb, var(--p-magenta-100) 45%, var(--surface));
+  --status-comment: var(--p-cyan-700);
+  --status-comment-bg: var(--p-cyan-100);
+  --status-comment-row: color-mix(in srgb, var(--p-cyan-100) 45%, var(--surface));
 
   --code-keyword: #7a2db8;
   --code-string: #1e7b45;
@@ -187,6 +194,12 @@
   --status-rotation-bg: var(--p-amber-900);
   --status-rotation-bar: #e0a935;
   --status-rotation-row: #1f1a0e;
+  --status-bonus: var(--p-magenta-300);
+  --status-bonus-bg: var(--p-magenta-900);
+  --status-bonus-row: color-mix(in srgb, var(--p-magenta-900) 55%, var(--surface));
+  --status-comment: var(--p-cyan-300);
+  --status-comment-bg: var(--p-cyan-900);
+  --status-comment-row: color-mix(in srgb, var(--p-cyan-900) 55%, var(--surface));
 
   --code-keyword: #c9a2f2;
   --code-string: #6fd39a;
@@ -260,6 +273,12 @@
   --color-rotation-bg: var(--status-rotation-bg);
   --color-rotation-bar: var(--status-rotation-bar);
   --color-rotation-row: var(--status-rotation-row);
+  --color-bonus: var(--status-bonus);
+  --color-bonus-bg: var(--status-bonus-bg);
+  --color-bonus-row: var(--status-bonus-row);
+  --color-comment: var(--status-comment);
+  --color-comment-bg: var(--status-comment-bg);
+  --color-comment-row: var(--status-comment-row);
 
   /* shadcn/ui semantic names, mapped onto the ROSGrader layer */
   --color-background: var(--bg);

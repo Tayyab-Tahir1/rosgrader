@@ -1257,3 +1257,33 @@ Read `docs/PLAN.md` first. One entry per session; the supervisor writes, workers
 - **Noted, not changed:** grades already approved above the maximum now show their capped score and count as
   "changed after approval", so the reviewer approves them again. Before, they were blocked from publishing anyway.
 
+
+## 2026-11-16 — S53 The total stays at 100; compulsory / bonus / total shown apart; bonus and comment fields highlighted; lost student comments recovered
+
+- **Asked (user):** Task 6.2 showed 110 (bonus answered) although the cap is 100. Wherever a sheet with a bonus part
+  is shown, the compulsory part, the bonus part and the total should be shown apart, also in the Submit summary.
+  The Submit summary showed "—" for the comment. Bonus parts ("[Bonus] …") and the comment fields should stand out
+  on the sheet in their own colours.
+- **Found:** the final score was already capped (v1.12), but the sheet header, the Submit summary and the grades
+  table showed the sheet's raw sum. The "—" was a data bug: the Task 6.1/6.2 sheets were imported with the comment
+  field titled "Comments: reasons for losing points or else", which the import did not recognise as the comment to
+  the student. Grades on those sheets stored no comment, so Moodle got the score without it.
+- **Built:**
+  - `SCORE_CEILING = 100` and `taskCap(moodleMax)`: no task counts more than 100, even with no Moodle maximum known.
+  - `bonusKeys`/`scoreParts` (a section, question, grid or row whose title has the word "bonus"), `sheetTotals`
+    (capped total plus the split), `loadScoreParts` (kept out of `loadScores`, which the nav badge calls).
+    Shown in the sheet header, the Submit summary (with a note when the bonus was cut), the review page's score
+    breakdown and the grades table's Rubric column.
+  - Sheet zones: bonus parts are magenta, the comment fields cyan, each with a row tint, a left bar and a chip
+    (Bonus / To the student / To the teachers). A grid titled as a bonus is one block with one chip. Light and dark.
+  - `unitsOf` treats the only unmarked long text titled "comment" (not "teacher") as the comment to the student
+    when no field has that role (exactly one candidate, else nothing is guessed).
+  - `recoverStudentComments`, once when the database opens (like `settleLegacyApprovals`): copies the comment the
+    grader wrote into grades that stored none and audits `grades.comments_recovered`. An approval of the comment-less
+    text stays an approval (the reviewer saw the comment on the sheet); grades already in Moodle show as updates on
+    the publish page, so publishing again sends the comments. Unreadable sheet versions are skipped and named in
+    the audit entry (`unreadableVersions`).
+- **Kept as decided in S52:** an admin's override is taken as set, and the cap applies after adjustments (a late
+  penalty on a 108-point sheet still ends at 100: bonus fills lost points).
+- **Live data seen (read-only, zen, v1.12.0):** 57 current grades on the three Task 6.x versions, 55 with a written
+  comment, none stored; 19 of them published.

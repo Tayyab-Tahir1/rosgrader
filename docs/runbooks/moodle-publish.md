@@ -80,3 +80,14 @@ fill points lost elsewhere: 85 + 5 bonus = 90, and 100 + 5 bonus = 100. The scor
 **Task maximum** line when the cap applied. An admin's override is taken as set. A task synced before v1.12 has no
 known maximum until its course syncs again.
 
+Since v1.13 no task counts more than 100, also when Moodle's maximum is unknown or higher. A sheet with a bonus part
+shows its compulsory part, its bonus part and the capped total apart: in the sheet header, in the Submit summary, in
+the score breakdown and in the grades table.
+
+### Comments that did not reach Moodle (Task 6.x)
+
+Sheets whose comment field was not recognised as the comment to the student (Task 6.1 and 6.2: "Comments: reasons
+for losing points or else") stored no comment, so their grades went to Moodle without one. v1.13 recovers the
+comments once, at the first start after the update (audit action `grades.comments_recovered`). Approvals stay. On
+the publish page those grades then show as updates: publish the task again to send the comments.
+
