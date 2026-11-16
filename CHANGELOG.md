@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.13.0 — 2026-11-16
+
+### Features
+
+- cap shown totals at 100, split bonus, highlight bonus and comments
+
 ## v1.12.0 — 2026-11-12
 
 ### Features
